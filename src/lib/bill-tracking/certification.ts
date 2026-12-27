@@ -244,6 +244,8 @@ export interface SuggestedNote {
    * it is rounded to the rupee like any net when that setting is on).
    */
   netAmount: number;
+  /** The GST left for a second note, when it goes the other way to the taxable (a corrected GST rate). */
+  gstToFollow?: number;
   description: string;
 }
 
@@ -409,7 +411,16 @@ function suggestNote(bill: Bill, raised: ComparableFigures, fromNotes: Comparabl
       gstType = 'none';
     }
   }
-  const gstAmount = gstType === 'cgst-sgst' ? sumMoney([cgstAmount ?? 0, sgstAmount ?? 0]) : gstType === 'igst' ? (igstAmount ?? 0) : gstType === 'none' ? 0 : pendingGst;
+  // A corrected GST rate can move the taxable one way and the GST the other. No one note carries both — a
+  // credit note is negative throughout, a debit note positive — so the taxable goes first, on a note of
+  // its own; once that is raised, what is left to match is the GST, and this suggests the note for it.
+  const opposite = Math.sign(toPaise(taxableAmount)) * Math.sign(toPaise(pendingGst)) < 0;
+  if (opposite) {
+    if (cgstAmount !== undefined) cgstAmount = 0;
+    if (sgstAmount !== undefined) sgstAmount = 0;
+    if (igstAmount !== undefined) igstAmount = 0;
+  }
+  const gstAmount = opposite ? 0 : gstType === 'cgst-sgst' ? sumMoney([cgstAmount ?? 0, sgstAmount ?? 0]) : gstType === 'igst' ? (igstAmount ?? 0) : gstType === 'none' ? 0 : pendingGst;
 
   // No deduction lines: the certified deductions already apply to the invoice itself.
   const gross = sumMoney([taxableAmount, gstAmount]);
@@ -434,6 +445,7 @@ function suggestNote(bill: Bill, raised: ComparableFigures, fromNotes: Comparabl
     sgstAmount,
     igstAmount,
     netAmount: roundMoney(gross),
+    ...(opposite ? { gstToFollow: pendingGst } : {}),
     description: `To match client certification${reference} of ${bill.certification?.certifiedDate ?? ''} against ${ofNote ? 'debit note' : 'invoice'} ${invoice}`.replace(/\s+/g, ' ').trim(),
   };
 }

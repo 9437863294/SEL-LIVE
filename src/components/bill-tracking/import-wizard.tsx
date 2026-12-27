@@ -12,31 +12,33 @@
  * halfway the job page shows what was imported, what failed and what is pending, and resumes.
  */
 
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, History, Loader2, Upload, XCircle } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Label } from '@/components/ui/label';
 import { Progress } from '@/components/ui/progress';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { ClampedText } from '@/components/shared/clamped-text';
 import { PageHeader, SectionHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { useToast } from '@/hooks/use-toast';
 import { IMPORT_COLUMNS, LEGACY_TEMPLATE_HEADERS, SIMPLIFIED_TEMPLATE_KEYS, cellText, detectHeaderRow, readSheetLayout, type ImportCell, type ImportColumnMap, type ImportFieldKey } from '@/lib/bill-tracking/import';
 import { pickBillSheet, sha256Hex, worksheetToGrid, type WorksheetLike } from '@/lib/bill-tracking/workbook';
-import type { BillImportJob, ImportReconciliationTotals, ImportRowAction } from '@/lib/bill-tracking/types';
-import type { ImportPreview, PreviewRow } from '@/lib/bill-tracking/server/import-service';
+import type { ImportReconciliationTotals, ImportRowAction } from '@/lib/bill-tracking/types';
+import type { ImportJobRecord, ImportPreview, PreviewRow, ProcessResult } from '@/lib/bill-tracking/server/import-service';
 import { exportWorkbook } from '@/lib/report-excel';
 import { cn } from '@/lib/utils';
 
 import { btFetch, useBt, useLookups } from './bt-client';
-import { Amount, BtError, Notice, dateText, downloadCsv } from './bt-ui';
+import { Amount, BtError, FormField, InfoTip, Notice, TruncatedText, dateText, downloadCsv } from './bt-ui';
 
 type Step = 1 | 2 | 3 | 4 | 5 | 6;
 const STEPS = ['Upload', 'Sheet', 'Map columns', 'Validate & preview', 'Import', 'Result'];
+
+const countText = (value: number) => value.toLocaleString('en-IN');
 
 interface WorkbookState {
   file: File;
@@ -61,7 +63,9 @@ export default function ImportWizard() {
   const [addUnknownBillTypes, setAddUnknownBillTypes] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [job, setJob] = useState<BillImportJob | null>(null);
+  const [job, setJob] = useState<ImportJobRecord | null>(null);
+  /** The job this import runs as, once there is one: where to go if it stops halfway. */
+  const [jobId, setJobId] = useState<string | null>(null);
   const [rowFilter, setRowFilter] = useState<'all' | 'error' | 'warning' | 'duplicate'>('all');
 
   const sheet = workbook?.sheets.find((entry) => entry.name === sheetName);
@@ -91,6 +95,10 @@ export default function ImportWizard() {
   /* step 1 */
   const readFile = async (file: File | undefined) => {
     if (!file) return;
+    if (!/\.xlsx$/i.test(file.name)) {
+      setError(`“${file.name}” is not an .xlsx workbook. Save it as .xlsx in Excel and choose it again.`);
+      return;
+    }
     setBusy('Reading workbook…');
     setError(null);
     try {
@@ -130,17 +138,25 @@ export default function ImportWizard() {
     ...extra,
   });
 
+  // Two choices made quickly ask for two previews: only the last one asked for is shown.
+  const previewSequence = useRef(0);
   const runPreview = async (next: { projectOverrides?: Record<string, string>; confirmedFuzzy?: string[]; rowActions?: Record<string, ImportRowAction> } = {}) => {
+    const sequence = ++previewSequence.current;
     setBusy('Validating against SEL LIVE…');
     setError(null);
     try {
       const result = await btFetch<ImportPreview>('import/preview', { body: { ...payload(), ...next } });
+      if (sequence !== previewSequence.current) return;
       setPreview(result);
       setStep(4);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Validation failed.');
+      if (sequence !== previewSequence.current) return;
+      const message = caught instanceof Error ? caught.message : 'Validation failed.';
+      setError(message);
+      // The choice was made far down the preview, out of sight of the message at its top.
+      if (step === 4) toast({ title: 'The preview could not be updated', description: message, variant: 'destructive' });
     } finally {
-      setBusy(null);
+      if (sequence === previewSequence.current) setBusy(null);
     }
   };
 
@@ -165,10 +181,13 @@ export default function ImportWizard() {
   const runImport = async () => {
     setStep(5);
     setError(null);
+    setJob(null);
+    setJobId(null);
     let configChanged = false;
     try {
       setBusy('Creating the import job…');
       const started = await btFetch<{ jobId: string }>('import/start', { body: payload({ rememberMappings, addUnknownBillTypes }) });
+      setJobId(started.jobId);
       // Starting may add sub categories and remember mappings: the forms and Settings must see them.
       configChanged = true;
       if (workbook) {
@@ -179,13 +198,15 @@ export default function ImportWizard() {
       }
       for (let guard = 0; guard < 500; guard += 1) {
         setBusy('Importing…');
-        const result: { job: BillImportJob; processed: number } = await btFetch(`import/jobs/${started.jobId}/process`, { body: { chunkSize: 40 } });
+        const result: ProcessResult = await btFetch<ProcessResult>(`import/jobs/${started.jobId}/process`, { body: { chunkSize: 40 } });
         setJob(result.job);
         if (result.job.rowsPending === 0 || result.processed === 0) break;
       }
       setStep(6);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Import failed.');
+      // Refused before there was a job: nothing was saved, so back to the preview to put it right.
+      if (!configChanged) setStep(4);
     } finally {
       setBusy(null);
       if (configChanged) void reload();
@@ -194,7 +215,11 @@ export default function ImportWizard() {
 
   const downloadTemplate = async (kind: 'legacy' | 'simple') => {
     const headers = kind === 'legacy' ? LEGACY_TEMPLATE_HEADERS : SIMPLIFIED_TEMPLATE_KEYS.map((key) => IMPORT_COLUMNS.find((column) => column.key === key)?.label ?? key);
-    await exportWorkbook(kind === 'legacy' ? 'Bill Tracking import template (legacy).xlsx' : 'Bill Tracking import template (simplified).xlsx', [{ name: 'Bill Tracking', columns: headers.map((header, index) => ({ header, key: `c${index}`, width: Math.max(12, Math.min(header.length + 4, 36)) })), rows: [] }]);
+    try {
+      await exportWorkbook(kind === 'legacy' ? 'Bill Tracking import template (legacy).xlsx' : 'Bill Tracking import template (simplified).xlsx', [{ name: 'Bill Tracking', columns: headers.map((header, index) => ({ header, key: `c${index}`, width: Math.max(12, Math.min(header.length + 4, 36)) })), rows: [] }]);
+    } catch (caught) {
+      toast({ title: 'The template could not be downloaded', description: caught instanceof Error ? caught.message : 'Try again.', variant: 'destructive' });
+    }
   };
 
   if (!can('Import', 'Import')) {
@@ -246,9 +271,15 @@ export default function ImportWizard() {
 
       {step === 1 ? (
         <Card className="border-slate-200 bg-white shadow-sm">
-          <CardContent className="p-6">
+          <CardContent className="p-4 sm:p-6">
+            <SectionHeader
+              descriptionAs="info"
+              title="Choose the workbook"
+              as="h3"
+              description="The “Bill Tracking” sheet is picked automatically. Report sheets (QUERY / IMPORTRANGE formulas) are ignored: SEL LIVE rebuilds those reports from the data. Nothing is saved until you confirm the preview."
+            />
             <label
-              className="flex cursor-pointer flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/60 px-6 py-14 text-center hover:border-emerald-400"
+              className="flex cursor-pointer flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/60 px-4 py-14 text-center sm:px-6 hover:border-emerald-400"
               onDragOver={(event) => event.preventDefault()}
               onDrop={(event) => {
                 event.preventDefault();
@@ -257,8 +288,16 @@ export default function ImportWizard() {
             >
               <Upload className="h-10 w-10 text-emerald-600" />
               <span className="font-medium text-slate-800">Drop the .xlsx here, or click to choose</span>
-              <span className="max-w-lg text-sm text-muted-foreground">The “Bill Tracking” sheet is picked automatically. Report sheets (QUERY / IMPORTRANGE formulas) are ignored — SEL LIVE rebuilds those reports from the data.</span>
-              <input type="file" accept=".xlsx" className="sr-only" onChange={(event) => void readFile(event.target.files?.[0])} />
+              <input
+                type="file"
+                accept=".xlsx"
+                className="sr-only"
+                onChange={(event) => {
+                  void readFile(event.target.files?.[0]);
+                  // So the same file can be chosen again once it has been corrected.
+                  event.target.value = '';
+                }}
+              />
             </label>
           </CardContent>
         </Card>
@@ -269,8 +308,7 @@ export default function ImportWizard() {
           <CardContent className="space-y-4 p-4">
             <SectionHeader descriptionAs="info" title="Sheet and heading row" as="h3" description={`${workbook.file.name} · ${(workbook.file.size / 1024).toFixed(0)} KB · ${workbook.sheets.length} sheets`} />
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
-                <Label>Sheet</Label>
+              <FormField label="Sheet" htmlFor="import-sheet">
                 <Select
                   value={sheetName}
                   onValueChange={(value) => {
@@ -280,20 +318,19 @@ export default function ImportWizard() {
                     resetDecisions(false);
                   }}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger id="import-sheet" className="text-left">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     {workbook.sheets.map((entry) => (
                       <SelectItem key={entry.name} value={entry.name}>
-                        {entry.name} ({entry.grid.length} rows)
+                        {entry.name} ({countText(entry.grid.length)} rows)
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
-              </div>
-              <div className="space-y-1">
-                <Label>Headings are on row</Label>
+              </FormField>
+              <FormField label="Headings are on row" htmlFor="import-header-row">
                 <Select
                   value={String(headerRow)}
                   onValueChange={(value) => {
@@ -301,7 +338,7 @@ export default function ImportWizard() {
                     resetDecisions(false);
                   }}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger id="import-header-row" className="text-left">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -312,11 +349,11 @@ export default function ImportWizard() {
                     ))}
                   </SelectContent>
                 </Select>
-              </div>
+              </FormField>
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
               <p className="font-medium text-slate-700">Headings found ({layout?.headings.filter(Boolean).length ?? 0}):</p>
-              <p className="mt-1 text-slate-600">{layout?.headings.filter(Boolean).join(' · ') || 'None — pick another row.'}</p>
+              <p className="mt-1 break-words text-slate-600">{layout?.headings.filter(Boolean).join(' · ') || 'None — pick another row.'}</p>
             </div>
             <div className="flex justify-between">
               <Button variant="outline" onClick={() => setStep(1)}>
@@ -339,12 +376,12 @@ export default function ImportWizard() {
                 const index = columnMap[column.key];
                 return (
                   <div key={column.key} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] items-center gap-2 rounded-lg border border-slate-200 bg-white px-2 py-1.5">
-                    <span className="truncate text-sm">
-                      {column.label}
-                      {column.required ? <span className="text-rose-600"> *</span> : null}
+                    <span className="flex min-w-0 items-center gap-1 text-sm">
+                      <TruncatedText text={column.label} className="min-w-0" />
+                      {column.required ? <span className="text-rose-600">*</span> : null}
                     </span>
                     <Select value={index === undefined ? 'none' : String(index)} onValueChange={(value) => setOverrides((current) => ({ ...current, [column.key]: value === 'none' ? -1 : Number(value) }))}>
-                      <SelectTrigger className={cn('h-8 text-xs', index === undefined && column.required && 'border-rose-400')}>
+                      <SelectTrigger aria-label={`Column for ${column.label}`} className={cn('h-8 text-left text-xs', index === undefined && column.required && 'border-rose-400')}>
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent className="max-h-72">
@@ -389,13 +426,15 @@ export default function ImportWizard() {
             ].map(([label, value, tone]) => (
               <div key={label as string} className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
                 <p className="text-[11px] uppercase tracking-wide text-muted-foreground">{label}</p>
-                <p className={`text-lg font-semibold ${tone}`}>{value as number}</p>
+                <p className={`text-lg font-semibold tabular-nums ${tone}`}>{countText(value as number)}</p>
               </div>
             ))}
           </div>
           <p className="text-xs text-muted-foreground">
-            {preview.blankRows} blank or template rows were ignored
-            {preview.staleRows.length ? `, including ${preview.staleRows.length} that only held old formula results (rows ${preview.staleRows.map((row) => row.row).join(', ')})` : ''}.
+            <ClampedText
+              lines={2}
+              text={`${countText(preview.blankRows)} blank or template rows were ignored${preview.staleRows.length ? `, including ${countText(preview.staleRows.length)} that only held old formula results (rows ${preview.staleRows.map((row) => row.row).join(', ')})` : ''}.`}
+            />
           </p>
 
           {preview.missingRequired.length ? <Notice tone="rose" title="Required columns are not mapped">{preview.missingRequired.join(', ')}</Notice> : null}
@@ -406,10 +445,15 @@ export default function ImportWizard() {
             <Card className="border-amber-200 bg-amber-50/70">
               <CardContent className="space-y-2 p-4 text-sm">
                 <p className="font-semibold text-amber-900">Sub categories not in Settings yet: {preview.unknownBillTypes.join(', ')}</p>
-                <label className="flex items-center gap-2">
-                  <Checkbox checked={addUnknownBillTypes} onCheckedChange={(value) => setAddUnknownBillTypes(Boolean(value))} />
-                  Add them on import — each under the main category its name suggests, enabled for the projects that use it — and enable known sub categories for any project in this file that uses them. Editable later in Settings → Bill categories.
-                </label>
+                <div className="flex items-center gap-1.5">
+                  <label className="flex items-center gap-2">
+                    <Checkbox checked={addUnknownBillTypes} onCheckedChange={(value) => setAddUnknownBillTypes(Boolean(value))} />
+                    Add them on import
+                  </label>
+                  <InfoTip label="About adding sub categories">
+                    Each is added under the main category its name suggests, for the projects that use it. A known sub category is also switched on for any project in this file that uses it. You can change them later in Settings → Bill categories.
+                  </InfoTip>
+                </div>
               </CardContent>
             </Card>
           ) : null}
@@ -461,9 +505,9 @@ export default function ImportWizard() {
             <Button variant="outline" onClick={() => setStep(3)}>
               Back to mapping
             </Button>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <span className="text-sm text-muted-foreground">
-                {preview.summary.toImport} new · {preview.summary.toUpdate} update · {preview.summary.toSkip} skip
+                {countText(preview.summary.toImport)} new · {countText(preview.summary.toUpdate)} update · {countText(preview.summary.toSkip)} skip
               </span>
               <Button onClick={() => void runImport()} disabled={Boolean(busy) || preview.summary.undecided > 0 || preview.rows.some((row) => row.action !== 'skip' && row.validation === 'error') || preview.summary.toImport + preview.summary.toUpdate === 0}>
                 Confirm & import
@@ -481,12 +525,20 @@ export default function ImportWizard() {
               <>
                 <Progress value={((job.rowsImported + job.rowsUpdated + job.rowsFailed) / Math.max(1, job.rowsImported + job.rowsUpdated + job.rowsFailed + job.rowsPending)) * 100} />
                 <p className="text-sm text-muted-foreground">
-                  {job.rowsImported} imported · {job.rowsUpdated} updated · {job.rowsFailed} failed · {job.rowsPending} pending
+                  {countText(job.rowsImported)} imported · {countText(job.rowsUpdated)} updated · {countText(job.rowsFailed)} failed · {countText(job.rowsPending)} pending
                 </p>
               </>
             ) : (
               <Progress value={2} />
             )}
+            {error && jobId ? (
+              <div className="space-y-3">
+                <Notice tone="amber" title="The import stopped">The rows imported so far are saved. Open the import to resume it or to abandon it.</Notice>
+                <Button asChild>
+                  <Link href={`/bill-tracking/import/${jobId}`}>Open the import</Link>
+                </Button>
+              </div>
+            ) : null}
           </CardContent>
         </Card>
       ) : null}
@@ -533,7 +585,7 @@ function ProjectMapper({
             <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
               <tr>
                 <th className="px-3 py-2 text-left">Excel project</th>
-                <th className="px-3 py-2 text-left">Rows</th>
+                <th className="px-3 py-2 text-right">Rows</th>
                 <th className="px-3 py-2 text-left">SEL LIVE project</th>
                 <th className="px-3 py-2 text-left">Match</th>
               </tr>
@@ -543,11 +595,13 @@ function ProjectMapper({
                 const confirmed = confirmedFuzzy.includes(project.key);
                 return (
                   <tr key={project.key} className="border-t border-slate-100">
-                    <td className="px-3 py-2 font-medium">{project.excelName}</td>
-                    <td className="px-3 py-2">{project.rows}</td>
+                    <td className="px-3 py-2 font-medium">
+                      <ClampedText text={project.excelName} lines={2} className="min-w-[160px] max-w-[280px]" />
+                    </td>
+                    <td className="px-3 py-2 text-right tabular-nums">{countText(project.rows)}</td>
                     <td className="px-3 py-2">
                       <Select value={projectOverrides[project.key] ?? project.project?.id ?? 'none'} onValueChange={(value) => value !== 'none' && onProject(project.key, value)}>
-                        <SelectTrigger className="h-8 min-w-[220px] text-xs">
+                        <SelectTrigger aria-label={`SEL LIVE project for ${project.excelName}`} className="h-8 min-w-[220px] max-w-[360px] text-left text-xs">
                           <SelectValue placeholder="Choose project" />
                         </SelectTrigger>
                         <SelectContent className="max-h-72">
@@ -575,7 +629,7 @@ function ProjectMapper({
                       ) : project.kind === 'override' ? (
                         <StatusBadge tone="info">Chosen</StatusBadge>
                       ) : project.kind === 'fuzzy' ? (
-                        <label className="flex items-center gap-2 text-xs">
+                        <label className="flex items-center gap-2 whitespace-nowrap text-xs">
                           <Checkbox checked={confirmed} onCheckedChange={(value) => onConfirm(project.key, Boolean(value))} />
                           <span className={confirmed ? 'text-emerald-700' : 'font-medium text-amber-800'}>{confirmed ? 'Confirmed' : `Confirm (${Math.round(project.score * 100)}% similar)`}</span>
                         </label>
@@ -627,9 +681,9 @@ export function FinancialPanel({ excel, calculated, tolerance, liveLabel = 'Calc
                 return (
                   <tr key={key} className="border-t border-slate-100">
                     <td className="px-3 py-1.5">{label}</td>
-                    <td className="px-3 py-1.5 text-right">{key === 'bills' ? excel[key] : <Amount value={excel[key]} />}</td>
-                    <td className="px-3 py-1.5 text-right">{key === 'bills' ? calculated[key] : <Amount value={calculated[key]} />}</td>
-                    <td className={cn('px-3 py-1.5 text-right', Math.abs(difference) > tolerance ? 'font-semibold text-amber-700' : 'text-muted-foreground')}>{key === 'bills' ? difference : <Amount value={difference} signed />}</td>
+                    <td className="px-3 py-1.5 text-right tabular-nums">{key === 'bills' ? countText(excel[key]) : <Amount value={excel[key]} />}</td>
+                    <td className="px-3 py-1.5 text-right tabular-nums">{key === 'bills' ? countText(calculated[key]) : <Amount value={calculated[key]} />}</td>
+                    <td className={cn('px-3 py-1.5 text-right', Math.abs(difference) > tolerance ? 'font-semibold text-amber-700' : 'text-muted-foreground')}>{key === 'bills' ? countText(difference) : <Amount value={difference} signed />}</td>
                   </tr>
                 );
               })}
@@ -661,11 +715,11 @@ function ImportPreviewTable({ rows, onAction }: { rows: PreviewRow[]; onAction: 
             <Fragment key={row.row}>
               <tr className={cn('border-t border-slate-100', row.validation === 'error' && 'bg-rose-50/60', row.action === 'skip' && 'opacity-60')}>
                 <td className="px-2 py-1.5">{row.row}</td>
-                <td className="px-2 py-1.5">{row.billSerialNumber ?? '—'}</td>
-                <td className="px-2 py-1.5">{row.gstInvoiceNumber ?? 'NA'}</td>
+                <td className="whitespace-nowrap px-2 py-1.5">{row.billSerialNumber ?? '—'}</td>
+                <td className="whitespace-nowrap px-2 py-1.5">{row.gstInvoiceNumber ?? 'NA'}</td>
                 <td className="whitespace-nowrap px-2 py-1.5">{dateText(row.billDate)}</td>
-                <td className="max-w-[180px] truncate px-2 py-1.5" title={row.projectExcelName}>
-                  {row.projectName ?? <span className="text-rose-700">{row.projectExcelName || '—'}</span>}
+                <td className="px-2 py-1.5">
+                  <TruncatedText text={row.projectName ?? row.projectExcelName} className={cn('max-w-[180px]', !row.projectName && 'text-rose-700')} />
                 </td>
                 <td className="whitespace-nowrap px-2 py-1.5">{row.billTypeName ?? '—'}</td>
                 <td className="px-2 py-1.5 text-right">
@@ -679,7 +733,7 @@ function ImportPreviewTable({ rows, onAction }: { rows: PreviewRow[]; onAction: 
                 </td>
                 <td className="px-2 py-1.5 text-right">
                   <Amount value={row.calculated.net} signed />
-                  {row.netMismatch ? <div className="text-[10px] text-amber-700">sheet {row.imported.netAmount}</div> : null}
+                  {row.netMismatch ? <div className="whitespace-nowrap text-[10px] text-amber-700">sheet <Amount value={row.imported.netAmount} /></div> : null}
                 </td>
                 <td className="px-2 py-1.5 text-right">
                   <Amount value={row.calculated.received} />
@@ -712,30 +766,33 @@ function ImportPreviewTable({ rows, onAction }: { rows: PreviewRow[]; onAction: 
               {open === row.row ? (
                 <tr className="bg-slate-50">
                   <td colSpan={14} className="px-4 py-2">
-                    {row.duplicate.reason ? (
-                      <p className="text-xs text-slate-700">
-                        <b>Duplicate:</b> {row.duplicate.reason}
-                        {row.duplicate.existingBillId ? (
-                          <>
-                            {' '}
-                            <Link className="text-emerald-700 hover:underline" href={`/bill-tracking/bills/${row.duplicate.existingBillId}`} target="_blank">
-                              Open existing bill
-                            </Link>
-                          </>
-                        ) : null}
-                      </p>
-                    ) : null}
-                    {row.issues.length ? (
-                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs">
-                        {row.issues.map((issue, index) => (
-                          <li key={index} className={issue.level === 'error' ? 'text-rose-700' : 'text-amber-800'}>
-                            {issue.message}
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="text-xs text-emerald-700">No issues.</p>
-                    )}
+                    {/* Held to the screen's width at the left, so it reads without scrolling the table sideways. */}
+                    <div className="sticky left-4 w-fit max-w-[calc(100vw-6rem)] sm:max-w-3xl">
+                      {row.duplicate.reason ? (
+                        <p className="text-xs text-slate-700">
+                          <b>Duplicate:</b> {row.duplicate.reason}
+                          {row.duplicate.existingBillId ? (
+                            <>
+                              {' '}
+                              <Link className="text-emerald-700 hover:underline" href={`/bill-tracking/bills/${row.duplicate.existingBillId}`} target="_blank">
+                                Open existing bill
+                              </Link>
+                            </>
+                          ) : null}
+                        </p>
+                      ) : null}
+                      {row.issues.length ? (
+                        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs">
+                          {row.issues.map((issue, index) => (
+                            <li key={index} className={issue.level === 'error' ? 'text-rose-700' : 'text-amber-800'}>
+                              {issue.message}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-xs text-emerald-700">No issues.</p>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ) : null}
@@ -747,7 +804,7 @@ function ImportPreviewTable({ rows, onAction }: { rows: PreviewRow[]; onAction: 
   );
 }
 
-function ImportResult({ job }: { job: BillImportJob }) {
+function ImportResult({ job }: { job: ImportJobRecord }) {
   const failed = job.rowsFailed;
   return (
     <Card className="border-slate-200 bg-white shadow-sm">
@@ -764,7 +821,7 @@ function ImportResult({ job }: { job: BillImportJob }) {
           ].map(([label, value]) => (
             <div key={label as string} className="rounded-lg border border-slate-200 bg-white p-3">
               <dt className="text-[11px] uppercase text-muted-foreground">{label}</dt>
-              <dd className="text-lg font-semibold">{value as number}</dd>
+              <dd className="text-lg font-semibold tabular-nums">{countText(value as number)}</dd>
             </div>
           ))}
         </dl>

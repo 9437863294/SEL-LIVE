@@ -841,9 +841,6 @@
   .dark :where(.hover\:bg-emerald-100:not(.keep-light, .keep-light *)):hover {
     background-color: rgb(16 185 129 / 0.240);
   }
-  .dark :where(.bg-emerald-100\/70:not(.keep-light, .keep-light *)) {
-    background-color: rgb(16 185 129 / 0.126);
-  }
   .dark :where(.border-emerald-100:not(.keep-light, .keep-light *)) {
     border-color: rgb(16 185 129 / 0.320);
   }
@@ -1133,7 +1130,6 @@
     background-color: rgb(59 130 246 / 0.180);
   }
   .dark :where(.bg-blue-50\/30:not(.keep-light, .keep-light *)),
-  .dark :where(.bg-blue-50\/40:not(.keep-light, .keep-light *)),
   .dark :where(.bg-blue-50\/60:not(.keep-light, .keep-light *)) {
     background-color: rgb(59 130 246 / 0.072);
   }

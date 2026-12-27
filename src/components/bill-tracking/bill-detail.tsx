@@ -6,17 +6,18 @@
  * Header and amount cards, then tabs: overview, deductions, receipts with the bill's ledger,
  * retention, documents, follow-ups with commitments, comments and the immutable activity trail.
  * Every action posts to the API, which re-checks permission and recomputes the bill; the page then
- * reloads the record rather than patching numbers locally.
+ * reloads the record rather than patching numbers locally. The open tab is kept in the address
+ * (`?tab=`), and what the top of the page says — the project, client, dates, category and amounts —
+ * is not said again in the Overview.
  */
 
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import {
   Activity,
   AlertTriangle,
   ArrowLeft,
-  Building2,
   CalendarClock,
   CalendarDays,
   Check,
@@ -36,7 +37,6 @@ import {
   Loader2,
   Mail,
   MessageSquare,
-  MoreHorizontal,
   Paperclip,
   Pencil,
   PhoneCall,
@@ -46,7 +46,6 @@ import {
   StickyNote,
   Trash2,
   Undo2,
-  Upload,
   UploadCloud,
   Wallet,
 } from 'lucide-react';
@@ -57,22 +56,27 @@ import { TableCard } from '@/components/shared/table-card';
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Card, CardContent } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { ConfirmDialog } from '@/components/shared/confirm-dialog';
+import { ClampedText } from '@/components/shared/clamped-text';
 import { SectionHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
 import { PM_DIALOG } from '@/components/project-management/pm-shell';
+import { useBackNavigation, type BackNavigation } from '@/hooks/use-back-navigation';
 import { useToast } from '@/hooks/use-toast';
+import { noteAddressChange } from '@/lib/navigation-history';
 import { cn } from '@/lib/utils';
-import { RETENTION_KINDS, WORKFLOW_PATH, daysBetween, deductionsOfKind, effectiveDeductions, totalDeduction, type LedgerLine } from '@/lib/bill-tracking/calculations';
+import { RETENTION_KINDS, daysBetween, deductionsOfKind, effectiveDeductions, totalDeduction, type LedgerLine } from '@/lib/bill-tracking/calculations';
 import { categoryName } from '@/lib/bill-tracking/categories';
-import { receiptBlockReason, type CertificationComparison } from '@/lib/bill-tracking/certification';
-import { availableActions, certificationBlocked, certificationNotDue, isAfterPayment, isStepEnabled, stepLabel, stepPermissionText, waitingFor, workflowPath, type AvailableMove, type WorkflowMove } from '@/lib/bill-tracking/workflow';
+import { receiptBlockReason, type CertificationComparison, type SuggestedNote } from '@/lib/bill-tracking/certification';
+import { mentionedUsers } from '@/lib/bill-tracking/mentions';
+import { availableActions, certificationBlocked, certificationNotDue, isAfterPayment, isStepEnabled, stepLabel, stepPermissionText, stepPermissions, waitingFor, workflowPath, type AvailableMove, type WorkflowMove } from '@/lib/bill-tracking/workflow';
 import { formatINR, subtractMoney, sumMoney, toPaise } from '@/lib/bill-tracking/money';
 import { projectDeductionTypes } from '@/lib/bill-tracking/deduction-types';
 import { describeTerms, valueFigures } from '@/lib/bill-tracking/value-basis';
@@ -85,7 +89,6 @@ import {
   DOCUMENT_CATEGORIES,
   FOLLOW_UP_METHODS,
   PAYMENT_STATUS_LABELS,
-  WORKFLOW_STATUS_LABELS,
   type BillWorkflowStatus,
   type CertificationState,
   type Bill,
@@ -100,14 +103,17 @@ import {
   type RetentionRelease,
 } from '@/lib/bill-tracking/types';
 
+import { SaveWithdrawn, useCheckedSave } from './bt-checks';
 import { btDownload, btFetch, useBt, useBtQuery, useLookups, useStepLabel, useWorkflowActor } from './bt-client';
+import { PersonSelect, SearchSelect, usePersonOptions, weekLabel } from './bt-pickers';
 import { billReference, type BillRow } from './bill-register';
-import { AgeingBadge, Amount, BtEmpty, BtError, BtLoading, Notice, TransactionTypeBadge, dateText, dateTimeText, paymentStatusText, BT_TAB, BT_TABS_LIST, StatStrip, TabCount } from './bt-ui';
+import { AgeingBadge, Amount, BtEmpty, BtError, BtLoading, FormField, InfoTip, NotRaisedYet, Notice, RupeeInput, Term, TransactionTypeBadge, dateText, dateTimeText, paymentStatusText, BT_TAB, BT_TABS_LIST, TabCount, type StatItem } from './bt-ui';
 
 interface Detail {
   bill: BillRow;
   ledger: LedgerLine[];
-  collections: BillCollection[];
+  /** `partOf`: how many other bills the receipt pays, on projects this person does not see. */
+  collections: (BillCollection & { partOf?: number })[];
   followUps: BillFollowUp[];
   comments: BillComment[];
   documents: BillDocument[];
@@ -127,11 +133,27 @@ interface Detail {
   noteInvoice?: Pick<Bill, 'deductions' | 'taxableAmount' | 'grossAmount'> | null;
 }
 
+/** The tabs of a bill, by their names in the address. */
+const DETAIL_TABS = ['overview', 'certification', 'deductions', 'collections', 'retention', 'documents', 'followup', 'comments', 'activity'];
+
+/** Puts the open tab in the address without a navigation, so a reload or a shared link opens it again. */
+function keepTabInAddress(tab: string) {
+  const query = new URLSearchParams(window.location.search);
+  if (tab === 'overview') query.delete('tab');
+  else query.set('tab', tab);
+  const text = query.toString();
+  window.history.replaceState(null, '', `${window.location.pathname}${text ? `?${text}` : ''}`);
+  noteAddressChange();
+}
 
 export default function BillDetail({ billId }: { billId: string }) {
   const { data, loading, error, reload } = useBtQuery<Detail>(`bills/${billId}`);
   const params = useSearchParams();
-  const [tab, setTab] = useState(params.get('tab') ?? 'overview');
+  const [tab, setOpenTab] = useState(params.get('tab') ?? 'overview');
+  const setTab = (next: string) => {
+    setOpenTab(next);
+    keepTabInAddress(next);
+  };
   if (loading && !data) return <BtLoading label="Loading bill…" />;
   if (!data) return <BtError message={error ?? 'Bill not found.'} onRetry={reload} />;
   return <DetailBody detail={data} reload={reload} tab={tab} setTab={setTab} />;
@@ -225,7 +247,8 @@ function billPipeline(bill: BillRow, certificationState: CertificationState | nu
       // Following up is optional work, not a milestone: this place on the line shows the payment
       // itself — done once received, amber while part-paid or still unpaid after the bill moved on.
       const paymentText = paymentStatusText(bill);
-      const caption = current ? `Following up · ${paymentText}` : isAfterPayment(at) ? `${paymentText} · ${stepLabel(settings, at)}` : paymentText;
+      // A bill the client has not been sent has no payment to speak of yet.
+      const caption = bill.unraised ? undefined : current ? `Following up · ${paymentText}` : isAfterPayment(at) ? `${paymentText} · ${stepLabel(settings, at)}` : paymentText;
       const tone: StepTone = paid ? 'done' : partly || index < atIndex ? 'attention' : current ? 'current' : 'pending';
       return { status, label: 'Payment', caption, tone, current };
     }
@@ -266,13 +289,13 @@ function Pipeline({ steps }: { steps: PipelineStep[] }) {
 }
 
 /**
- * The top of a bill: back, the project it belongs to, what it is called (the GST invoice, or the
- * internal bill number where there is none) and what can be done with it; then, under a rule, its
- * pipeline from draft to payment, with the certification and the payment on their stages. The
- * actions sit on their own row beneath the title; on a phone the pipeline scrolls sideways, opened at
- * the current stage.
+ * The top of a bill: back (to where it was opened from — a filtered register comes back as it was),
+ * what it is called (the GST invoice, or the internal bill number where there is none) and what can be
+ * done with it; then, under a rule, its pipeline from draft to payment, with the certification and the
+ * payment on their stages. The actions sit on their own row beneath the title; on a phone the pipeline
+ * scrolls sideways, opened at the current stage.
  */
-function BillHeader({ bill, certificationState, actions }: { bill: BillRow; certificationState: CertificationState | null; actions: ReactNode }) {
+function BillHeader({ bill, back, certificationState, actions }: { bill: BillRow; back: BackNavigation; certificationState: CertificationState | null; actions: ReactNode }) {
   const title = bill.gstInvoiceNumber || bill.billSerialNumber || 'Bill';
   const { config } = useLookups();
   const steps = billPipeline(bill, certificationState, config.settings);
@@ -283,24 +306,16 @@ function BillHeader({ bill, certificationState, actions }: { bill: BillRow; cert
       <div className="flex flex-col gap-4 p-4 sm:p-6">
         <div className="flex min-w-0 flex-1 items-start gap-4">
           <Button asChild variant="outline" size="icon" className="h-10 w-10 shrink-0 rounded-lg print:hidden">
-            <Link href="/bill-tracking/bills" aria-label="Bill register" title="Bill register">
+            <Link href={back.href} onClick={back.onClick} aria-label={back.label} title={back.label}>
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             </Link>
           </Button>
-          <div className="min-w-0 flex-1">
-            {/* The invoice number and its project on one row — the project after a rule, as a link to
-                its bills — wrapping only where the screen is too narrow for both. */}
-            <div className="flex min-h-10 min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
-              <h1 className="min-w-0 break-all text-xl font-bold leading-tight tracking-tight text-slate-900 sm:text-2xl">{title}</h1>
-              <CopyButton value={title} label={bill.gstInvoiceNumber ? 'Invoice number' : 'Bill number'} />
-              {bill.transactionType !== 'invoice' ? <TransactionTypeBadge type={bill.transactionType} /> : null}
-              <span className="mx-1 hidden h-5 w-px bg-slate-200 sm:block" aria-hidden="true" />
-              <Link href={`/bill-tracking/bills?project=${bill.projectId}&fy=all`} className="min-w-0 max-w-full truncate text-xs font-semibold uppercase tracking-wide text-emerald-700 hover:underline" title={`All bills of ${bill.projectNameSnapshot}`}>
-                {bill.projectNameSnapshot}
-              </Link>
-            </div>
-            {/* The long internal bill number is not repeated here: it heads the Overview's
-                "Invoice & GST" card, with its own copy button. */}
+          {/* The project heads the facts below, and the long internal bill number the Overview's
+              "Invoice & GST" card, with its own copy button. */}
+          <div className="flex min-h-10 min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1">
+            <h1 className="min-w-0 break-all text-xl font-bold leading-tight tracking-tight text-slate-900 sm:text-2xl">{title}</h1>
+            <CopyButton value={title} label={bill.gstInvoiceNumber ? 'Invoice number' : 'Bill number'} />
+            {bill.transactionType !== 'invoice' ? <TransactionTypeBadge type={bill.transactionType} /> : null}
           </div>
         </div>
         {actions ? <div className="page-header-actions flex w-full min-w-0 flex-wrap items-center gap-2.5 print:hidden sm:pl-14">{actions}</div> : null}
@@ -310,11 +325,24 @@ function BillHeader({ bill, certificationState, actions }: { bill: BillRow; cert
   );
 }
 
+/** What a permission lets a person do, for "Anyone who can …". */
+const PERMISSION_WORDS: Record<string, string> = {
+  Add: 'add bills',
+  Submit: 'submit bills',
+  Edit: 'edit bills',
+  Verify: 'verify bills',
+  Approve: 'approve bills',
+  Raise: 'raise bills',
+  Certify: 'record the client’s certification',
+  'Edit After Approval': 'edit approved bills',
+  'Override Status': 'set the payment status by hand',
+};
+
 /**
- * The bill's key facts, under its header: dates, client, year and category in a grid that reflows
- * from two columns on a phone to six on a desktop; then what the bill waits for, and — while payment
- * waits for the client's certification — that hold, all in one card rather than a row of tiny labels
- * and a separate banner.
+ * The bill's key facts, under its header and nowhere else on the page: project, client, dates, year
+ * and category in a grid that reflows from two columns on a phone to one line on a desktop; then what
+ * the bill waits for, and — while payment waits for the client's certification — that hold, all in one
+ * card rather than a row of tiny labels and a separate banner.
  */
 function BillFacts({
   bill,
@@ -327,22 +355,36 @@ function BillFacts({
   bill: BillRow;
   category: string;
   today: string;
-  waitingOn: { stage: string; who: string } | null;
+  waitingOn: { stage: string; who: ReactNode } | null;
   awaitingCertification: boolean;
   onOpenCertification?: () => void;
 }) {
   const overdueDays = bill.overdue && bill.dueDate ? Math.max(0, daysBetween(bill.dueDate, today) ?? 0) : 0;
-  const facts: { label: string; value: ReactNode; hint?: ReactNode; wide?: boolean }[] = [
+  const facts: { label: string; value: ReactNode; hint?: ReactNode; className?: string }[] = [
+    // The two long names first: each claims more of the row, and a row of its own on a phone.
+    {
+      label: 'Project',
+      className: 'basis-60 grow-[2]',
+      value: (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Link href={`/bill-tracking/bills?project=${bill.projectId}&fy=all`} className="line-clamp-2 text-emerald-700 hover:underline">
+              {bill.projectNameSnapshot}
+            </Link>
+          </TooltipTrigger>
+          <TooltipContent className="max-w-sm break-words text-xs">{bill.projectNameSnapshot} · open its bills</TooltipContent>
+        </Tooltip>
+      ),
+    },
+    { label: 'Client', className: 'basis-48 grow-[2]', value: bill.clientNameSnapshot ? <ClampedText text={bill.clientNameSnapshot} lines={2} /> : <span className="font-normal text-slate-400">Not set</span> },
     { label: 'Bill date', value: dateText(bill.billDate) },
     {
       label: 'Due date',
       value: <span className={bill.overdue ? 'text-rose-700' : undefined}>{dateText(bill.dueDate)}</span>,
       hint: bill.overdue ? <span className="font-medium text-rose-600">{overdueDays ? `${overdueDays} day${overdueDays === 1 ? '' : 's'} overdue` : 'Overdue'}</span> : undefined,
     },
-    { label: 'Client', value: bill.clientNameSnapshot ? bill.clientNameSnapshot : <span className="font-normal text-slate-400">Not set</span> },
     { label: 'Financial year', value: bill.financialYear },
-    // The widest value: it claims more of the row, and a row of its own on a phone.
-    { label: 'Category', value: category, hint: bill.billTypeName, wide: true },
+    { label: 'Category', value: category, hint: `${bill.billTypeName}${bill.isRetentionBill ? ' · retention bill' : ''}` },
   ];
   return (
     <section aria-label="Bill details" className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -351,7 +393,7 @@ function BillFacts({
           background draws the dividers wherever the rows break. */}
       <dl className="flex flex-wrap gap-px bg-slate-100">
         {facts.map((fact) => (
-          <div key={fact.label} className={cn('min-w-0 grow bg-white px-4 py-3', fact.wide ? 'basis-60 grow-[2]' : 'basis-36')}>
+          <div key={fact.label} className={cn('min-w-0 bg-white px-4 py-3', fact.className ?? 'grow basis-32')}>
             <dt className="text-[11px] font-medium uppercase tracking-wide text-slate-500">{fact.label}</dt>
             <dd className="mt-1 break-words text-sm font-semibold text-slate-900">{fact.value}</dd>
             {fact.hint ? <dd className="mt-0.5 break-words text-xs text-slate-500">{fact.hint}</dd> : null}
@@ -404,7 +446,8 @@ function BillFacts({
 
 /**
  * The bill's tabs share the bar's width from a laptop up, so the row is filled edge to edge instead
- * of bunching on the left; below that they keep their size and the bar scrolls sideways.
+ * of bunching on the left; below that they keep their size and the bar scrolls sideways. Words and
+ * counts only: with an icon each, the nine did not fit a 1440 px screen and Activity was out of sight.
  */
 const DETAIL_TAB = cn(BT_TAB, 'lg:flex-1');
 
@@ -415,16 +458,16 @@ const DETAIL_TAB = cn(BT_TAB, 'lg:flex-1');
  */
 function useBillCan(bill: Pick<Bill, 'projectId'>) {
   const { can } = useBt();
-  const lookups = useLookups();
-  const inScope = lookups.allProjects || lookups.projects.some((entry) => entry.id === bill.projectId);
-  return (resource: string, action: string) => inScope && can(resource, action);
+  return (resource: string, action: string) => can(resource, action, bill.projectId);
 }
 
 function DetailBody({ detail, reload, tab, setTab }: { detail: Detail; reload: () => void; tab: string; setTab: (tab: string) => void }) {
   const { bill } = detail;
   const lookups = useLookups();
   const can = useBillCan(bill);
-  const router = useRouter();
+  // To the page this one was opened from — a filtered list as it was — else the register.
+  const back = useBackNavigation('/bill-tracking/bills', { fallbackLabel: 'Back to the bill register' });
+  const checked = useCheckedSave();
   const { toast } = useToast();
   const [dialog, setDialog] = useState<null | 'workflow' | 'override' | 'due' | 'mismatch' | 'delete' | 'email'>(null);
   const [pendingAction, setPendingAction] = useState<WorkflowMove | null>(null);
@@ -440,6 +483,19 @@ function DetailBody({ detail, reload, tab, setTab }: { detail: Detail; reload: (
   const claimBill = isRetentionBillOf(bill.transactionType, bill);
   const shownClaim = claimBill ? (bill.certification?.retentionClaimed ?? claimOfRetentionBill(bill).claim ?? 0) : 0;
   const comparison = detail.certification;
+  const gstAfter = gstToFollowText(comparison?.suggestedNote);
+  // An address can name a tab this bill does not have (Certification on a credit note).
+  const openTab = DETAIL_TABS.includes(tab) && (tab !== 'certification' || comparison) ? tab : 'overview';
+  // A link elsewhere on the page that opens a tab also brings it into view: the tabs are below the fold.
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const [jumps, setJumps] = useState(0);
+  useEffect(() => {
+    if (jumps) tabsRef.current?.scrollIntoView({ block: 'start' });
+  }, [jumps]);
+  const goToTab = (next: string) => {
+    setTab(next);
+    setJumps((count) => count + 1);
+  };
 
   // Settings → Workflow: the stages in use and who may move this bill on (named people or permission holders).
   const actor = useWorkflowActor();
@@ -453,31 +509,44 @@ function DetailBody({ detail, reload, tab, setTab }: { detail: Detail; reload: (
     ? null
     : waiting.status === null
       ? { stage: 'Correction', who: waiting.userIds.map(nameOf).join(', ') || 'The preparer' }
-      : { stage: stepLabel(settings, waiting.status), who: waiting.userIds.length ? waiting.userIds.map(nameOf).join(', ') : `Anyone with ${stepPermissionText(settings, waiting.status)}` };
-  const runWorkflow = async (move: WorkflowMove, remarks?: string) => {
-    try {
-      await btFetch(`bills/${bill.id}/workflow`, { body: { action: move.action, to: move.to, remarks } });
-      toast({ title: 'Workflow updated' });
-      reload();
-    } catch (caught) {
-      toast({ title: 'Could not update the workflow', description: caught instanceof Error ? caught.message : undefined, variant: 'destructive' });
-    }
+      : {
+          stage: stepLabel(settings, waiting.status),
+          who: waiting.userIds.length ? (
+            waiting.userIds.map(nameOf).join(', ')
+          ) : (
+            <Term tip={`Permission: Bill Tracking · ${stepPermissionText(settings, waiting.status)}`}>Anyone who can {stepPermissions(settings, waiting.status).map((entry) => PERMISSION_WORDS[entry] ?? entry).join(' or ')}</Term>
+          ),
+        };
+  const [moving, setMoving] = useState(false);
+  /** Makes the move, or throws why not: the remark dialog shows that and keeps what was typed. */
+  const moveBill = async (move: WorkflowMove, remarks?: string) => {
+    await btFetch(`bills/${bill.id}/workflow`, { body: { action: move.action, to: move.to, remarks } });
+    toast({ title: 'Workflow updated' });
+    reload();
   };
   // Return, close and reopen ask for a remark first; the rest move the bill at once.
   const startWorkflow = (move: WorkflowMove) => {
     if (move.action === 'return' || move.action === 'reopen' || move.to === 'closed') {
       setPendingAction(move);
       setDialog('workflow');
-    } else void runWorkflow(move);
+      return;
+    }
+    setMoving(true);
+    void moveBill(move)
+      .catch((caught) => toast({ title: 'Could not update the workflow', description: caught instanceof Error ? caught.message : undefined, variant: 'destructive' }))
+      .finally(() => setMoving(false));
   };
-  // The move into the step the bill is waiting for is the one to make, so it is the solid button.
   const moveKey = (move: AvailableMove) => `wf-${move.action}-${move.to ?? ''}`;
   const nextMove = actions.find((entry) => entry.tone !== 'danger' && entry.to === waiting?.status) ?? actions.find((entry) => entry.tone !== 'danger');
-  const nextAction = nextMove ? moveKey(nextMove) : null;
+  const canReceive = can('Collections', 'Add') && bill.outstandingAmount !== 0 && !receiptBlock;
+  // One solid button, the thing to do next: the certification when that is what the bill waits for, else
+  // the move into the step it waits for, else taking the money (or the certification that holds it up).
+  const certifyNext = canCertify && Boolean(comparison) && !bill.certification && waiting?.status === 'certified';
+  const nextAction = certifyNext ? 'certify' : nextMove ? moveKey(nextMove) : canReceive && !bill.unraised ? 'receive' : canCertify && receiptBlock ? 'certify' : null;
   // The remark dialog's wording: the move's own label (a renamed Close says so).
   const pendingLabel = pendingAction ? actions.find((entry) => entry.action === pendingAction.action && entry.to === pendingAction.to)?.label : undefined;
-  // The header's actions, most important first: the next workflow step, then taking the money (or
-  // the certification it waits for), the other workflow moves, Edit, and the tools after them.
+  // The header's actions, most important first: the next thing to do, then taking the money (or the
+  // certification it waits for), the other workflow moves, Edit, and the tools after them.
   const certificationLabel = bill.certification ? 'Edit client certification' : 'Record certification';
   const headerActions: OverflowAction[] = [
     ...actions.map((entry): OverflowAction => ({
@@ -486,17 +555,19 @@ function DetailBody({ detail, reload, tab, setTab }: { detail: Detail; reload: (
       icon: entry.tone === 'danger' ? Undo2 : CheckCircle2,
       variant: moveKey(entry) === nextAction ? 'primary' : entry.tone === 'danger' ? 'danger' : 'secondary',
       priority: moveKey(entry) === nextAction ? 0 : entry.tone === 'danger' ? 3 : 2,
+      disabled: moving,
       onSelect: () => startWorkflow(entry),
     })),
-    ...(can('Collections', 'Add') && bill.outstandingAmount !== 0 && !receiptBlock
-      ? [{ key: 'receive', label: 'Receive', icon: Wallet, href: `/bill-tracking/collections/new?bill=${bill.id}`, variant: 'primary', priority: 1 } satisfies OverflowAction]
+    // Money can come before the bill has gone to the client (an advance), but it is not the next thing to do.
+    ...(canReceive
+      ? [{ key: 'receive', label: 'Receive', icon: Wallet, href: `/bill-tracking/collections/new?bill=${bill.id}`, variant: nextAction === 'receive' ? 'primary' : 'secondary', priority: nextAction === 'receive' ? 0 : bill.unraised ? 8 : 1 } satisfies OverflowAction]
       : []),
     // Payment waiting on the certification makes recording it a main action; otherwise a tool.
     ...(canCertify && (receiptBlock || detail.certification)
-      ? [{ key: 'certify', label: certificationLabel, icon: ClipboardCheck, href: `/bill-tracking/bills/${bill.id}/certify`, variant: receiptBlock ? 'primary' : 'secondary', priority: receiptBlock ? 1 : 6 } satisfies OverflowAction]
+      ? [{ key: 'certify', label: certificationLabel, icon: ClipboardCheck, href: `/bill-tracking/bills/${bill.id}/certify`, variant: nextAction === 'certify' ? 'primary' : 'secondary', priority: nextAction === 'certify' ? 0 : receiptBlock ? 1 : 6 } satisfies OverflowAction]
       : []),
     ...(can('Bills', 'Edit') ? [{ key: 'edit', label: 'Edit', icon: Pencil, href: `/bill-tracking/bills/${bill.id}/edit`, priority: 4 } satisfies OverflowAction] : []),
-    ...(can('Follow-ups', 'Add') ? [{ key: 'follow-up', label: 'Add follow-up', icon: PhoneCall, onSelect: () => setTab('followup'), priority: 5 } satisfies OverflowAction] : []),
+    ...(can('Follow-ups', 'Add') ? [{ key: 'follow-up', label: 'Add follow-up', icon: PhoneCall, onSelect: () => goToTab('followup'), priority: 5 } satisfies OverflowAction] : []),
     ...(bill.netMismatch && !bill.netMismatch.resolvedAt && can('Bills', 'Verify')
       ? [{ key: 'mismatch', label: 'Resolve net mismatch', icon: AlertTriangle, onSelect: () => setDialog('mismatch'), priority: 6 } satisfies OverflowAction]
       : []),
@@ -509,7 +580,8 @@ function DetailBody({ detail, reload, tab, setTab }: { detail: Detail; reload: (
           { key: 'debit-note', label: 'Raise debit note', icon: FileText, href: `/bill-tracking/bills/new?type=debit_note&project=${bill.projectId}&against=${bill.id}`, priority: 8 },
         ] satisfies OverflowAction[])
       : []),
-    { key: 'email', label: 'Draft follow-up email', icon: Mail, onSelect: () => setDialog('email'), priority: 9 },
+    // It asks for payment, so only once the bill has gone to the client.
+    ...(bill.unraised ? [] : [{ key: 'email', label: 'Draft follow-up email', icon: Mail, onSelect: () => setDialog('email'), priority: 9 } satisfies OverflowAction]),
     ...(can('Bills', 'Approve') ? [{ key: 'due', label: 'Revise due date', icon: CalendarClock, onSelect: () => setDialog('due'), priority: 9 } satisfies OverflowAction] : []),
     ...(can('Bills', 'Override Status') ? [{ key: 'override', label: 'Override payment status', icon: ShieldCheck, onSelect: () => setDialog('override'), priority: 10 } satisfies OverflowAction] : []),
     ...(can('Bills', 'Delete')
@@ -521,6 +593,7 @@ function DetailBody({ detail, reload, tab, setTab }: { detail: Detail; reload: (
     <div className="space-y-4">
       <BillHeader
         bill={bill}
+        back={back}
         certificationState={detail.certification && !bill.isDeleted ? detail.certification.summary.state : null}
         actions={
           bill.isDeleted ? null : (
@@ -538,7 +611,7 @@ function DetailBody({ detail, reload, tab, setTab }: { detail: Detail; reload: (
         // Only once the bill has gone to the client: before it is raised there is nothing for the
         // client to certify yet, and the stage it waits for is said beside this already.
         awaitingCertification={Boolean(receiptBlock) && !bill.isDeleted && bill.outstandingAmount !== 0 && certificationNotDue(bill, settings) === null}
-        onOpenCertification={detail.certification ? () => setTab('certification') : undefined}
+        onOpenCertification={detail.certification ? () => goToTab('certification') : undefined}
       />
       {bill.isDeleted ? <Notice tone="rose" title="This bill has been deleted">{bill.deleteReason ?? 'No reason recorded.'} It is excluded from every total.</Notice> : null}
       {bill.againstBillId ? (
@@ -562,15 +635,23 @@ function DetailBody({ detail, reload, tab, setTab }: { detail: Detail; reload: (
       {/* Only the invoice value takes a note: the certified deductions already apply to the bill. */}
       {comparison?.summary.state === 'adjustment_pending' && bill.certification && !bill.isDeleted ? (
         <Notice tone="blue" title={`Client certified an invoice value of ${formatINR(bill.certification.grossAmount)} against ${formatINR(bill.grossAmount)} raised`}>
-          A {comparison.suggestedNote?.transactionType === 'debit_note' ? 'debit' : 'credit'} note of <b>{formatINR(Math.abs(comparison.suggestedNote?.netAmount ?? comparison.summary.pendingGross ?? 0))}</b> is still to be raised {settlingNoteTarget(bill) ?? 'against this debit note’s invoice (link it first)'} for the taxable and GST.
+          A {comparison.suggestedNote?.transactionType === 'debit_note' ? 'debit' : 'credit'} note of <b>{formatINR(Math.abs(comparison.suggestedNote?.netAmount ?? comparison.summary.pendingGross ?? 0))}</b> is still to be raised {settlingNoteTarget(bill) ?? 'against this debit note’s invoice (link it first)'} for the taxable{gstAfter ? '. ' : ' and GST.'}
+          {gstAfter}
           {toPaise(comparison.summary.deductionChange ?? 0) !== 0 ? ' The client’s certified deductions already apply — they need no note.' : ''}{' '}
-          <button type="button" className="font-medium text-emerald-700 hover:underline" onClick={() => setTab('certification')}>
+          <button type="button" className="font-medium text-emerald-700 hover:underline" onClick={() => goToTab('certification')}>
             See the comparison
           </button>
         </Notice>
       ) : null}
       {detail.notes.length ? <NotesAgainst bill={bill} notes={detail.notes} /> : null}
-      {bill.workflowStatus === 'returned' ? <Notice tone="rose" title="Returned for correction">See the activity tab for what needs correcting, then edit and resubmit.</Notice> : null}
+      {bill.workflowStatus === 'returned' ? (
+        <Notice tone="rose" title="Returned for correction">
+          <button type="button" className="font-medium underline underline-offset-2" onClick={() => goToTab('activity')}>
+            See what needs correcting
+          </button>
+          , then edit and resubmit.
+        </Notice>
+      ) : null}
       {bill.netMismatch && !bill.netMismatch.resolvedAt ? (
         <Notice tone="amber" title="Net amount mismatch from the legacy workbook">
           Imported net <b>{formatINR(bill.netMismatch.imported, { paise: true })}</b> vs calculated net <b>{formatINR(bill.netMismatch.calculated, { paise: true })}</b>. The bill uses the calculated figure; a finance user should review and resolve it.
@@ -587,7 +668,7 @@ function DetailBody({ detail, reload, tab, setTab }: { detail: Detail; reload: (
         </Notice>
       ) : null}
 
-      <StatStrip
+      <AmountStrip
         items={[
           // A retention bill claims retention back: no taxable or GST (`retention-bill.ts`).
           ...(claimBill
@@ -616,41 +697,43 @@ function DetailBody({ detail, reload, tab, setTab }: { detail: Detail; reload: (
           },
           { label: 'Net receivable', value: <Amount value={bill.netReceivable} signed />, hint: bill.certification && toPaise(raisedNet) !== toPaise(bill.netReceivable) ? `Raised ${formatINR(raisedNet)}` : undefined },
           { label: 'Received', value: <Amount value={bill.totalReceived} signed />, tone: 'text-emerald-700' },
-          { label: 'Outstanding', value: <Amount value={bill.outstandingAmount} signed />, tone: bill.outstandingAmount > 0 ? 'text-rose-700' : 'text-slate-900' },
+          bill.unraised
+            ? { label: 'Outstanding', value: <span className="block whitespace-normal text-sm font-medium leading-snug">Not raised to the client yet</span>, tone: 'text-slate-500' }
+            : { label: 'Outstanding', value: <Amount value={bill.outstandingAmount} signed />, tone: bill.outstandingAmount > 0 ? 'text-rose-700' : 'text-slate-900' },
         ]}
       />
 
-      <Tabs value={tab} onValueChange={setTab}>
+      <Tabs ref={tabsRef} value={openTab} onValueChange={setTab} className="scroll-mt-[calc(var(--app-header-offset,4rem)+0.75rem)]">
         <TabsList className={BT_TABS_LIST}>
           <TabsTrigger className={DETAIL_TAB} value="overview">
-            <FileText className="h-4 w-4" aria-hidden="true" /> Overview
+            Overview
           </TabsTrigger>
           {detail.certification ? (
             <TabsTrigger className={DETAIL_TAB} value="certification">
-              <ClipboardCheck className="h-4 w-4" aria-hidden="true" /> Certification
+              Certification
               {detail.certification.summary.state === 'adjustment_pending' ? <span className="h-1.5 w-1.5 rounded-full bg-violet-500" aria-label="note still to raise" /> : null}
             </TabsTrigger>
           ) : null}
           <TabsTrigger className={DETAIL_TAB} value="deductions">
-            <Scissors className="h-4 w-4" aria-hidden="true" /> Deductions <TabCount value={effectiveDeductions(bill).length} />
+            Deductions <TabCount value={effectiveDeductions(bill).length} />
           </TabsTrigger>
           <TabsTrigger className={DETAIL_TAB} value="collections">
-            <Wallet className="h-4 w-4" aria-hidden="true" /> Receipts <TabCount value={detail.collections.length} />
+            Receipts <TabCount value={detail.collections.length} />
           </TabsTrigger>
           <TabsTrigger className={DETAIL_TAB} value="retention">
-            <PiggyBank className="h-4 w-4" aria-hidden="true" /> Retention
+            Retention
           </TabsTrigger>
           <TabsTrigger className={DETAIL_TAB} value="documents">
-            <Paperclip className="h-4 w-4" aria-hidden="true" /> Documents <TabCount value={detail.documents.length} />
+            Documents <TabCount value={detail.documents.length} />
           </TabsTrigger>
           <TabsTrigger className={DETAIL_TAB} value="followup">
-            <PhoneCall className="h-4 w-4" aria-hidden="true" /> Follow-up <TabCount value={detail.followUps.length} />
+            Follow-up <TabCount value={detail.followUps.length} />
           </TabsTrigger>
           <TabsTrigger className={DETAIL_TAB} value="comments">
-            <MessageSquare className="h-4 w-4" aria-hidden="true" /> Comments <TabCount value={detail.comments.length} />
+            Comments <TabCount value={detail.comments.length} />
           </TabsTrigger>
           <TabsTrigger className={DETAIL_TAB} value="activity">
-            <Activity className="h-4 w-4" aria-hidden="true" /> Activity
+            Activity
           </TabsTrigger>
         </TabsList>
 
@@ -692,7 +775,7 @@ function DetailBody({ detail, reload, tab, setTab }: { detail: Detail; reload: (
         confirm={pendingKind === 'return' ? 'Return' : pendingLabel ?? (pendingKind === 'close' ? 'Close bill' : 'Reopen')}
         onClose={() => setDialog(null)}
         onConfirm={async (remarks) => {
-          if (pendingAction) await runWorkflow(pendingAction, remarks || undefined);
+          if (pendingAction) await moveBill(pendingAction, remarks || undefined);
           setDialog(null);
         }}
       />
@@ -736,15 +819,43 @@ function DetailBody({ detail, reload, tab, setTab }: { detail: Detail; reload: (
         destructive
         onClose={() => setDialog(null)}
         onConfirm={async (reason) => {
-          await btFetch(`bills/${bill.id}`, { method: 'DELETE', body: { reason } });
+          await checked.run((acknowledged) => btFetch(`bills/${bill.id}`, { method: 'DELETE', body: { reason, acknowledged } }));
+          setDialog(null);
           toast({ title: 'Bill deleted' });
-          router.push('/bill-tracking/bills');
+          back.go({ replace: true });
         }}
       />
       <EmailDraftDialog open={dialog === 'email'} bill={bill} followUps={detail.followUps} onClose={() => setDialog(null)} userName={lookups.user.name} reference={reference} />
+      {checked.dialog}
     </div>
   );
 }
+
+/**
+ * Amounts in one frame, split by hairlines. Label, figure and note all sit to the right of their tile,
+ * as in a column of amounts, so each label stands over its own figure. A tile that does not fit moves
+ * to the next row whole, and the rows fill the frame edge to edge.
+ */
+function AmountStrip({ items }: { items: StatItem[] }) {
+  return (
+    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+      <dl className="-ml-px -mt-px flex flex-wrap">
+        {items.map((item, index) => (
+          <div key={index} className="grow basis-32 border-l border-t border-slate-200 px-3.5 py-3 text-right">
+            {/* Label centred, figure to the right, as in every other strip of the module (`StatStrip`). */}
+            <dt className="whitespace-nowrap text-center text-[11px] font-medium uppercase tracking-wide text-slate-500">{item.label}</dt>
+            <dd className={cn('mt-1 whitespace-nowrap text-base font-semibold tabular-nums', item.tone ?? 'text-slate-900')}>{item.value}</dd>
+            {item.hint ? <dd className="mt-0.5 whitespace-nowrap text-[11px] text-slate-500">{item.hint}</dd> : null}
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+/** Where the GST cannot go on the same note as the taxable: the note it goes on (`SuggestedNote.gstToFollow`). */
+const gstToFollowText = (note: SuggestedNote | null | undefined): string | null =>
+  note?.gstToFollow ? `The GST of ${formatINR(Math.abs(note.gstToFollow))} goes on a second note, a ${note.gstToFollow > 0 ? 'debit' : 'credit'} note, after this one.` : null;
 
 /* ── tabs ────────────────────────────────────────────────────────────────── */
 
@@ -768,12 +879,12 @@ function orDash(value: ReactNode): ReactNode {
 
 /**
  * One group of the Overview: a titled card of label / value rows, labels to the left and values to
- * the right, a hairline between rows. Grouped by what a reader is looking for — the invoice, where
- * the bill belongs, its dates, its collection — rather than one 25-field grid read left to right.
+ * the right, a hairline between rows. Grouped by what a reader is looking for — the invoice, its dates
+ * and office, its collection — rather than one long grid read left to right.
  */
-function DetailGroup({ icon: Icon, title, rows, children }: { icon: typeof FileText; title: string; rows: [string, ReactNode][]; children?: ReactNode }) {
+function DetailGroup({ icon: Icon, title, rows, className, children }: { icon: typeof FileText; title: string; rows: [string, ReactNode][]; className?: string; children?: ReactNode }) {
   return (
-    <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+    <section className={cn('overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm', className)}>
       <h3 className="flex items-center gap-2 border-b border-slate-200 bg-slate-50/70 px-4 py-2.5 text-sm font-semibold text-slate-800">
         <Icon className="h-4 w-4 text-slate-500" aria-hidden="true" />
         {title}
@@ -817,19 +928,19 @@ function GstLines({ bill }: { bill: Bill }) {
   );
 }
 
+/** What the top of the page does not already say: project, client, bill and due dates and category are there. */
 function OverviewTab({ bill }: { bill: BillRow }) {
   const lookups = useLookups();
   const basis = lookups.config.settings.defaultAgeingBasis;
   const notes = [bill.description && ['Description', bill.description], bill.remarks && ['Remarks', bill.remarks]].filter(Boolean) as [string, string][];
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         <DetailGroup
           icon={FileText}
           title="Invoice & GST"
           rows={[
             ['Bill number', bill.billSerialNumber ? <span className="inline-flex items-center gap-0.5">{bill.billSerialNumber}<CopyButton value={bill.billSerialNumber} label="Bill number" /></span> : null],
-            ['GST invoice', bill.gstInvoiceNumber ?? 'NA'],
             ['GST', <GstLines key="gst" bill={bill} />],
             ['SEL GST registration', bill.gstRegistrationLabel ? `${bill.gstRegistrationLabel}${bill.gstRegistrationGstin ? ` · ${bill.gstRegistrationGstin}` : ''}` : null],
             ['Client GSTIN', bill.clientGstin],
@@ -837,46 +948,29 @@ function OverviewTab({ bill }: { bill: BillRow }) {
           ]}
         />
         <DetailGroup
-          icon={Building2}
-          title="Project & classification"
-          rows={[
-            ['Project', bill.projectNameSnapshot],
-            ['Client', bill.clientNameSnapshot],
-            ['DGM office', bill.dgmOffice],
-            ['Main category', categoryName(bill.billCategory, lookups.config.billCategories, bill.billCategoryName)],
-            ['Sub category', `${bill.billTypeName}${bill.isRetentionBill ? ' · retention bill' : ''}`],
-            ['Stage', bill.currentStage],
-          ]}
-        />
-        <DetailGroup
           icon={CalendarDays}
-          title="Dates"
+          title="Dates & office"
           rows={[
-            ['Bill date', dateText(bill.billDate)],
             ['Submission date', dateText(bill.submissionDate)],
             ['Bill passed date', dateText(bill.passedDate)],
-            [
-              'Due date',
-              bill.dueDate ? (
-                <span key="due" className={bill.overdue ? 'text-rose-700' : undefined}>
-                  {dateText(bill.dueDate)}
-                  {bill.overdue ? <span className="ml-1.5 rounded-full bg-rose-50 px-1.5 py-0.5 text-[11px] font-semibold text-rose-700">Overdue</span> : null}
-                </span>
-              ) : null,
-            ],
             ['Expected payment', dateText(bill.expectedPaymentDate)],
+            ['Stage', bill.currentStage],
+            ['DGM office', bill.dgmOffice],
           ]}
         />
         <DetailGroup
           icon={Wallet}
           title="Collection"
+          // Two to a row on a tablet: the third fills the second row.
+          className="md:col-span-2 xl:col-span-1"
           rows={[
-            ['Ageing', bill.ageingBucket ? <AgeingBadge key="age" label={bill.ageingBucket} days={bill.ageingDays} buckets={lookups.config.settings.ageingBuckets} /> : null],
+            ['Ageing', bill.unraised ? <NotRaisedYet key="age" /> : bill.ageingBucket ? <AgeingBadge key="age" label={bill.ageingBucket} days={bill.ageingDays} buckets={lookups.config.settings.ageingBuckets} /> : null],
             ['Collection owner', bill.collectionOwnerName],
-            ['Target week', bill.targetWeek],
-            ['Received week', bill.receivedWeek],
+            ['Target week', bill.targetWeek ? weekLabel(bill.targetWeek) : null],
+            ['Received week', bill.receivedWeek ? weekLabel(bill.receivedWeek) : null],
             ['Last receipt', dateText(bill.lastReceiptDate)],
-            ['Shortfall / surplus', <Amount key="sf" value={bill.shortfallSurplus} signed />],
+            // The same figure as Outstanding above, unless a payment status set by hand holds that at zero.
+            ...(toPaise(bill.shortfallSurplus) !== toPaise(bill.outstandingAmount) ? ([['Shortfall / surplus', <Amount key="sf" value={bill.shortfallSurplus} signed />]] as [string, ReactNode][]) : []),
           ]}
         />
       </div>
@@ -927,10 +1021,12 @@ function OverviewTab({ bill }: { bill: BillRow }) {
           Created {dateTimeText(bill.createdAt)} by {bill.createdByName ?? bill.createdBy}
         </span>
         <span>Last changed {dateTimeText(bill.updatedAt)}</span>
-        <span>
-          Ageing from the {AGEING_BASIS_LABELS[basis].toLowerCase()}
-          {basis === 'billDate' ? '' : ' (the bill date where it is not set)'}
-        </span>
+        {bill.unraised ? null : (
+          <span>
+            Ageing from the {AGEING_BASIS_LABELS[basis].toLowerCase()}
+            {basis === 'billDate' ? '' : ' (the bill date where it is not set)'}
+          </span>
+        )}
       </p>
     </div>
   );
@@ -983,6 +1079,7 @@ function CertificationTab({ detail, reload }: { detail: Detail; reload: () => vo
   }
 
   const { summary, lines, suggestedNote } = comparison;
+  const gstAfter = gstToFollowText(suggestedNote);
   const noteWord = suggestedNote?.transactionType === 'debit_note' ? 'debit' : 'credit';
   // Deductions take no note: the certified ones apply to the bill as they are. Said wherever they moved,
   // even when a line changed and the total did not.
@@ -998,14 +1095,14 @@ function CertificationTab({ detail, reload }: { detail: Detail; reload: () => vo
   return (
     <div className="space-y-4">
       {/* Client changed = note to raise + notes raised − deductions changed (which the certification applies). */}
-      <StatStrip
+      <AmountStrip
         items={[
           { label: 'Raised net', value: <Amount value={summary.raisedNet} signed /> },
           { label: 'Certified net', value: <Amount value={summary.certifiedNet} signed />, tone: 'text-emerald-700' },
           { label: 'Client changed', value: <Amount value={summary.variance} signed />, tone: (summary.variance ?? 0) < 0 ? 'text-rose-700' : 'text-slate-900' },
           ...(deductionsMoved ? [{ label: 'Deductions changed', value: <Amount value={deductionChange} />, tone: deductionChange > 0 ? 'text-rose-700' : 'text-slate-900', hint: 'Applied — no note' }] : []),
           { label: `Notes raised · ${summary.notesCount}`, value: <Amount value={summary.notesNet} signed /> },
-          { label: 'Note to raise', value: <Amount value={summary.pendingGross} signed />, tone: summary.state === 'matched' ? 'text-emerald-700' : 'text-violet-700', hint: summary.state === 'matched' ? 'Matched' : 'Taxable + GST' },
+          { label: 'Note to raise', value: <Amount value={gstAfter ? suggestedNote?.netAmount : summary.pendingGross} signed />, tone: summary.state === 'matched' ? 'text-emerald-700' : 'text-violet-700', hint: summary.state === 'matched' ? 'Matched' : gstAfter ? 'Taxable, then GST' : 'Taxable + GST' },
         ]}
       />
 
@@ -1022,8 +1119,9 @@ function CertificationTab({ detail, reload }: { detail: Detail; reload: () => vo
             </div>
             <div className="mt-0.5 text-xs">
               Taxable {formatINR(suggestedNote.taxableAmount)} · GST {formatINR(suggestedNote.gstAmount)} —{' '}
-              {settlingNoteTarget(bill) ? `raised ${settlingNoteTarget(bill)}, it brings the bill plus its notes to the taxable and GST the client certified.` : 'link this debit note to its invoice first (Edit): the note settling it is raised against that invoice.'}
+              {settlingNoteTarget(bill) ? `raised ${settlingNoteTarget(bill)}, it brings the bill plus its notes to the taxable${gstAfter ? '' : ' and GST'} the client certified.` : 'link this debit note to its invoice first (Edit): the note settling it is raised against that invoice.'}
             </div>
+            {gstAfter ? <div className="mt-0.5 text-xs font-medium">{gstAfter}</div> : null}
             {deductionText ? <div className="mt-0.5 text-xs">{deductionText}</div> : null}
           </div>
           {can('Bills', 'Add') && !bill.isDeleted && settlingNoteTarget(bill) ? (
@@ -1079,8 +1177,10 @@ function CertificationTab({ detail, reload }: { detail: Detail; reload: () => vo
 
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
         <header className="border-b border-slate-100 px-4 py-3">
-          <h3 className="text-sm font-semibold text-slate-800">Raised vs certified, line by line</h3>
-          <p className="mt-0.5 text-xs text-slate-500">Still to adjust = certified − (raised + notes raised against this bill): what a credit / debit note settles. Deductions need none — the client’s certified deductions apply as they are.</p>
+          <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-800">
+            Raised vs certified, line by line
+            <InfoTip label="About raised vs certified">Still to adjust = certified − (raised + notes raised against this bill). A credit or debit note settles it. Deductions need no note: the client’s certified deductions apply as they are.</InfoTip>
+          </h3>
         </header>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[640px] text-sm">
@@ -1396,16 +1496,28 @@ function DeductionLines({ lines, emptyText }: { lines: readonly BillDeduction[];
 function CollectionsTab({ detail, reload }: { detail: Detail; reload: () => void }) {
   const can = useBillCan(detail.bill);
   const { toast } = useToast();
-  const [cancelling, setCancelling] = useState<BillCollection | null>(null);
+  const checked = useCheckedSave();
+  const [cancelling, setCancelling] = useState<Detail['collections'][number] | null>(null);
+  const [verifying, setVerifying] = useState<string | null>(null);
   const verify = async (id: string) => {
+    setVerifying(id);
     try {
-      await btFetch(`collections/${id}`, { body: { action: 'verify' } });
+      await checked.run((acknowledged) => btFetch(`collections/${id}`, { body: { action: 'verify', acknowledged } }));
       toast({ title: 'Receipt verified' });
       reload();
     } catch (caught) {
-      toast({ title: 'Could not verify', description: caught instanceof Error ? caught.message : undefined, variant: 'destructive' });
+      if (!(caught instanceof SaveWithdrawn)) toast({ title: 'Could not verify', description: caught instanceof Error ? caught.message : undefined, variant: 'destructive' });
+    } finally {
+      setVerifying(null);
     }
   };
+  /** What else a receipt pays. With bills on projects not shown, its amount here is only the part shown. */
+  const alsoPays = (collection: Detail['collections'][number]) =>
+    collection.partOf
+      ? `${collection.allocations.length > 1 ? ` · one receipt across ${collection.allocations.length} bills shown here` : ''} · also pays ${collection.partOf} bill${collection.partOf === 1 ? '' : 's'} on other projects`
+      : collection.allocations.length > 1
+        ? ` · part of a ${formatINR(collection.amount)} receipt across ${collection.allocations.length} bills`
+        : '';
   return (
     <div className="space-y-4">
       <Card className="border-slate-200 bg-white shadow-sm">
@@ -1421,19 +1533,19 @@ function CollectionsTab({ detail, reload }: { detail: Detail; reload: () => void
                     <p className="font-medium text-slate-800">
                       <Amount value={share} /> <span className="text-xs font-normal text-muted-foreground">on {dateText(collection.receiptDate)}</span>
                     </p>
-                    <p className="text-xs text-muted-foreground">
+                    <p className="break-words text-xs text-muted-foreground">
                       {collection.paymentMode ?? 'Mode not recorded'}
                       {collection.utrNumber ? ` · UTR ${collection.utrNumber}` : ''}
                       {collection.bankAccountName ? ` · into ${collection.bankAccountName}` : ''}
-                      {collection.allocations.length > 1 ? ` · part of a ${formatINR(collection.amount)} receipt across ${collection.allocations.length} bills` : ''}
+                      {alsoPays(collection)}
                       {collection.remarks ? ` · ${collection.remarks}` : ''}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
                     <StatusBadge tone={collection.status === 'verified' ? 'success' : collection.status === 'draft' ? 'warning' : 'neutral'}>{collection.status === 'draft' ? 'Awaiting verification' : collection.status === 'verified' ? 'Verified' : 'Cancelled'}</StatusBadge>
                     {collection.status === 'draft' && can('Collections', 'Verify') ? (
-                      <Button size="sm" variant="outline" onClick={() => void verify(collection.id)}>
-                        Verify
+                      <Button size="sm" variant="outline" disabled={verifying !== null} onClick={() => void verify(collection.id)}>
+                        {verifying === collection.id ? 'Verifying…' : 'Verify'}
                       </Button>
                     ) : null}
                     {collection.status !== 'cancelled' && can('Collections', 'Cancel') ? (
@@ -1459,7 +1571,13 @@ function CollectionsTab({ detail, reload }: { detail: Detail; reload: () => void
       <ReasonDialog
         open={Boolean(cancelling)}
         title="Cancel receipt"
-        description={cancelling ? `Cancels the ${formatINR(cancelling.amount)} receipt of ${dateText(cancelling.receiptDate)} on every bill it was allocated to. It stays in the audit trail.` : ''}
+        description={
+          !cancelling
+            ? ''
+            : cancelling.partOf
+              ? `Cancels the receipt of ${dateText(cancelling.receiptDate)} on every bill it pays, ${cancelling.partOf} of them on other projects. It stays in the audit trail.`
+              : `Cancels the ${formatINR(cancelling.amount)} receipt of ${dateText(cancelling.receiptDate)} on every bill it pays. It stays in the audit trail.`
+        }
         label="Reason *"
         required
         destructive
@@ -1467,11 +1585,13 @@ function CollectionsTab({ detail, reload }: { detail: Detail; reload: () => void
         onClose={() => setCancelling(null)}
         onConfirm={async (reason) => {
           if (!cancelling) return;
-          await btFetch(`collections/${cancelling.id}`, { body: { action: 'cancel', reason } });
+          await checked.run((acknowledged) => btFetch(`collections/${cancelling.id}`, { body: { action: 'cancel', reason, acknowledged } }));
           setCancelling(null);
+          toast({ title: 'Receipt cancelled' });
           reload();
         }}
       />
+      {checked.dialog}
     </div>
   );
 }
@@ -1746,6 +1866,8 @@ function DocumentsTab({ bill, documents, reload }: { bill: BillRow; documents: B
   const [category, setCategory] = useState<BillDocumentCategory>('Invoice');
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [removing, setRemoving] = useState<BillDocument | null>(null);
+  // Adding and removing alike: a deleted bill keeps its documents as they are.
   const canUpload = can('Bills', 'Edit') && !bill.isDeleted;
   const counts = new Map<string, number>();
   for (const document of documents) counts.set(document.category, (counts.get(document.category) ?? 0) + 1);
@@ -1778,18 +1900,21 @@ function DocumentsTab({ bill, documents, reload }: { bill: BillRow; documents: B
   };
 
   const remove = async (document: BillDocument) => {
-    if (!window.confirm(`Remove ${document.fileName} from this bill? The file is kept in the audit trail.`)) return;
     try {
       await btFetch(`documents/${document.id}`, { method: 'DELETE' });
+      toast({ title: 'Document removed' });
       reload();
     } catch (caught) {
       toast({ title: 'Could not remove the document', description: caught instanceof Error ? caught.message : undefined, variant: 'destructive' });
+      // The question stays open, to try again.
+      throw caught;
     }
   };
   const open = (document: BillDocument, inline: boolean) =>
     void btDownload(`documents/${document.id}`, document.fileName, inline).catch((caught) => toast({ title: 'Could not open', description: String(caught), variant: 'destructive' }));
 
   return (
+    <>
     <TableCard descriptionAs="info"
       title="Documents"
       icon={Paperclip}
@@ -1911,8 +2036,8 @@ function DocumentsTab({ bill, documents, reload }: { bill: BillRow; documents: B
                       <Button size="sm" variant="ghost" className="h-8 w-8 p-0" onClick={() => open(document, false)} aria-label={`Download ${document.fileName}`} title="Download">
                         <Download className="h-4 w-4" />
                       </Button>
-                      {can('Bills', 'Edit') ? (
-                        <Button size="sm" variant="ghost" className="h-8 w-8 p-0 text-rose-700 hover:bg-rose-50" aria-label={`Remove ${document.fileName}`} title="Remove" onClick={() => void remove(document)}>
+                      {canUpload ? (
+                        <Button size="sm" variant="ghost" className="h-8 w-8 p-0 text-rose-700 hover:bg-rose-50" aria-label={`Remove ${document.fileName}`} title="Remove" onClick={() => setRemoving(document)}>
                           <Trash2 className="h-4 w-4" />
                         </Button>
                       ) : null}
@@ -1925,21 +2050,72 @@ function DocumentsTab({ bill, documents, reload }: { bill: BillRow; documents: B
         </TableBody>
       </Table>
     </TableCard>
+    <ConfirmDialog
+      open={removing !== null}
+      onOpenChange={(open) => !open && setRemoving(null)}
+      title="Remove this document?"
+      description={`${removing?.fileName ?? 'It'} is taken off the bill. The file is kept in the audit trail.`}
+      confirmLabel="Remove"
+      destructive
+      onConfirm={() => (removing ? remove(removing) : undefined)}
+    />
+    </>
   );
 }
+
+/** An amount as typed — "5,00,000", "₹5 00 000" — or null when it is not a number above zero. */
+const typedAmount = (text: string): number | null => {
+  const parsed = Number(text.replace(/[,₹\s]/g, ''));
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+};
+
+/** Under an amount box: what is wrong with it, else the amount as read, in Indian grouping. */
+const amountNote = (text: string, problem?: string): ReactNode => {
+  if (problem) return <FieldProblem>{problem}</FieldProblem>;
+  const amount = typedAmount(text);
+  return amount === null ? undefined : <span className="tabular-nums text-slate-600">{formatINR(amount)}</span>;
+};
+
+function FieldProblem({ children }: { children: ReactNode }) {
+  return (
+    <span role="alert" className="text-rose-700">
+      {children}
+    </span>
+  );
+}
+
+const CONFIDENCE_LABELS = { low: 'Low', medium: 'Medium', high: 'High' } as const;
+type Confidence = keyof typeof CONFIDENCE_LABELS;
+
+const isOpenPromise = (followUp: BillFollowUp) => followUp.commitment?.status === 'pending' || followUp.commitment?.status === 'partially_fulfilled';
 
 function FollowUpTab({ bill, followUps, reload }: { bill: BillRow; followUps: BillFollowUp[]; reload: () => void }) {
   const lookups = useLookups();
   const can = useBillCan(bill);
   const { toast } = useToast();
-  const blank = { followUpDate: lookups.today, method: 'Phone', contactPerson: '', discussion: '', nextFollowUpDate: '', ownerId: bill.collectionOwnerId ?? '', commitmentDate: '', commitmentAmount: '', confidence: 'medium' };
+  const blank = { followUpDate: lookups.today, method: 'Phone', contactPerson: '', discussion: '', nextFollowUpDate: '', ownerId: bill.collectionOwnerId ?? '', commitmentDate: '', commitmentAmount: '', confidence: 'medium' as Confidence, replacesEarlier: true };
   const [form, setForm] = useState(blank);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Pressed Save with half a promise: from then on the missing half is said under its box. */
+  const [checkPromise, setCheckPromise] = useState(false);
+  const [partly, setPartly] = useState<BillFollowUp | null>(null);
+
+  const promised = Boolean(form.commitmentDate || form.commitmentAmount.trim());
+  const promiseAmount = typedAmount(form.commitmentAmount);
+  // A promise is a date and an amount. Half of one used to be dropped without a word while the
+  // follow-up was saved, so it is asked for instead.
+  const dateProblem = promised && !form.commitmentDate ? 'Enter the date it is promised by.' : undefined;
+  const amountProblem = promised && promiseAmount === null ? (form.commitmentAmount.trim() ? 'Enter an amount above zero.' : 'Enter the amount promised.') : undefined;
+  const openPromises = followUps.filter(isOpenPromise);
 
   const save = async () => {
-    setSaving(true);
     setError(null);
+    if (dateProblem || amountProblem) {
+      setCheckPromise(true);
+      return;
+    }
+    setSaving(true);
     try {
       await btFetch(`bills/${bill.id}/follow-ups`, {
         body: {
@@ -1948,11 +2124,13 @@ function FollowUpTab({ bill, followUps, reload }: { bill: BillRow; followUps: Bi
           contactPerson: form.contactPerson,
           discussion: form.discussion,
           nextFollowUpDate: form.nextFollowUpDate,
-          ownerId: form.ownerId || undefined,
-          commitment: form.commitmentDate && form.commitmentAmount ? { date: form.commitmentDate, amount: Number(form.commitmentAmount), confidence: form.confidence } : undefined,
+          // Left on "Me" it is me: without a person the server takes the bill's collection owner.
+          ownerId: form.ownerId || lookups.user.id,
+          ...(promised && promiseAmount !== null ? { commitment: { date: form.commitmentDate, amount: promiseAmount, confidence: form.confidence }, replacesEarlier: form.replacesEarlier } : {}),
         },
       });
       setForm(blank);
+      setCheckPromise(false);
       toast({ title: 'Follow-up recorded' });
       reload();
     } catch (caught) {
@@ -1962,20 +2140,12 @@ function FollowUpTab({ bill, followUps, reload }: { bill: BillRow; followUps: Bi
     }
   };
 
-  const updateCommitment = async (followUp: BillFollowUp, status: string) => {
-    let fulfilledAmount: number | undefined;
-    if (status === 'partially_fulfilled') {
-      const answer = window.prompt('Amount received against this commitment (₹)');
-      if (!answer) return;
-      fulfilledAmount = Number(answer);
-    }
-    try {
-      await btFetch(`bills/${bill.id}/follow-ups/${followUp.id}`, { method: 'PATCH', body: { status, fulfilledAmount, fulfilledDate: lookups.today } });
-      reload();
-    } catch (caught) {
-      toast({ title: 'Could not update', description: caught instanceof Error ? caught.message : undefined, variant: 'destructive' });
-    }
+  const saveCommitment = async (followUp: BillFollowUp, status: string, fulfilledAmount?: number) => {
+    await btFetch(`bills/${bill.id}/follow-ups/${followUp.id}`, { method: 'PATCH', body: { status, fulfilledAmount, fulfilledDate: lookups.today } });
+    reload();
   };
+  const updateCommitment = (followUp: BillFollowUp, status: string) =>
+    void saveCommitment(followUp, status).catch((caught) => toast({ title: 'Could not update', description: caught instanceof Error ? caught.message : undefined, variant: 'destructive' }));
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
@@ -1991,31 +2161,34 @@ function FollowUpTab({ bill, followUps, reload }: { bill: BillRow; followUps: Bi
                   {dateText(followUp.followUpDate)} · {followUp.method}
                   {followUp.contactPerson ? ` with ${followUp.contactPerson}` : ''}
                 </p>
-                <p className="whitespace-pre-wrap text-sm text-slate-700">{followUp.discussion}</p>
+                <p className="whitespace-pre-wrap break-words text-sm text-slate-700">{followUp.discussion}</p>
                 <p className="text-xs text-muted-foreground">
                   {followUp.ownerName ? `Owner ${followUp.ownerName} · ` : ''}
                   {followUp.nextFollowUpDate ? `Next ${dateText(followUp.nextFollowUpDate)} · ` : ''}by {followUp.createdByName ?? followUp.createdBy}
                 </p>
                 {followUp.commitment ? (
                   <div className="mt-1.5 flex flex-wrap items-center gap-2 rounded-md bg-amber-50 px-2 py-1.5 text-xs text-amber-900">
-                    <HandCoins className="h-3.5 w-3.5" />
-                    Client committed <b>{formatINR(followUp.commitment.amount)}</b> by <b>{dateText(followUp.commitment.date)}</b>
+                    <HandCoins className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      Client promised <b>{formatINR(followUp.commitment.amount)}</b> by <b>{dateText(followUp.commitment.date)}</b>
+                    </span>
                     <StatusBadge tone={followUp.commitment.status === 'fulfilled' ? 'success' : followUp.commitment.status === 'missed' || (followUp.commitment.status === 'pending' && followUp.commitment.date < lookups.today) ? 'danger' : 'warning'}>
                       {followUp.commitment.status === 'pending' && followUp.commitment.date < lookups.today ? 'Missed' : COMMITMENT_STATUS_LABELS[followUp.commitment.status]}
                     </StatusBadge>
+                    {followUp.commitment.confidence ? <span>Confidence: {CONFIDENCE_LABELS[followUp.commitment.confidence].toLowerCase()}</span> : null}
                     {followUp.commitment.fulfilledAmount ? <span>received {formatINR(followUp.commitment.fulfilledAmount)}</span> : null}
-                    {can('Follow-ups', 'Edit') && ['pending', 'partially_fulfilled'].includes(followUp.commitment.status) ? (
-                      <span className="flex gap-1">
-                        <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={() => void updateCommitment(followUp, 'fulfilled')}>
+                    {can('Follow-ups', 'Edit') && !bill.isDeleted && isOpenPromise(followUp) ? (
+                      <span className="flex flex-wrap gap-1">
+                        <Button size="sm" variant="outline" className="h-7 px-2 text-[11px]" onClick={() => updateCommitment(followUp, 'fulfilled')}>
                           Fulfilled
                         </Button>
-                        <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={() => void updateCommitment(followUp, 'partially_fulfilled')}>
+                        <Button size="sm" variant="outline" className="h-7 px-2 text-[11px]" onClick={() => setPartly(followUp)}>
                           Partly
                         </Button>
-                        <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={() => void updateCommitment(followUp, 'missed')}>
+                        <Button size="sm" variant="outline" className="h-7 px-2 text-[11px]" onClick={() => updateCommitment(followUp, 'missed')}>
                           Missed
                         </Button>
-                        <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={() => void updateCommitment(followUp, 'revised')}>
+                        <Button size="sm" variant="outline" className="h-7 px-2 text-[11px]" onClick={() => updateCommitment(followUp, 'revised')}>
                           Revised
                         </Button>
                       </span>
@@ -2029,18 +2202,16 @@ function FollowUpTab({ bill, followUps, reload }: { bill: BillRow; followUps: Bi
       </Card>
 
       {can('Follow-ups', 'Add') && !bill.isDeleted ? (
-        <Card className="border-slate-200 bg-white shadow-sm">
+        <Card className="border-slate-200 bg-white shadow-sm lg:self-start">
           <CardContent className="space-y-3 p-4">
             <SectionHeader descriptionAs="info" title="Record a follow-up" as="h3" />
-            <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1">
-                <Label className="text-xs">Date</Label>
-                <Input type="date" value={form.followUpDate} onChange={(event) => setForm({ ...form, followUpDate: event.target.value })} />
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs">Method</Label>
+            <div className="grid grid-cols-2 gap-3">
+              <FormField label="Date *" htmlFor="follow-up-date">
+                <Input id="follow-up-date" type="date" value={form.followUpDate} onChange={(event) => setForm({ ...form, followUpDate: event.target.value })} />
+              </FormField>
+              <FormField label="Method" htmlFor="follow-up-method">
                 <Select value={form.method} onValueChange={(value) => setForm({ ...form, method: value })}>
-                  <SelectTrigger>
+                  <SelectTrigger id="follow-up-method" className="text-left">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -2051,72 +2222,156 @@ function FollowUpTab({ bill, followUps, reload }: { bill: BillRow; followUps: Bi
                     ))}
                   </SelectContent>
                 </Select>
+              </FormField>
+            </div>
+            <FormField label="Contact person" htmlFor="follow-up-contact">
+              <Input id="follow-up-contact" maxLength={120} value={form.contactPerson} onChange={(event) => setForm({ ...form, contactPerson: event.target.value })} />
+            </FormField>
+            <FormField label="Discussion *" htmlFor="follow-up-discussion">
+              <Textarea id="follow-up-discussion" rows={3} value={form.discussion} onChange={(event) => setForm({ ...form, discussion: event.target.value })} />
+            </FormField>
+            <FormField label="Next follow-up" htmlFor="follow-up-next">
+              <Input id="follow-up-next" type="date" value={form.nextFollowUpDate} onChange={(event) => setForm({ ...form, nextFollowUpDate: event.target.value })} />
+            </FormField>
+            <FormField label="Owner" htmlFor="follow-up-owner">
+              <PersonSelect id="follow-up-owner" emptyLabel="Me" value={form.ownerId} onChange={(ownerId) => setForm({ ...form, ownerId })} />
+            </FormField>
+            <fieldset className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
+              <legend className="sr-only">Client’s promise</legend>
+              <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-900" aria-hidden="true">
+                Client’s promise (optional)
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <FormField label="By date" htmlFor="promise-date" hint={checkPromise && dateProblem ? <FieldProblem>{dateProblem}</FieldProblem> : undefined}>
+                  <Input id="promise-date" type="date" className="bg-white" value={form.commitmentDate} onChange={(event) => setForm({ ...form, commitmentDate: event.target.value })} />
+                </FormField>
+                <FormField label="Amount" htmlFor="promise-amount" hint={amountNote(form.commitmentAmount, checkPromise ? amountProblem : undefined)}>
+                  <RupeeInput id="promise-amount" value={form.commitmentAmount} onChange={(commitmentAmount) => setForm({ ...form, commitmentAmount })} />
+                </FormField>
               </div>
-            </div>
-            <div className="space-y-1">
-              <Label className="text-xs">Contact person</Label>
-              <Input value={form.contactPerson} onChange={(event) => setForm({ ...form, contactPerson: event.target.value })} />
-            </div>
-            <div className="space-y-1">
-              <Label className="text-xs">Discussion *</Label>
-              <Textarea rows={3} value={form.discussion} onChange={(event) => setForm({ ...form, discussion: event.target.value })} />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1">
-                <Label className="text-xs">Next follow-up</Label>
-                <Input type="date" value={form.nextFollowUpDate} onChange={(event) => setForm({ ...form, nextFollowUpDate: event.target.value })} />
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs">Owner</Label>
-                <Select value={form.ownerId || 'none'} onValueChange={(value) => setForm({ ...form, ownerId: value === 'none' ? '' : value })}>
-                  <SelectTrigger>
+              <FormField label="How sure is it?" htmlFor="promise-confidence">
+                <Select value={form.confidence} onValueChange={(value) => setForm({ ...form, confidence: value as Confidence })}>
+                  <SelectTrigger id="promise-confidence" className="bg-white text-left">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent className="max-h-72">
-                    <SelectItem value="none">Me</SelectItem>
-                    {lookups.users.map((user) => (
-                      <SelectItem key={user.id} value={user.id}>
-                        {user.name}
+                  <SelectContent>
+                    {Object.entries(CONFIDENCE_LABELS).map(([value, label]) => (
+                      <SelectItem key={value} value={value}>
+                        {label}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
-              </div>
-            </div>
-            <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-2">
-              <p className="mb-1 text-xs font-semibold text-amber-900">Client commitment (optional)</p>
-              <div className="grid grid-cols-2 gap-2">
-                <Input type="date" aria-label="Commitment date" value={form.commitmentDate} onChange={(event) => setForm({ ...form, commitmentDate: event.target.value })} />
-                <Input inputMode="decimal" aria-label="Commitment amount" placeholder="Amount ₹" value={form.commitmentAmount} onChange={(event) => setForm({ ...form, commitmentAmount: event.target.value })} />
-              </div>
-            </div>
+              </FormField>
+              {promised && openPromises.length ? (
+                <label className="flex items-start gap-2 text-xs leading-snug text-amber-900">
+                  <Checkbox className="mt-px" checked={form.replacesEarlier} onCheckedChange={(value) => setForm({ ...form, replacesEarlier: value === true })} />
+                  <span>
+                    This replaces the {openPromises.length === 1 ? 'promise' : `${openPromises.length} promises`} of{' '}
+                    {openPromises.map((entry) => `${formatINR(entry.commitment?.amount)} by ${dateText(entry.commitment?.date)}`).join(', ')}
+                  </span>
+                </label>
+              ) : null}
+            </fieldset>
             <BtError message={error} />
-            <Button className="w-full" disabled={saving || form.discussion.trim().length < 2} onClick={() => void save()}>
+            <Button className="w-full" disabled={saving || !form.followUpDate || form.discussion.trim().length < 2} onClick={() => void save()}>
               {saving ? 'Saving…' : 'Save follow-up'}
             </Button>
           </CardContent>
         </Card>
       ) : null}
+
+      <PartlyDialog
+        followUp={partly}
+        onClose={() => setPartly(null)}
+        onSave={async (followUp, amount) => {
+          await saveCommitment(followUp, 'partially_fulfilled', amount);
+          setPartly(null);
+        }}
+      />
     </div>
+  );
+}
+
+/** How much of a promise has come in. It opens empty each time, and stays open with the reason when it cannot be saved. */
+function PartlyDialog({ followUp, onClose, onSave }: { followUp: BillFollowUp | null; onClose: () => void; onSave: (followUp: BillFollowUp, amount: number) => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Dialog open={followUp !== null} onOpenChange={(next) => !next && !busy && onClose()}>
+      <DialogContent className={PM_DIALOG.content}>{followUp ? <PartlyForm followUp={followUp} busy={busy} setBusy={setBusy} onClose={onClose} onSave={onSave} /> : null}</DialogContent>
+    </Dialog>
+  );
+}
+
+function PartlyForm({ followUp, busy, setBusy, onClose, onSave }: { followUp: BillFollowUp; busy: boolean; setBusy: (busy: boolean) => void; onClose: () => void; onSave: (followUp: BillFollowUp, amount: number) => Promise<void> }) {
+  const [text, setText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const amount = typedAmount(text);
+  const submit = async () => {
+    if (amount === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onSave(followUp, amount);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not save.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <DialogHeader className={PM_DIALOG.header}>
+        <DialogTitle>Promise partly kept</DialogTitle>
+        <DialogDescription>
+          The client promised {formatINR(followUp.commitment?.amount)} by {dateText(followUp.commitment?.date)}.
+        </DialogDescription>
+      </DialogHeader>
+      <div className={PM_DIALOG.body}>
+        <FormField label="Amount received so far *" htmlFor="promise-received" hint={amountNote(text, text.trim() && amount === null ? 'Enter an amount above zero.' : undefined)}>
+          <RupeeInput id="promise-received" value={text} onChange={setText} />
+        </FormField>
+        <BtError message={error} />
+      </div>
+      <DialogFooter className={PM_DIALOG.footer}>
+        <Button variant="outline" disabled={busy} onClick={onClose}>
+          Cancel
+        </Button>
+        <Button disabled={busy || amount === null} onClick={() => void submit()}>
+          {busy ? 'Saving…' : 'Save'}
+        </Button>
+      </DialogFooter>
+    </>
   );
 }
 
 function CommentsTab({ bill, comments, reload }: { bill: BillRow; comments: BillComment[]; reload: () => void }) {
   const lookups = useLookups();
+  const people = usePersonOptions();
   // Commenting takes Bills · View on the bill's project, as the server checks — someone here only
   // because a workflow step names them reads the comments but cannot add one.
   const canComment = useBillCan(bill)('Bills', 'View');
   const { toast } = useToast();
   const [text, setText] = useState('');
+  // Who was chosen from the list, in order: it settles which of two people with one name is meant.
+  const [picked, setPicked] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
-  const mentionable = lookups.users;
-  // "@Name" tokens resolve to user ids so the mentioned people are notified.
-  const mentions = mentionable.filter((user) => text.includes(`@${user.name}`)).map((user) => user.id);
+  const box = useRef<HTMLTextAreaElement>(null);
+  /** Writes "@Name" where the cursor was, in place of an "@" just typed there. */
+  const mention = (userId: string) => {
+    const user = lookups.users.find((entry) => entry.id === userId);
+    if (!user) return;
+    const at = box.current?.selectionStart ?? text.length;
+    const before = text.slice(0, at).replace(/@$/, '');
+    setText(`${before}${before && !/\s$/.test(before) ? ' ' : ''}@${user.name} ${text.slice(at)}`);
+    setPicked((current) => [...current, userId]);
+  };
   const post = async () => {
     setSaving(true);
     try {
-      await btFetch(`bills/${bill.id}/comments`, { body: { text, mentions } });
+      await btFetch(`bills/${bill.id}/comments`, { body: { text, mentions: mentionedUsers(text, lookups.users, picked) } });
       setText('');
+      setPicked([]);
       reload();
     } catch (caught) {
       // The text stays in the box, to post again.
@@ -2128,32 +2383,17 @@ function CommentsTab({ bill, comments, reload }: { bill: BillRow; comments: Bill
   return (
     <Card className="border-slate-200 bg-white shadow-sm">
       <CardContent className="space-y-3 p-4">
-        <SectionHeader descriptionAs="info" title="Internal comments" icon={MessageSquare} as="h3" description="Comments are kept in full — nothing overwrites an earlier remark. Type @Name to notify someone." />
+        <SectionHeader descriptionAs="info" title="Internal comments" icon={MessageSquare} as="h3" description="Comments are kept in full: nothing overwrites an earlier one. Mention someone to notify them." />
         {canComment ? (
-        <div className="space-y-2">
-          <Textarea rows={3} value={text} onChange={(event) => setText(event.target.value)} placeholder="Add a comment…" />
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <select
-              aria-label="Mention someone"
-              className="h-8 rounded-md border border-input bg-background px-2 text-xs"
-              value=""
-              onChange={(event) => {
-                const user = mentionable.find((entry) => entry.id === event.target.value);
-                if (user) setText((current) => `${current}${current && !current.endsWith(' ') ? ' ' : ''}@${user.name} `);
-              }}
-            >
-              <option value="">@ Mention…</option>
-              {mentionable.map((user) => (
-                <option key={user.id} value={user.id}>
-                  {user.name}
-                </option>
-              ))}
-            </select>
-            <Button size="sm" disabled={saving || !text.trim()} onClick={() => void post()}>
-              {saving ? 'Posting…' : 'Post comment'}
-            </Button>
+          <div className="space-y-2">
+            <Textarea ref={box} rows={3} value={text} onChange={(event) => setText(event.target.value)} placeholder="Add a comment…" aria-label="Comment" />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <SearchSelect className="w-52 max-w-full" aria-label="Mention someone" value="" onChange={mention} options={people} placeholder="@ Mention someone" searchPlaceholder="Code, name or designation" noMatch="Nobody matches." />
+              <Button disabled={saving || !text.trim()} onClick={() => void post()}>
+                {saving ? 'Posting…' : 'Post comment'}
+              </Button>
+            </div>
           </div>
-        </div>
         ) : (
           <p className="text-sm text-muted-foreground">Adding a comment needs Bills · View on this bill’s project.</p>
         )}
@@ -2163,7 +2403,7 @@ function CommentsTab({ bill, comments, reload }: { bill: BillRow; comments: Bill
               <p className="text-xs text-muted-foreground">
                 {comment.createdByName ?? comment.createdBy} · {dateTimeText(comment.createdAt)}
               </p>
-              <p className="mt-1 whitespace-pre-wrap text-sm text-slate-800">{comment.text}</p>
+              <p className="mt-1 whitespace-pre-wrap break-words text-sm text-slate-800">{comment.text}</p>
             </li>
           ))}
         </ul>
@@ -2272,19 +2512,7 @@ export function ActivityTimeline({ entries, billNumber }: { entries: BillActivit
 
 /* ── dialogs ─────────────────────────────────────────────────────────────── */
 
-function ReasonDialog({
-  open,
-  title,
-  description,
-  label,
-  required,
-  confirm,
-  destructive,
-  dateLabel,
-  onClose,
-  onConfirm,
-}: {
-  open: boolean;
+interface ReasonFormProps {
   title: string;
   description: string;
   label: string;
@@ -2293,62 +2521,81 @@ function ReasonDialog({
   destructive?: boolean;
   dateLabel?: string;
   onClose: () => void;
+  /** Throws when it could not be done: the dialog stays open, with what was typed and the reason why. */
   onConfirm: (reason: string, date: string) => Promise<void>;
-}) {
+}
+
+/** Asks for a reason before something is done. The form is mounted with the dialog, so each opens empty. */
+function ReasonDialog({ open, ...form }: ReasonFormProps & { open: boolean }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && !busy && form.onClose()}>
+      <DialogContent className={PM_DIALOG.content}>
+        <ReasonForm {...form} busy={busy} setBusy={setBusy} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ReasonForm({ title, description, label, required, confirm, destructive, dateLabel, onClose, onConfirm, busy, setBusy }: ReasonFormProps & { busy: boolean; setBusy: (busy: boolean) => void }) {
   const [reason, setReason] = useState('');
   const [date, setDate] = useState('');
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submit = async () => {
     setBusy(true);
     setError(null);
     try {
       await onConfirm(reason.trim(), date);
-      setReason('');
-      setDate('');
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Failed.');
+      // Gone back from a warning: nothing was done, and there is nothing to report.
+      if (!(caught instanceof SaveWithdrawn)) setError(caught instanceof Error ? caught.message : 'It could not be done. Try again.');
     } finally {
       setBusy(false);
     }
   };
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <>
+      <DialogHeader className={PM_DIALOG.header}>
+        <DialogTitle>{title}</DialogTitle>
+        <DialogDescription>{description}</DialogDescription>
+      </DialogHeader>
+      <div className={PM_DIALOG.body}>
+        {dateLabel ? (
+          <FormField label={dateLabel} htmlFor="reason-date">
+            <Input id="reason-date" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+          </FormField>
+        ) : null}
+        <FormField label={label} htmlFor="reason-text">
+          <Textarea id="reason-text" rows={3} value={reason} onChange={(event) => setReason(event.target.value)} />
+        </FormField>
+        <BtError message={error} />
+      </div>
+      <DialogFooter className={PM_DIALOG.footer}>
+        <Button variant="outline" disabled={busy} onClick={onClose}>
+          Cancel
+        </Button>
+        <Button variant={destructive ? 'destructive' : 'default'} disabled={busy || (required && reason.trim().length < 3) || (Boolean(dateLabel) && !date)} onClick={() => void submit()}>
+          {busy ? 'Working…' : confirm}
+        </Button>
+      </DialogFooter>
+    </>
+  );
+}
+
+function OverrideDialog({ open, ...form }: { open: boolean; bill: Bill; onClose: () => void; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && !busy && form.onClose()}>
       <DialogContent className={PM_DIALOG.content}>
-        <DialogHeader className={PM_DIALOG.header}>
-          <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>{description}</DialogDescription>
-        </DialogHeader>
-        <div className={PM_DIALOG.body}>
-          {dateLabel ? (
-            <div className="space-y-1">
-              <Label>{dateLabel}</Label>
-              <Input type="date" value={date} onChange={(event) => setDate(event.target.value)} />
-            </div>
-          ) : null}
-          <div className="space-y-1">
-            <Label>{label}</Label>
-            <Textarea rows={3} value={reason} onChange={(event) => setReason(event.target.value)} />
-          </div>
-          <BtError message={error} />
-        </div>
-        <DialogFooter className={PM_DIALOG.footer}>
-          <Button variant="outline" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant={destructive ? 'destructive' : 'default'} disabled={busy || (required && reason.trim().length < 3) || (Boolean(dateLabel) && !date)} onClick={() => void submit()}>
-            {busy ? 'Working…' : confirm}
-          </Button>
-        </DialogFooter>
+        <OverrideForm {...form} busy={busy} setBusy={setBusy} />
       </DialogContent>
     </Dialog>
   );
 }
 
-function OverrideDialog({ open, bill, onClose, onDone }: { open: boolean; bill: Bill; onClose: () => void; onDone: () => void }) {
+function OverrideForm({ bill, onClose, onDone, busy, setBusy }: { bill: Bill; onClose: () => void; onDone: () => void; busy: boolean; setBusy: (busy: boolean) => void }) {
   const [status, setStatus] = useState<string>(bill.paymentStatusOverride?.status ?? 'adjusted');
   const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submit = async (clear = false) => {
     setBusy(true);
@@ -2357,55 +2604,51 @@ function OverrideDialog({ open, bill, onClose, onDone }: { open: boolean; bill: 
       await btFetch(`bills/${bill.id}/status`, { body: { status: clear ? null : status, reason } });
       onDone();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Failed.');
+      setError(caught instanceof Error ? caught.message : 'It could not be done. Try again.');
     } finally {
       setBusy(false);
     }
   };
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className={PM_DIALOG.content}>
-        <DialogHeader className={PM_DIALOG.header}>
-          <DialogTitle>Override payment status</DialogTitle>
-          <DialogDescription>The status is normally calculated from verified receipts. An override needs a reason and is recorded in the audit trail; “Adjusted” and “Received” set the outstanding to zero.</DialogDescription>
-        </DialogHeader>
-        <div className={PM_DIALOG.body}>
-          <div className="space-y-1">
-            <Label>Status</Label>
-            <Select value={status} onValueChange={setStatus}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {(['adjusted', 'received', 'partially_received', 'not_received', 'over_received'] as BillPaymentStatus[]).map((entry) => (
-                  <SelectItem key={entry} value={entry}>
-                    {PAYMENT_STATUS_LABELS[entry]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1">
-            <Label>Reason *</Label>
-            <Textarea rows={3} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="e.g. Client deducted LD of ₹35,000 — accepted by management" />
-          </div>
-          <BtError message={error} />
-        </div>
-        <DialogFooter className={PM_DIALOG.footer}>
-          {bill.paymentStatusOverride ? (
-            <Button variant="ghost" disabled={busy || reason.trim().length < 3} onClick={() => void submit(true)}>
-              Remove override
-            </Button>
-          ) : null}
-          <Button variant="outline" onClick={onClose}>
-            Cancel
+    <>
+      <DialogHeader className={PM_DIALOG.header}>
+        <DialogTitle>Override payment status</DialogTitle>
+        <DialogDescription>The status is normally worked out from verified receipts. “Adjusted” and “Received” set the outstanding to zero. The reason is kept in the audit trail.</DialogDescription>
+      </DialogHeader>
+      <div className={PM_DIALOG.body}>
+        <FormField label="Status" htmlFor="override-status">
+          <Select value={status} onValueChange={setStatus}>
+            <SelectTrigger id="override-status" className="text-left">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {(['adjusted', 'received', 'partially_received', 'not_received', 'over_received'] as BillPaymentStatus[]).map((entry) => (
+                <SelectItem key={entry} value={entry}>
+                  {PAYMENT_STATUS_LABELS[entry]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </FormField>
+        <FormField label="Reason *" htmlFor="override-reason">
+          <Textarea id="override-reason" rows={3} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="e.g. Client deducted LD of ₹35,000 — accepted by management" />
+        </FormField>
+        <BtError message={error} />
+      </div>
+      <DialogFooter className={PM_DIALOG.footer}>
+        {bill.paymentStatusOverride ? (
+          <Button variant="ghost" disabled={busy || reason.trim().length < 3} onClick={() => void submit(true)}>
+            Remove override
           </Button>
-          <Button disabled={busy || reason.trim().length < 3} onClick={() => void submit()}>
-            Override
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        ) : null}
+        <Button variant="outline" disabled={busy} onClick={onClose}>
+          Cancel
+        </Button>
+        <Button disabled={busy || reason.trim().length < 3} onClick={() => void submit()}>
+          {busy ? 'Working…' : 'Override'}
+        </Button>
+      </DialogFooter>
+    </>
   );
 }
 

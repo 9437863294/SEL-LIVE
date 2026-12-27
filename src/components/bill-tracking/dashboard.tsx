@@ -3,49 +3,35 @@
 /**
  * Bill Tracking dashboard (`/bill-tracking/dashboard`).
  *
- * Every figure is computed on the server from the caller's in-scope bills for the selected filters,
- * and every figure is a way in: KPI cards, chart bars and table rows link to the register, the
- * outstanding list or a report pre-filtered to exactly what was counted.
+ * Two strips of figures, then the charts: what was billed in the period chosen, and what is owed now,
+ * which does not depend on the year a bill was dated in (Settings can have it follow the year). Every
+ * figure is computed on the server and is a way in: it links to the register, a report or the
+ * retention page filtered to exactly what was counted. Lists of bills are on those pages, not here.
  */
 
 import { useEffect } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import {
-  AlertTriangle,
-  Banknote,
-  CalendarClock,
-  CircleDollarSign,
-  ClipboardCheck,
-  Clock,
-  Coins,
-  Gauge,
-  HandCoins,
-  Landmark,
-  LayoutDashboard,
-  PiggyBank,
-  ReceiptIndianRupee,
-  Scale,
-  Scissors,
-  TrendingUp,
-  Wallet,
-} from 'lucide-react';
+import { LayoutDashboard } from 'lucide-react';
 
-import { KpiCard } from '@/components/shared/kpi-card';
 import { PageHeader } from '@/components/shared/page-header';
+import { monthKeyOf, monthRange } from '@/lib/bill-tracking/calculations';
 import { categoryName } from '@/lib/bill-tracking/categories';
 import type { CertificationTotals } from '@/lib/bill-tracking/certification';
-import type { AgeingReport, CollectionLine, DashboardKpis, ExceptionItem, ForecastItem, ForecastWindow, GroupRow, MonthlyFlowPoint, TargetPerformanceRow } from '@/lib/bill-tracking/reports';
+import type { AgeingReport, DashboardKpis, ForecastWindow, GroupRow, MonthlyFlowPoint, TargetPerformanceRow } from '@/lib/bill-tracking/reports';
 
-import { useBtQuery, useLookups } from './bt-client';
-import { BillFilterBar, useUrlFilters } from './bt-filters';
-import { billReference, type BillRow } from './bill-register';
+import { useBt, useBtQuery, useLookups } from './bt-client';
+import { BillFilterBar, NO_VALUE, useUrlFilters } from './bt-filters';
 import { ChartPanel, ChartSkeleton } from './chart-panel';
-import { AgeingBadge, Amount, BtError, BtLoading, DrillLink, MoneyKpi, dateText, percentText, toQuery } from './bt-ui';
+import { Amount, BtError, BtLoading, StatStrip, dateText, percentText, toQuery } from './bt-ui';
 
 interface DashboardData {
   asOf: string;
+  /** The year of the billing figures, or 'all'. */
   financialYear: string;
+  /** What is owed is read over: 'all', or the year chosen where Settings has the balances follow it. */
+  positionYears: string;
+  unraised: { count: number; net: number };
   kpis: DashboardKpis;
   monthly: MonthlyFlowPoint[];
   projects: GroupRow[];
@@ -54,11 +40,6 @@ interface DashboardData {
   ageing: AgeingReport;
   targets: TargetPerformanceRow[];
   forecast: ForecastWindow[];
-  oldest: BillRow[];
-  recentCollections: CollectionLine[];
-  expectedThisWeek: ForecastItem[];
-  missedCommitments: BillRow[];
-  needsFollowUp: ExceptionItem[];
   exceptions: { kind: string; label: string; count: number; amount: number }[];
   retention: { deducted: number; released: number; balance: number; dueThisMonth: number; overdue: number };
   certification: CertificationTotals;
@@ -66,356 +47,180 @@ interface DashboardData {
 
 /**
  * The charts come in their own chunk (the chart library is most of the page's script), fetched while
- * the figures load, so the page can draw its cards without waiting to parse it.
+ * the figures load, so the page can draw its figures without waiting to parse it.
  */
 const loadCharts = () => import('./dashboard-charts');
-const BillingCollectionChart = dynamic(() => loadCharts().then((module) => module.BillingCollectionChart), { ssr: false, loading: () => <ChartSkeleton className="h-72" /> });
+const BillingCollectionChart = dynamic(() => loadCharts().then((module) => module.BillingCollectionChart), { ssr: false, loading: () => <ChartSkeleton /> });
 const AgeingChart = dynamic(() => loadCharts().then((module) => module.AgeingChart), { ssr: false, loading: () => <ChartSkeleton /> });
 const RankedBars = dynamic(() => loadCharts().then((module) => module.RankedBars), { ssr: false, loading: () => <ChartSkeleton /> });
 const TargetActualChart = dynamic(() => loadCharts().then((module) => module.TargetActualChart), { ssr: false, loading: () => <ChartSkeleton /> });
 const RetentionBar = dynamic(() => loadCharts().then((module) => module.RetentionBar), { ssr: false, loading: () => <ChartSkeleton className="h-9" /> });
 
-function TableBlock({ title, children, href, linkLabel = 'View all' }: { title: string; children: React.ReactNode; href?: string; linkLabel?: string }) {
+/** Bars that fit a chart's height with a name of two lines each. */
+const RANKED = 7;
+/** Lines of a compact panel. */
+const PANEL_LINES = 6;
+
+/** Two, four or eight figures to a row: eight always end their row, whatever the screen. */
+const EIGHT = 'grid-cols-2 sm:grid-cols-4 min-[1400px]:grid-cols-8';
+
+type Params = Record<string, string | undefined>;
+
+/** A compact panel's figures, a line each, every line a link where the person may open the page. */
+function PanelLines({ lines }: { lines: { key: string; label: string; count?: number; amount: number; tone?: string; href?: string }[] }) {
   return (
-    <section className="min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm">
-      <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
-        <h2 className="text-sm font-semibold text-slate-800">{title}</h2>
-        {href ? (
-          <Link href={href} className="text-xs font-medium text-emerald-700 hover:underline">
-            {linkLabel}
-          </Link>
-        ) : null}
-      </div>
-      <div className="overflow-x-auto">{children}</div>
-    </section>
+    <ul className="space-y-1.5 text-sm">
+      {lines.map((line) => (
+        <li key={line.key} className="flex items-baseline justify-between gap-3">
+          <span className="min-w-0">
+            {line.href ? (
+              <Link href={line.href} className="hover:underline">
+                {line.label}
+              </Link>
+            ) : (
+              line.label
+            )}
+            {line.count !== undefined ? <span className="ml-1 text-xs tabular-nums text-muted-foreground">({line.count.toLocaleString('en-IN')})</span> : null}
+          </span>
+          <Amount value={line.amount} compact signed className={line.tone ?? 'font-semibold'} />
+        </li>
+      ))}
+    </ul>
   );
 }
 
-const th = 'whitespace-nowrap border-b border-slate-200 px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500';
-const td = 'px-3 py-2.5 text-sm text-slate-700';
-
 export default function BillTrackingDashboard() {
   const lookups = useLookups();
+  const { can } = useBt();
   const filters = useUrlFilters();
   const { data, loading, error, reload } = useBtQuery<DashboardData>(`dashboard?${filters.apiQuery()}`);
   // Start fetching the chart chunk now, alongside the figures, rather than once they arrive.
   useEffect(() => {
     void loadCharts();
   }, []);
-  const fy = filters.fy;
+
   // Links carry every filter in force forward — whatever the bar set — so a figure opens the bills
   // it was worked out from. Paging and sorting stay behind.
-  const carry: Record<string, string | undefined> = { fy };
+  const carry: Params = { fy: filters.fy };
   filters.params.forEach((value, key) => {
-    if (!['page', 'size', 'sort', 'dir', 'view'].includes(key)) carry[key] = value;
+    if (!['fy', 'page', 'pageSize', 'sort', 'dir', 'view', 'mine'].includes(key)) carry[key] = value;
   });
-  const link = (path: string, extra: Record<string, string | undefined> = {}) => `${path}${toQuery({ ...carry, ...extra })}`;
+  /** To a page the person may open; elsewhere the figure is just a figure. */
+  const to = (resource: string, path: string, params: Params) => (can(resource, 'View') ? `${path}${toQuery(params)}` : undefined);
+  /** What was billed in the period: only bills raised to the client, when some are not. */
+  const billed = (extra: Params = {}): Params => ({ ...carry, ...(data?.unraised.count ? { raised: '1' } : {}), ...extra });
+  /** What is owed now: over every year, where it is counted so, and then no bill dates either. */
+  const everyYear: Params = { ...carry, fy: 'all', from: undefined, to: undefined };
+  const owed = (extra: Params = {}): Params => ({ ...(data?.positionYears === 'all' ? everyYear : carry), ...extra });
+
+  /** The bills of one month of the billing chart, within any bill dates chosen. */
+  const billsOfMonth = (month: string) => {
+    const { from, to: end } = monthRange(month);
+    return to('Bills', '/bill-tracking/bills', billed({ from: carry.from && carry.from > from ? carry.from : from, to: carry.to && carry.to < end ? carry.to : end }));
+  };
+  /** The receipts of a month, whatever year their bills are of. */
+  const receiptsOfMonth = (month: string) => {
+    const { from, to: end } = monthRange(month);
+    return to('Reports', '/bill-tracking/reports/collections', { ...everyYear, from, to: end });
+  };
+  const bills = (count: number) => `${count.toLocaleString('en-IN')} bill${count === 1 ? '' : 's'}`;
 
   return (
     <div className="space-y-4">
-      <PageHeader icon={LayoutDashboard} title="Billing & Collection Dashboard" description={data ? `As on ${dateText(data.asOf)} · FY ${data.financialYear}${lookups.allProjects ? '' : ` · your ${lookups.projects.length} assigned project(s)`}` : 'Billing, collections, outstanding and retention at a glance.'} />
+      <PageHeader icon={LayoutDashboard} title="Billing & Collection Dashboard" />
 
-      {/* The bill register's own filter bar — search, FY, project and status, the rest in "More
-          filters", saved views — so the dashboard is filtered exactly as the lists it opens. The
-          dashboard is worked out from the same filters on the server. */}
-      <BillFilterBar filters={filters} page="dashboard" />
+      {/* The bill register's own filter bar, so the dashboard is filtered exactly as the lists it
+          opens. It is worked out from the same filters on the server. */}
+      <BillFilterBar filters={filters} page="dashboard" hide={['cert', 'mine']} />
 
       <BtError message={error} onRetry={reload} />
       {loading && !data ? <BtLoading label="Calculating…" /> : null}
 
       {data ? (
         <>
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-            <MoneyKpi label="Taxable billing" value={data.kpis.taxable} icon={ReceiptIndianRupee} tone="blue" href={link('/bill-tracking/bills')} />
-            <MoneyKpi label="GST" value={data.kpis.gst} icon={Landmark} tone="indigo" href={link('/bill-tracking/reports/monthly')} />
-            <MoneyKpi label="Gross billing" value={data.kpis.gross} icon={Banknote} tone="violet" href={link('/bill-tracking/bills')} />
-            <MoneyKpi label="Total deduction" value={data.kpis.deduction} icon={Scissors} tone="orange" href={link('/bill-tracking/deductions')} />
-            <MoneyKpi label="Net receivable" value={data.kpis.net} icon={Coins} tone="teal" href={link('/bill-tracking/bills')} />
-            <MoneyKpi label="Total collection" value={data.kpis.received} icon={Wallet} tone="emerald" href={link('/bill-tracking/reports/collections')} />
-            <MoneyKpi label="Total outstanding" value={data.kpis.outstanding} icon={Clock} tone="rose" href={link('/bill-tracking/outstanding')} />
-            <KpiCard label="Collection %" value={percentText(data.kpis.collectionPercent)} icon={Gauge} tone="cyan" info="Received ÷ net receivable." href={link('/bill-tracking/reports/project-wise')} />
-            <MoneyKpi label="Retention deducted" value={data.kpis.retention} icon={PiggyBank} tone="violet" href={link('/bill-tracking/retention')} />
-            <MoneyKpi label="Retention released" value={data.kpis.retentionReleased} icon={HandCoins} tone="emerald" href={link('/bill-tracking/retention')} />
-            <MoneyKpi label="Retention balance" value={data.kpis.retentionBalance} icon={PiggyBank} tone="amber" href={link('/bill-tracking/retention')} />
-            <MoneyKpi label="Overdue amount" value={data.kpis.overdue} icon={AlertTriangle} tone="rose" info="Outstanding on bills past their due date." href={link('/bill-tracking/outstanding', { chip: 'overdue' })} />
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-            <KpiCard label="Collected this month" value={<Amount value={data.kpis.collectionThisMonth} compact />} icon={TrendingUp} tone="emerald" href={link('/bill-tracking/reports/collections')} />
-            <KpiCard label="Promised this week" value={<Amount value={data.kpis.promisedThisWeek} compact />} icon={CalendarClock} tone="blue" info="Open client payment commitments due this week." href={link('/bill-tracking/targets')} />
-            <KpiCard label="Missed commitments" value={data.kpis.missedCommitments.toLocaleString('en-IN')} icon={CircleDollarSign} tone="rose" info="Commitment date passed and the bill is still outstanding." href={link('/bill-tracking/outstanding', { chip: 'commitment_missed' })} />
-            <KpiCard label="Awaiting certification" value={data.certification.awaiting.toLocaleString('en-IN')} icon={ClipboardCheck} tone="amber" hint={`of ${data.certification.count.toLocaleString('en-IN')} bills — not yet certified by the client`} href={link('/bill-tracking/bills', { view: 'certified', cert: 'awaiting' })} />
-            {/* Credit and debit notes, by invoice value: only a changed taxable or GST needs one — the certified deductions apply to the bill directly. */}
-            <KpiCard
-              label="Notes to raise"
-              value={<Amount value={data.certification.pendingGross} compact signed />}
-              icon={Scale}
-              tone="violet"
-              hint={data.certification.pending ? `${data.certification.pending} certified bill${data.certification.pending === 1 ? '' : 's'} — taxable or GST differs` : 'Every certified bill is matched'}
-              href={link('/bill-tracking/bills', { view: 'compare', cert: 'pending' })}
-            />
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-            <ChartPanel title="Billing vs collection" description="Net billed and collected each month; the line is outstanding at month end. Click a bar to open those bills.">
-              <BillingCollectionChart data={data.monthly} fy={data.financialYear} link={link} />
-            </ChartPanel>
-            <ChartPanel title="Ageing of outstanding" description={`As on ${dateText(data.asOf)}. Click a bucket to open those bills.`} footer={`Total ${data.ageing.count} bills · ${new Intl.NumberFormat('en-IN').format(Math.round(data.ageing.grandTotal))} outstanding`}>
-              <AgeingChart data={data.ageing.totals} fy={data.financialYear} asOf={data.ageing.asOf || data.asOf} basis={data.ageing.basis} link={link} />
-            </ChartPanel>
-            <ChartPanel title="Project-wise outstanding" description="Top projects by outstanding.">
-              <RankedBars valueLabel="Outstanding" data={data.projects.filter((row) => row.outstanding > 0).slice(0, 10).map((row) => ({ key: row.key, label: row.label, value: row.outstanding, href: link('/bill-tracking/outstanding', { project: row.key }) }))} />
-            </ChartPanel>
-            <ChartPanel title="Client-wise outstanding" description="Top clients by outstanding.">
-              <RankedBars valueLabel="Outstanding" data={data.clients.filter((row) => row.outstanding > 0).slice(0, 8).map((row) => ({ key: row.key, label: row.label, value: row.outstanding, href: link('/bill-tracking/outstanding', { client: row.key === '—' ? undefined : row.key }) }))} />
-            </ChartPanel>
-            <ChartPanel title="Main category contribution" description="Net billing by main category.">
-              <RankedBars valueLabel="Net billing" data={data.billTypes.map((row) => ({ key: row.key, label: categoryName(row.key, lookups.config.billCategories, row.label), value: row.net, href: link('/bill-tracking/bills', { category: row.key }) }))} />
-            </ChartPanel>
-            <ChartPanel title="Collection target vs actual" description="Last 12 weeks (ISO weeks).">
-              <TargetActualChart data={data.targets} link={link} />
-            </ChartPanel>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            <ChartPanel title="Retention" description="Deducted retention: released vs still held.">
-              <RetentionBar released={data.retention.released} balance={data.retention.balance} href={link('/bill-tracking/retention')} />
-              <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                <div>
-                  Due this month <Amount value={data.retention.dueThisMonth} compact className="font-semibold" />
-                </div>
-                <div>
-                  Overdue <Amount value={data.retention.overdue} compact className="font-semibold text-rose-700" />
-                </div>
-              </div>
-            </ChartPanel>
-            <ChartPanel title="Collection forecast" description="From commitments, expected payment dates and due dates only — nothing estimated.">
-              <ul className="space-y-1.5 text-sm">
-                {data.forecast.map((window) => (
-                  <li key={window.key} className="flex items-center justify-between gap-2">
-                    <Link href={link('/bill-tracking/targets', { window: window.key })} className="hover:underline">
-                      {window.label} <span className="text-xs text-muted-foreground">({window.count})</span>
-                    </Link>
-                    <Amount value={window.amount} compact className="font-semibold" />
-                  </li>
-                ))}
-              </ul>
-            </ChartPanel>
-            <ChartPanel title="Exceptions" description="What needs attention, instead of checking every bill.">
-              {data.exceptions.length === 0 ? <p className="text-sm text-muted-foreground">No exceptions for the selected filters.</p> : null}
-              <ul className="space-y-1.5 text-sm">
-                {data.exceptions.map((entry) => (
-                  <li key={entry.kind} className="flex items-center justify-between gap-2">
-                    <Link href={link('/bill-tracking/reports/exceptions', { type: entry.kind })} className="hover:underline">
-                      <AlertTriangle className="mr-1 inline h-3.5 w-3.5 text-amber-600" />
-                      {entry.label}
-                    </Link>
-                    <span className="text-xs tabular-nums text-slate-600">
-                      {entry.count} · <Amount value={entry.amount} compact />
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </ChartPanel>
-          </div>
+          <StatStrip
+            grid={EIGHT}
+            title={data.financialYear === 'all' ? 'Billed, all years' : `Billed in FY ${data.financialYear}`}
+            items={[
+              { label: 'Taxable', value: <Amount value={data.kpis.taxable} compact />, href: to('Bills', '/bill-tracking/bills', billed()) },
+              { label: 'GST', value: <Amount value={data.kpis.gst} compact />, href: to('Reports', '/bill-tracking/reports/monthly', carry) },
+              { label: 'Gross', value: <Amount value={data.kpis.gross} compact />, href: to('Bills', '/bill-tracking/bills', billed()) },
+              { label: 'Deductions', value: <Amount value={data.kpis.deduction} compact />, href: to('Reports', '/bill-tracking/deductions', carry) },
+              { label: 'Net receivable', value: <Amount value={data.kpis.net} compact />, href: to('Bills', '/bill-tracking/bills', billed()) },
+              { label: 'Collected', value: <Amount value={data.kpis.received} compact />, tone: 'text-emerald-700', href: to('Reports', '/bill-tracking/reports/collections', carry), info: 'Received so far on the bills of this period. The report it opens lists receipts by the date the money came.' },
+              { label: 'Collection %', value: percentText(data.kpis.collectionPercent), href: to('Reports', '/bill-tracking/reports/project-wise', carry), info: 'Collected ÷ net receivable.' },
+              { label: 'Not yet raised', value: <Amount value={data.unraised.net} compact />, tone: data.unraised.count ? 'text-amber-700' : undefined, hint: bills(data.unraised.count), href: to('Bills', '/bill-tracking/bills', { ...carry, raised: '0' }), info: 'Net of the bills still being prepared. They are in none of the other figures.' },
+            ]}
+          />
+          <StatStrip
+            grid={EIGHT}
+            title={
+              <>
+                {data.asOf === lookups.today ? 'Owed now' : `Owed on ${dateText(data.asOf)}`}
+                <span className="text-xs font-normal text-slate-500">{data.positionYears === 'all' ? 'All years' : `FY ${data.positionYears}`}</span>
+              </>
+            }
+            items={[
+              { label: 'Outstanding', value: <Amount value={data.kpis.outstanding} compact />, tone: 'text-rose-700', href: to('Bills', '/bill-tracking/outstanding', owed()) },
+              { label: 'Overdue', value: <Amount value={data.kpis.overdue} compact />, tone: 'text-rose-700', href: to('Bills', '/bill-tracking/outstanding', owed({ chip: 'overdue' })), info: 'Outstanding on bills past their due date.' },
+              // A running balance: over every year, whatever the setting.
+              { label: 'Retention held', value: <Amount value={data.kpis.retentionBalance} compact />, href: to('Retention', '/bill-tracking/retention', { ...everyYear, fy: undefined }), info: 'Deducted as retention over all years, less what has been released.' },
+              { label: 'Awaiting certification', value: data.certification.awaiting.toLocaleString('en-IN'), href: to('Bills', '/bill-tracking/bills', owed({ view: 'certified', cert: 'awaiting' })), info: `Bills the client has not certified yet, of ${data.certification.count.toLocaleString('en-IN')} it certifies.` },
+              // By invoice value: only a changed taxable or GST needs a note; the certified deductions apply to the bill directly.
+              { label: 'Notes to raise', value: <Amount value={data.certification.pendingGross} compact signed />, tone: data.certification.pending ? 'text-violet-700' : undefined, hint: bills(data.certification.pending), href: to('Bills', '/bill-tracking/bills', owed({ view: 'compare', cert: 'pending' })), info: 'The client certified a different taxable or GST on these bills. Minus means credit notes.' },
+              { label: 'Missed promises', value: data.kpis.missedCommitments.toLocaleString('en-IN'), tone: data.kpis.missedCommitments ? 'text-rose-700' : undefined, href: to('Bills', '/bill-tracking/outstanding', owed({ chip: 'commitment_missed' })), info: 'Bills whose promised payment date has passed with money still outstanding.' },
+              { label: 'Promised this week', value: <Amount value={data.kpis.promisedThisWeek} compact />, href: to('Reports', '/bill-tracking/reports/forecast', owed({ window: 'thisWeek', source: 'commitment' })), info: 'Promised by clients from today to Sunday.' },
+              { label: 'Collected this month', value: <Amount value={data.kpis.collectionThisMonth} compact />, tone: 'text-emerald-700', href: receiptsOfMonth(monthKeyOf(data.asOf)), info: 'Verified receipts dated this month, for bills of any year.' },
+            ]}
+          />
 
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-            <TableBlock title="Highest outstanding projects" href={link('/bill-tracking/reports/project-wise')}>
-              <table className="w-full">
-                <thead className="bg-slate-50">
-                  <tr>
-                    <th className={th}>Project</th>
-                    <th className={`${th} text-right`}>Outstanding</th>
-                    <th className={th}>Oldest</th>
-                    <th className={th}>Last receipt</th>
-                    <th className={`${th} text-right`}>Collection %</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.projects.slice(0, 8).map((row) => (
-                    <tr key={row.key} className="border-t border-slate-100 transition-colors even:bg-slate-50 hover:bg-emerald-50">
-                      <td className={td}>
-                        <DrillLink href={link('/bill-tracking/outstanding', { project: row.key })}>{row.label}</DrillLink>
-                      </td>
-                      <td className={`${td} text-right`}>
-                        <Amount value={row.outstanding} />
-                      </td>
-                      <td className={td}>{row.oldestOutstandingDays !== undefined ? `${row.oldestOutstandingDays} d` : '—'}</td>
-                      <td className={td}>{dateText(row.lastReceiptDate)}</td>
-                      <td className={`${td} text-right`}>{percentText(row.collectionPercent)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </TableBlock>
+            <ChartPanel title="Billing vs collection" description="Net billed and collected each month; the line is what was owed at the end of the month, for bills of every year. Click a bar to open what it counts.">
+              <BillingCollectionChart data={data.monthly} asOf={data.asOf} billingHref={billsOfMonth} collectionHref={receiptsOfMonth} />
+            </ChartPanel>
+            <ChartPanel title="Ageing of outstanding" description="Click a bar to open those bills." aside={bills(data.ageing.count)} href={to('Reports', '/bill-tracking/ageing', owed())}>
+              <AgeingChart data={data.ageing.totals} hrefOf={(ageing) => to('Bills', '/bill-tracking/outstanding', owed({ ageing, asOf: data.asOf === lookups.today ? undefined : data.asOf, basis: data.ageing.basis }))} />
+            </ChartPanel>
+            <ChartPanel title="Project-wise outstanding" description="The projects that owe the most." href={to('Reports', '/bill-tracking/reports/project-wise', owed())}>
+              <RankedBars valueLabel="Outstanding" empty="Nothing outstanding for the filters set." data={data.projects.filter((row) => row.outstanding > 0).slice(0, RANKED).map((row) => ({ key: row.key, label: row.label, value: row.outstanding, href: to('Bills', '/bill-tracking/outstanding', owed({ project: row.key })) }))} />
+            </ChartPanel>
+            <ChartPanel title="Client-wise outstanding" description="The clients that owe the most." href={to('Reports', '/bill-tracking/reports/client-wise', owed())}>
+              <RankedBars valueLabel="Outstanding" empty="Nothing outstanding for the filters set." data={data.clients.filter((row) => row.outstanding > 0).slice(0, RANKED).map((row) => ({ key: row.key, label: row.label, value: row.outstanding, href: to('Bills', '/bill-tracking/outstanding', owed({ client: row.key === '—' ? NO_VALUE : row.key })) }))} />
+            </ChartPanel>
+            <ChartPanel title="Billing by main category" description="Net billed in the period, by main category." href={to('Reports', '/bill-tracking/reports/bill-type', { ...carry, by: 'category' })}>
+              <RankedBars valueLabel="Net billed" empty="Nothing billed for the filters set." data={[...data.billTypes].sort((a, b) => b.net - a.net).slice(0, RANKED).map((row) => ({ key: row.key, label: categoryName(row.key, lookups.config.billCategories, row.label), value: row.net, href: to('Bills', '/bill-tracking/bills', billed({ category: row.key })) }))} />
+            </ChartPanel>
+            <ChartPanel title="Collection target vs actual" description="The last 12 weeks." href={to('Targets', '/bill-tracking/targets', carry)}>
+              <TargetActualChart data={data.targets} href={to('Targets', '/bill-tracking/targets', carry)} />
+            </ChartPanel>
+          </div>
 
-            <TableBlock title="Oldest outstanding bills" href={link('/bill-tracking/outstanding', { sort: 'ageing', dir: 'desc' })}>
-              <table className="w-full">
-                <thead className="bg-slate-50">
-                  <tr>
-                    <th className={th}>Bill</th>
-                    <th className={th}>Project</th>
-                    <th className={th}>Ageing</th>
-                    <th className={`${th} text-right`}>Outstanding</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.oldest.map((bill) => (
-                    <tr key={bill.id} className="border-t border-slate-100 transition-colors even:bg-slate-50 hover:bg-emerald-50">
-                      <td className={td}>
-                        <DrillLink href={`/bill-tracking/bills/${bill.id}`}>{billReference(bill)}</DrillLink>
-                      </td>
-                      <td className={`${td} max-w-[200px] truncate`}>{bill.projectNameSnapshot}</td>
-                      <td className={td}>
-                        <AgeingBadge label={bill.ageingBucket} days={bill.ageingDays} buckets={lookups.config.settings.ageingBuckets} />
-                      </td>
-                      <td className={`${td} text-right`}>
-                        <Amount value={bill.outstandingAmount} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </TableBlock>
-
-            <TableBlock title="Collections received recently" href={link('/bill-tracking/collections')}>
-              <table className="w-full">
-                <thead className="bg-slate-50">
-                  <tr>
-                    <th className={th}>Date</th>
-                    <th className={th}>Bill</th>
-                    <th className={th}>Project</th>
-                    <th className={`${th} text-right`}>Amount</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.recentCollections.length === 0 ? (
-                    <tr>
-                      <td className={`${td} text-muted-foreground`} colSpan={4}>
-                        No collections recorded.
-                      </td>
-                    </tr>
-                  ) : null}
-                  {data.recentCollections.map((line) => (
-                    <tr key={`${line.collectionId}-${line.billId}`} className="border-t border-slate-100 transition-colors even:bg-slate-50 hover:bg-emerald-50">
-                      <td className={td}>{dateText(line.receiptDate)}</td>
-                      <td className={td}>
-                        <DrillLink href={`/bill-tracking/bills/${line.billId}`}>{line.gstInvoiceNumber || line.billSerialNumber}</DrillLink>
-                      </td>
-                      <td className={`${td} max-w-[200px] truncate`}>{line.projectName}</td>
-                      <td className={`${td} text-right`}>
-                        <Amount value={line.amount} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </TableBlock>
-
-            <TableBlock title="Payments expected this week" href={link('/bill-tracking/targets')}>
-              <table className="w-full">
-                <thead className="bg-slate-50">
-                  <tr>
-                    <th className={th}>Date</th>
-                    <th className={th}>Bill</th>
-                    <th className={th}>Basis</th>
-                    <th className={`${th} text-right`}>Expected</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.expectedThisWeek.length === 0 ? (
-                    <tr>
-                      <td className={`${td} text-muted-foreground`} colSpan={4}>
-                        Nothing expected this week.
-                      </td>
-                    </tr>
-                  ) : null}
-                  {data.expectedThisWeek.map((item) => (
-                    <tr key={item.billId} className="border-t border-slate-100 transition-colors even:bg-slate-50 hover:bg-emerald-50">
-                      <td className={td}>{dateText(item.date)}</td>
-                      <td className={td}>
-                        <DrillLink href={`/bill-tracking/bills/${item.billId}`}>{item.gstInvoiceNumber || item.billSerialNumber}</DrillLink>
-                        <div className="text-xs text-muted-foreground">{item.projectName}</div>
-                      </td>
-                      <td className={`${td} text-xs`}>{item.source === 'commitment' ? 'Client commitment' : item.source === 'expected_date' ? 'Expected date' : 'Due date'}</td>
-                      <td className={`${td} text-right`}>
-                        <Amount value={item.amount} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </TableBlock>
-
-            <TableBlock title="Missed client commitments" href={link('/bill-tracking/outstanding', { chip: 'commitment_missed' })}>
-              <table className="w-full">
-                <thead className="bg-slate-50">
-                  <tr>
-                    <th className={th}>Bill</th>
-                    <th className={th}>Committed for</th>
-                    <th className={`${th} text-right`}>Committed</th>
-                    <th className={`${th} text-right`}>Outstanding</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.missedCommitments.length === 0 ? (
-                    <tr>
-                      <td className={`${td} text-muted-foreground`} colSpan={4}>
-                        No missed commitments.
-                      </td>
-                    </tr>
-                  ) : null}
-                  {data.missedCommitments.map((bill) => (
-                    <tr key={bill.id} className="border-t border-slate-100 transition-colors even:bg-slate-50 hover:bg-emerald-50">
-                      <td className={td}>
-                        <DrillLink href={`/bill-tracking/bills/${bill.id}?tab=followup`}>{billReference(bill)}</DrillLink>
-                        <div className="text-xs text-muted-foreground">{bill.projectNameSnapshot}</div>
-                      </td>
-                      <td className={`${td} text-rose-700`}>{dateText(bill.nextCommitmentDate)}</td>
-                      <td className={`${td} text-right`}>
-                        <Amount value={bill.nextCommitmentAmount} />
-                      </td>
-                      <td className={`${td} text-right`}>
-                        <Amount value={bill.outstandingAmount} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </TableBlock>
-
-            <TableBlock title="Bills requiring follow-up" href={link('/bill-tracking/reports/exceptions', { type: 'no_follow_up' })}>
-              <table className="w-full">
-                <thead className="bg-slate-50">
-                  <tr>
-                    <th className={th}>Bill</th>
-                    <th className={th}>Why</th>
-                    <th className={`${th} text-right`}>Outstanding</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.needsFollowUp.length === 0 ? (
-                    <tr>
-                      <td className={`${td} text-muted-foreground`} colSpan={3}>
-                        Every open bill has a recent follow-up.
-                      </td>
-                    </tr>
-                  ) : null}
-                  {data.needsFollowUp.map((item) => (
-                    <tr key={item.billId} className="border-t border-slate-100 transition-colors even:bg-slate-50 hover:bg-emerald-50">
-                      <td className={td}>
-                        <DrillLink href={`/bill-tracking/bills/${item.billId}?tab=followup`}>{item.gstInvoiceNumber || item.billSerialNumber}</DrillLink>
-                        <div className="text-xs text-muted-foreground">{item.projectName}</div>
-                      </td>
-                      <td className={`${td} text-xs`}>{item.detail}</td>
-                      <td className={`${td} text-right`}>
-                        <Amount value={item.amount} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </TableBlock>
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+            <ChartPanel title="Retention" description="Over all years: what clients deducted, what they have released and what they still hold." href={to('Retention', '/bill-tracking/retention', { ...everyYear, fy: undefined })} bodyClassName="flex flex-col justify-between gap-4">
+              <RetentionBar released={data.retention.released} balance={data.retention.balance} href={to('Retention', '/bill-tracking/retention', { ...everyYear, fy: undefined })} />
+              <PanelLines
+                lines={[
+                  { key: 'deducted', label: 'Deducted to date', amount: data.retention.deducted },
+                  { key: 'due', label: 'Due this month', amount: data.retention.dueThisMonth },
+                  { key: 'overdue', label: 'Overdue', amount: data.retention.overdue, tone: 'font-semibold text-rose-700' },
+                ]}
+              />
+            </ChartPanel>
+            <ChartPanel title="Collection forecast" description="From promises, expected payment dates and due dates only. Nothing is estimated." href={to('Reports', '/bill-tracking/reports/forecast', owed())}>
+              <PanelLines lines={data.forecast.map((window) => ({ key: window.key, label: window.label, count: window.count, amount: window.amount, tone: window.key === 'overdue' ? 'font-semibold text-rose-700' : undefined, href: to('Reports', '/bill-tracking/reports/forecast', owed({ window: window.key })) }))} />
+            </ChartPanel>
+            <ChartPanel title="Needs attention" description="What to look at first, by amount." aside={data.exceptions.length > PANEL_LINES ? `${PANEL_LINES} of ${data.exceptions.length}` : undefined} href={to('Reports', '/bill-tracking/reports/exceptions', owed())}>
+              {data.exceptions.length ? (
+                <PanelLines
+                  lines={[...data.exceptions]
+                    .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount))
+                    .slice(0, PANEL_LINES)
+                    .map((entry) => ({ key: entry.kind, label: entry.label, count: entry.count, amount: entry.amount, href: to('Reports', '/bill-tracking/reports/exceptions', owed({ type: entry.kind })) }))}
+                />
+              ) : (
+                <p className="text-sm text-muted-foreground">Nothing needs attention for the filters set.</p>
+              )}
+            </ChartPanel>
           </div>
         </>
       ) : null}

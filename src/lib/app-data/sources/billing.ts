@@ -17,7 +17,7 @@ import { billAgeingDays, isOpen, retentionReport } from '../../bill-tracking/rep
 import {
   PAYMENT_STATUS_LABELS, RETENTION_STATUS_LABELS, TRANSACTION_TYPE_LABELS, type Bill, type BillTrackingSettings, type CollectionAllocation, type RetentionRelease,
 } from '../../bill-tracking/types.ts';
-import { isNamedInWorkflow, stepLabel, waitingFor } from '../../bill-tracking/workflow.ts';
+import { countsAsRaised, isNamedInWorkflow, stepLabel, waitingFor } from '../../bill-tracking/workflow.ts';
 import { entryValues } from '../../billing-recon/dashboard.ts';
 import { entryIsVoid, formatQty, readEntryLine, toNumber } from '../../billing-recon/lines.ts';
 import { BILLING_RECON_COLLECTIONS, BILLING_RECON_FIXED, SHARED_PROJECT_REGISTER, billingReconRegister } from '../../billing-recon/register.ts';
@@ -49,10 +49,14 @@ const BT = 'Bill Tracking';
 const btAccess = (viewer: DataViewer) => resolveBtAccess(viewer.permissions as PermissionMap, viewer.projectIds);
 
 async function btSettings(read: Reader): Promise<(organizationId: unknown) => BillTrackingSettings> {
-  const docs = await read.all('billTrackingConfig', ['settings.workflowSteps', 'settings.defaultAgeingBasis', 'settings.tolerance']);
+  const docs = await read.all('billTrackingConfig', ['settings.workflowSteps', 'settings.defaultAgeingBasis', 'settings.tolerance', 'settings.countUnraised']);
   const saved = new Map(docs.map(({ id, data }) => [id, withConfigDefaults(data as Parameters<typeof withConfigDefaults>[0]).settings]));
   return (organizationId) => saved.get(text(organizationId) ?? 'default') ?? DEFAULT_SETTINGS;
 }
+
+/** Raised to the client, as the module counts it; money received stands in for the receipts, not read here. */
+const isRaised = (data: Record<string, unknown>, settings: BillTrackingSettings): boolean =>
+  countsAsRaised({ ...(data as unknown as Bill), collections: num(data.totalReceived) ? [{ collectionId: '', receiptDate: '', amount: 0, status: 'verified' }] : [] }, settings);
 
 const HELD_AS_RETENTION = 'Held as retention';
 
@@ -83,6 +87,7 @@ const clientBills: DataSource = {
     { ...DAYS_LEFT, about: 'Days to the due date, only while money is outstanding; negative when it is overdue' },
     { key: 'age_days', label: 'Age in days', type: 'number', about: 'Days the money has been outstanding, as the ageing report counts them. Empty once settled' },
     { key: 'status', label: 'Payment status', type: 'text', values: [...Object.values(PAYMENT_STATUS_LABELS), HELD_AS_RETENTION] },
+    { key: 'raised', label: 'Raised to the client', type: 'text', values: ['Yes', 'No'], about: 'No while the bill is still being prepared: it is then not outstanding' },
     { key: 'step', label: 'Workflow step now', type: 'text' },
     { key: 'waiting_with', label: 'Waiting with', type: 'list', about: 'People named on the next step; empty when anybody with the right can do it' },
   ],
@@ -94,14 +99,15 @@ const clientBills: DataSource = {
       read.all('billTrackingBills', [
         'organizationId', 'isDeleted', 'gstInvoiceNumber', 'billSerialNumber', 'transactionType', 'billTypeName', 'projectId', 'projectNameSnapshot', 'clientNameSnapshot', 'billDate',
         'submissionDate', 'passedDate', 'dueDate', 'taxableAmount', 'grossAmount', 'totalDeduction', 'retentionDeducted', 'netReceivable', 'certification.certifiedDate',
-        'certification.netAmount', 'totalReceived', 'outstandingAmount', 'paymentStatus', 'paymentStatusOverride.status', 'workflowStatus', 'collectionOwnerId', 'createdBy',
+        'certification.netAmount', 'totalReceived', 'outstandingAmount', 'paymentStatus', 'paymentStatusOverride.status', 'workflowStatus', 'returnedFrom', 'collectionOwnerId', 'createdBy',
       ]),
       btSettings(read),
       namesOf(read, 'users'),
     ]);
     return docs.filter(({ data }) => data.isDeleted === false).map(({ id, data }) => {
-      const bill = { ...data, id } as unknown as Bill;
       const settings = settingsOf(data.organizationId);
+      const raised = isRaised(data, settings);
+      const bill = { ...data, id, unraised: !raised && !settings.countUnraised } as unknown as Bill;
       const open = isOpen(bill);
       const waiting = waitingFor(bill, settings)?.userIds ?? [];
       return {
@@ -115,7 +121,7 @@ const clientBills: DataSource = {
           certified_on: day(at(data, 'certification.certifiedDate')), certified: num(at(data, 'certification.netAmount')),
           received: num(data.totalReceived), outstanding: open ? num(data.outstandingAmount) : 0, due_date: day(data.dueDate), days_left: open ? daysLeft(day(data.dueDate), today) : null,
           age_days: open ? billAgeingDays(bill, { asOf: today, settings }) : null,
-          status: isHeldAsRetention(bill) ? HELD_AS_RETENTION : PAYMENT_STATUS_LABELS[bill.paymentStatus] ?? null, step: stepLabel(settings, bill.workflowStatus),
+          status: isHeldAsRetention(bill) ? HELD_AS_RETENTION : PAYMENT_STATUS_LABELS[bill.paymentStatus] ?? null, raised: raised ? 'Yes' : 'No', step: stepLabel(settings, bill.workflowStatus),
           waiting_with: namesIn(waiting, person),
         }),
       };
@@ -123,12 +129,11 @@ const clientBills: DataSource = {
   },
   visible(viewer) {
     const access = btAccess(viewer);
-    // The bill routes ask for the right app-wide and then for the project (bill-tracking/server/queries.ts).
-    const register = access.hasModule && access.can('Bills', 'View');
+    // The right on the bill's own project, held app-wide or for that project (bill-tracking/access.ts).
     return (row) => {
       if (row.scope.organizationId !== viewer.organizationId) return false;
       const projectId = text(row.scope.projectId);
-      if (register && projectId && access.inScope(projectId)) return true;
+      if (access.hasModule && projectId && access.can('Bills', 'View', projectId)) return true;
       return list(access.hasModule ? row.scope.waiting : row.scope.named).includes(viewer.userId);
     };
   },
@@ -155,7 +160,7 @@ const clientReceipts: DataSource = {
     { key: 'status', label: 'Status', type: 'text', values: Object.values(RECEIPT_STATUS) },
   ],
   brief: ['reference', 'received_on', 'client', 'projects', 'bills', 'amount', 'verified', 'status'],
-  open: (viewer) => viewer.can('View', `${BT}.Collections`),
+  open: (viewer) => holdsSomewhere(viewer, 'View', `${BT}.Collections`),
   async load(read) {
     const docs = await read.all('billTrackingCollections', [
       'organizationId', 'projectIds', 'receiptDate', 'amount', 'unallocatedAmount', 'allocations', 'clientNameSnapshot', 'paymentMode', 'bankReference', 'utrNumber', 'status',
@@ -178,8 +183,12 @@ const clientReceipts: DataSource = {
   },
   visible(viewer) {
     const access = btAccess(viewer);
-    if (!access.hasModule || !access.can('Collections', 'View')) return () => false;
-    return (row) => row.scope.organizationId === viewer.organizationId && list(row.scope.projectIds).some(access.inScope);
+    if (!access.hasModule) return () => false;
+    // One receipt can pay bills of several projects: the row names them all, so it takes the right on all.
+    return (row) => {
+      const projects = list(row.scope.projectIds);
+      return row.scope.organizationId === viewer.organizationId && projects.length > 0 && projects.every((projectId) => access.can('Collections', 'View', projectId));
+    };
   },
 };
 
@@ -205,20 +214,21 @@ const clientRetention: DataSource = {
     { key: 'status', label: 'Status', type: 'text', values: Object.values(RETENTION_STATUS_LABELS) },
   ],
   brief: ['project', 'client', 'deducted', 'released', 'held', 'expected_release', 'days_left', 'status'],
-  open: (viewer) => viewer.can('View', `${BT}.Retention`),
+  open: (viewer) => holdsSomewhere(viewer, 'View', `${BT}.Retention`),
   async load(read, today) {
     const [bills, releases, settingsOf] = await Promise.all([
       read.all('billTrackingBills', [
         'organizationId', 'isDeleted', 'projectId', 'projectNameSnapshot', 'clientNameSnapshot', 'retentionDeducted', 'retentionDisputed', 'retentionExpectedReleaseDate',
-        'deductions', 'certification.certifiedDate', 'certification.deductions',
+        'deductions', 'certification.certifiedDate', 'certification.deductions', 'workflowStatus', 'returnedFrom', 'transactionType', 'gstInvoiceNumber', 'totalReceived',
       ]),
       read.all('billTrackingRetention', ['organizationId', 'projectId', 'projectNameSnapshot', 'amount', 'status']),
       btSettings(read),
     ]);
     const live = bills.filter(({ data }) => data.isDeleted === false);
     return [...new Set([...live, ...releases].map(({ data }) => data.organizationId))].flatMap((organizationId) => {
+      const settings = settingsOf(organizationId);
       const own = <T>(docs: readonly RawDoc[]) => docs.filter(({ data }) => data.organizationId === organizationId).map(({ id, data }) => ({ ...data, id }) as unknown as T);
-      return retentionReport(own<Bill>(live), own<RetentionRelease>(releases), { asOf: today, settings: settingsOf(organizationId) }).rows.map((row) => {
+      return retentionReport(own<Bill>(live.filter(({ data }) => settings.countUnraised || isRaised(data, settings))), own<RetentionRelease>(releases), { asOf: today, settings }).rows.map((row) => {
         const due = day(row.expectedReleaseDate);
         return {
           id: row.projectId,
@@ -235,8 +245,8 @@ const clientRetention: DataSource = {
   },
   visible(viewer) {
     const access = btAccess(viewer);
-    if (!access.hasModule || !access.can('Retention', 'View')) return () => false;
-    return (row) => row.scope.organizationId === viewer.organizationId && typeof row.scope.projectId === 'string' && access.inScope(row.scope.projectId);
+    if (!access.hasModule) return () => false;
+    return (row) => row.scope.organizationId === viewer.organizationId && typeof row.scope.projectId === 'string' && access.can('Retention', 'View', row.scope.projectId);
   },
 };
 

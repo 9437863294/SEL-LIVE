@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { createHash } from 'node:crypto';
+
 /**
  * Bill lifecycle on the server: create, edit, delete (soft), workflow, status override, net
  * mismatch resolution, due-date revision and bulk planning actions.
@@ -10,13 +12,14 @@ import 'server-only';
  * always taken from the fresh read, and `expectedVersion` refuses a stale editor outright.
  */
 
-import { FieldValue } from 'firebase-admin/firestore';
+import { FieldValue, type Transaction } from 'firebase-admin/firestore';
 
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { dispatchNotificationServer, resolveRoleRecipientsServer } from '@/lib/notifications-server';
 
 import {
   addDays,
+  dateInWords,
   deriveBillTotals,
   financialYearOf,
   isRetentionKind,
@@ -26,15 +29,16 @@ import {
   type BillDerivedTotals,
 } from '../calculations.ts';
 import { isEnabledForProject } from '../categories.ts';
+import { numberKey, type BtFinding } from '../checks.ts';
 import { isNoteType } from '../certification.ts';
-import { actionBlocked, amountsLocked, isPastApproval, isRoleStep, moveTarget, nextStepAfter, stepDoers, stepLabel, workflowStep, type WorkflowActor, type WorkflowMove } from '../workflow.ts';
+import { actionBlocked, amountsLocked, isPastApproval, isRoleStep, moveTarget, nextStepAfter, reopenTo, stepDoers, stepLabel, workflowStep, type WorkflowActor, type WorkflowMove } from '../workflow.ts';
 import { computeDeductions, keepsIssuedLines, splitGst, suggestGst, totalFromComponents, type DeductionContext, type RegistrationSetup } from '../gst.ts';
 import { formatBillNumber } from '../defaults.ts';
 import { projectDeductionTypes } from '../deduction-types.ts';
 import { noteDeductionBase } from '../note-rules.ts';
 import { billValueBase, isAsIs, takesValueBasis, valueBasisProblem } from '../value-basis.ts';
 import { isRetentionBillOf, retentionBillProblem } from '../retention-bill.ts';
-import { roundMoney, toPaise } from '../money.ts';
+import { roundMoney, sumBy, toPaise } from '../money.ts';
 import { buildSearchTokens } from '../reports.ts';
 import type { BillInput, WorkflowAction } from '../schemas';
 import type {
@@ -46,7 +50,9 @@ import type {
   DeductionTypeMaster,
   DueDateRevision,
 } from '../types';
+import { enforceChecks } from './checks';
 import { BtError, db, type BtContext, type BtResource } from './context';
+import { readReleases, syncReleases } from './retention-releases';
 import {
   billRecordRef,
   BT_COLLECTIONS,
@@ -81,6 +87,8 @@ const AUDITED_FIELDS = [
   'billTypeName',
   'billCategoryName',
   'taxableAmount',
+  'valueBasis',
+  'valueBase',
   'gstAmount',
   'gstType',
   'gstPercent',
@@ -90,6 +98,7 @@ const AUDITED_FIELDS = [
   'gstRegistrationId',
   'againstBillId',
   'adjustsNoteId',
+  'outsideCertification',
   'deductions',
   'netReceivable',
   'targetWeek',
@@ -131,11 +140,37 @@ export const derivedFields = (totals: BillDerivedTotals) => ({
  * The update that stores a bill's recomputed totals in place: all of them, the last receipt date,
  * and RECEIVED WEEK — the week the bill became fully paid, as the legacy sheet recorded it.
  */
-export function totalsUpdate(bill: Pick<Bill, 'paymentStatus'>, totals: BillDerivedTotals): Record<string, unknown> {
+export function totalsUpdate(bill: Pick<Bill, 'paymentStatus' | 'workflowStatus'>, totals: BillDerivedTotals, settings?: BillTrackingConfig['settings']): Record<string, unknown> {
   const update: Record<string, unknown> = { ...derivedFields(totals), lastReceiptDate: totals.lastReceiptDate ?? FieldValue.delete() };
   if (totals.paymentStatus === 'received' && bill.paymentStatus !== 'received' && totals.lastReceiptDate) update.receivedWeek = isoWeekOf(totals.lastReceiptDate);
   if (totals.paymentStatus !== 'received' && bill.paymentStatus === 'received') update.receivedWeek = FieldValue.delete();
+  const reopened = settings ? reopenedStep(bill, totals, settings) : undefined;
+  if (reopened) update.workflowStatus = reopened;
   return update;
+}
+
+/**
+ * The step a closed bill goes back to when money is owed on it again — its receipt cancelled, its
+ * amounts or certification changed. Closed says nothing is left to do, and a closed bill waits for
+ * nobody, so left there it would be chased by no one. Undefined when it stays as it is.
+ */
+export const reopenedStep = (bill: Pick<Bill, 'workflowStatus'>, totals: Pick<BillDerivedTotals, 'paymentStatus'>, settings: BillTrackingConfig['settings']): BillWorkflowStatus | undefined =>
+  bill.workflowStatus === 'closed' && totals.paymentStatus !== 'received' && totals.paymentStatus !== 'adjusted' ? reopenTo(settings) : undefined;
+
+/** The audit entry for it, beside the entry of the change that caused it. */
+export function logReopened(transaction: Transaction, context: BtContext, bill: StoredBill, to: BillWorkflowStatus | undefined, settings: BillTrackingConfig['settings'], why: string): void {
+  if (!to) return;
+  logActivityTx(transaction, context, {
+    entityType: 'bill',
+    entityId: bill.id,
+    billId: bill.id,
+    projectId: bill.projectId,
+    action: 'workflow_reopen',
+    recordRef: billRecordRef(bill),
+    summary: `Bill ${bill.billSerialNumber ?? ''}: ${stepLabel(settings, bill.workflowStatus)} → ${stepLabel(settings, to)} (${why})`,
+    previous: { workflowStatus: bill.workflowStatus },
+    next: { workflowStatus: to },
+  });
 }
 
 /** A month closed by finance accepts no new or changed financial records without Close Month. */
@@ -297,9 +332,17 @@ export function composeBill({ context, input, config, project, client, existing,
   const retentionClaimed = isRetentionBill ? roundMoney(input.retentionClaimed ?? 0) : undefined;
 
   const derivedFy = financialYearOf(input.billDate);
-  const financialYear = input.financialYear && input.financialYear !== derivedFy ? input.financialYear : derivedFy;
-  if (financialYear !== derivedFy && !context.can('Bills', 'Approve', project.id)) {
-    throw new BtError(`The bill date falls in FY ${derivedFy}; only an approver can file it under ${financialYear}.`, 403);
+  // A bill an approver filed under another year stays there through other people's edits: only moving it,
+  // either way, takes an approver. A new bill date sets the year afresh.
+  const filedElsewhere = existing && existing.billDate === input.billDate && existing.financialYear !== derivedFy ? existing.financialYear : undefined;
+  const financialYear = input.financialYear ?? filedElsewhere ?? derivedFy;
+  if (financialYear !== (filedElsewhere ?? derivedFy) && !context.can('Bills', 'Approve', project.id)) {
+    throw new BtError(
+      filedElsewhere
+        ? `An approver filed this bill under FY ${filedElsewhere}; only an approver can move it to ${financialYear}.`
+        : `The bill date falls in FY ${derivedFy}; only an approver can file it under ${financialYear}.`,
+      403,
+    );
   }
 
   const clientId = input.clientId ?? project.clientId;
@@ -331,7 +374,13 @@ export function composeBill({ context, input, config, project, client, existing,
   }
   // A bill stored without a registration (imported rows) keeps none until someone chooses one: working
   // one out on an unrelated edit would change a protected field behind the user's back.
-  const registration = existing && !existing.gstRegistrationId && !input.gstRegistrationId ? undefined : suggestion.registration;
+  // One stored keeps the registration it was issued under while its project and client stay: working it
+  // out again would move an old invoice to another GSTIN once that registration is switched off.
+  const issuedUnder = existing?.gstRegistrationId && !input.gstRegistrationId && existing.projectId === project.id && existing.clientId === clientId ? existing : undefined;
+  const suggested = existing && !existing.gstRegistrationId && !input.gstRegistrationId ? undefined : suggestion.registration;
+  const registration = issuedUnder
+    ? { gstRegistrationId: issuedUnder.gstRegistrationId, gstRegistrationLabel: issuedUnder.gstRegistrationLabel, gstRegistrationGstin: issuedUnder.gstRegistrationGstin }
+    : { gstRegistrationId: suggested?.id, gstRegistrationLabel: suggested ? suggested.label || suggested.stateName : undefined, gstRegistrationGstin: suggested?.gstin };
 
   const note = composeNoteLink(input, against, existing, project.id);
   const adjusts = composeAdjusts(input, adjusted, existing, note.againstBillId);
@@ -361,6 +410,7 @@ export function composeBill({ context, input, config, project, client, existing,
   // issued bill behind an unrelated edit (a remark, the stage, the owner).
   const keepLines =
     existing !== undefined &&
+    !input.reworkDeductions &&
     keepsIssuedLines(existing, { transactionType: input.transactionType, billDate: input.billDate, againstBillId: note.againstBillId, gstType: gst.gstType, taxableAmount: input.taxableAmount, gstAmount: gst.gstAmount, cgstAmount: gst.cgstAmount, sgstAmount: gst.sgstAmount, igstAmount: gst.igstAmount, valueBase }, input.deductions);
   const deductions =
     keepLines && existing
@@ -369,7 +419,9 @@ export function composeBill({ context, input, config, project, client, existing,
   // Left out of the invoice's certification check only when the note bills the balance under its
   // rule — it carries lines taken of the invoice plus its notes. A note raised to match the client's
   // certification carries none, so it counts there like any other.
-  const outsideCertification = noteBase && !noteBase.rule.countInCertification && deductions.some((line) => line.invoiceBase !== undefined) ? true : undefined;
+  // Lines kept as issued keep this too: a rule changed or switched off since does not reach a note already
+  // raised, or its invoice would ask for a credit note nobody owes.
+  const outsideCertification = keepLines && existing ? existing.outsideCertification : noteBase && !noteBase.rule.countInCertification && deductions.some((line) => line.invoiceBase !== undefined) ? true : undefined;
   if (isRetentionBill) {
     const problem = retentionBillProblem({ taxableAmount: input.taxableAmount, gstAmount: gst.gstAmount, retentionClaimed, deductions: deductions.map((line) => ({ kind: line.kind, name: line.deductionTypeName })) });
     if (problem) throw new BtError(problem);
@@ -434,9 +486,7 @@ export function composeBill({ context, input, config, project, client, existing,
     valueBasis,
     valueBase,
     ...gst,
-    gstRegistrationId: registration?.id,
-    gstRegistrationLabel: registration ? registration.label || registration.stateName : undefined,
-    gstRegistrationGstin: registration?.gstin,
+    ...registration,
     clientGstin: client?.gstin,
     deductions,
     // Recorded separately (`certification.ts` on the server); an edit of the raised bill keeps it.
@@ -494,12 +544,12 @@ async function loadAgainst(context: BtContext, billId: string | undefined): Prom
 }
 
 /**
- * The live notes against the invoice a debit note names — the base a note rule takes its deductions
- * of. Read only for a debit note against an invoice while some rule is active.
+ * The live notes against an invoice: the base a note rule takes a debit note's deductions of, what the
+ * credit notes already take off it, and the debit notes that follow from it.
  */
-async function loadInvoiceNotes(context: BtContext, input: BillInput, config: BillTrackingConfig): Promise<StoredBill[]> {
-  if (input.transactionType !== 'debit_note' || !input.againstBillId || !config.settings.noteRules?.some((rule) => rule.active)) return [];
-  const snapshot = await db().collection(BT_COLLECTIONS.bills).where('againstBillId', '==', input.againstBillId).get();
+async function loadInvoiceNotes(context: BtContext, invoiceId: string | undefined): Promise<StoredBill[]> {
+  if (!invoiceId) return [];
+  const snapshot = await db().collection(BT_COLLECTIONS.bills).where('againstBillId', '==', invoiceId).get();
   return snapshot.docs.map((doc) => ({ ...(doc.data() as StoredBill), id: doc.id })).filter((bill) => bill.organizationId === context.organizationId && !bill.isDeleted);
 }
 
@@ -514,7 +564,7 @@ async function settlingNotesCount(context: BtContext, billId: string): Promise<n
  * retention released against it — in words, so it is not deleted or moved to another project from
  * under them.
  */
-async function dependentsOf(context: BtContext, bill: StoredBill): Promise<string[]> {
+export async function dependentsOf(context: BtContext, bill: StoredBill): Promise<string[]> {
   const firestore = db();
   const [notes, releasedAgainst, releasedBy, settling] = await Promise.all([
     firestore.collection(BT_COLLECTIONS.bills).where('againstBillId', '==', bill.id).get(),
@@ -536,21 +586,81 @@ async function dependentsOf(context: BtContext, bill: StoredBill): Promise<strin
 }
 
 /** "a, b and c". */
-const inWords = (parts: readonly string[]) => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : (parts[0] ?? ''));
+export const inWords = (parts: readonly string[]) => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : (parts[0] ?? ''));
 
-/** Rejects a second live bill with the same non-empty GST invoice number in the same project. */
-async function assertUniqueInvoice(context: BtContext, projectId: string, invoice: string | undefined, ignoreId?: string): Promise<void> {
-  if (!invoice) return;
-  const snapshot = await db()
-    .collection(BT_COLLECTIONS.bills)
-    .where('organizationId', '==', context.organizationId)
-    .where('projectId', '==', projectId)
-    .where('gstInvoiceNumber', '==', invoice)
-    .where('isDeleted', '==', false)
-    .limit(2)
-    .get();
-  const clash = snapshot.docs.find((doc) => doc.id !== ignoreId);
-  if (clash) throw new BtError(`GST invoice ${invoice} is already recorded on this project (bill ${clash.data().billSerialNumber ?? clash.id}).`, 409, { billId: clash.id });
+/* ── what a save is checked for (Settings → Checks) ──────────────────────── */
+
+const invoiceTaken = (invoice: string, bill: Pick<Bill, 'id' | 'billSerialNumber'>): BtFinding => ({ check: 'duplicateInvoice', message: `GST invoice ${invoice} is already recorded on this project (bill ${bill.billSerialNumber ?? bill.id}).` });
+
+/** Another live bill of the project under this GST invoice number, capitals and spaces aside. */
+async function sameInvoice(context: BtContext, projectId: string, invoice: string | undefined, ignoreId?: string): Promise<BtFinding[]> {
+  const key = numberKey(invoice);
+  if (!key) return [];
+  const snapshot = await db().collection(BT_COLLECTIONS.bills).where('organizationId', '==', context.organizationId).where('projectId', '==', projectId).where('isDeleted', '==', false).get();
+  const clash = snapshot.docs.find((doc) => doc.id !== ignoreId && numberKey(doc.data().gstInvoiceNumber) === key);
+  return clash ? [invoiceTaken(invoice as string, { id: clash.id, billSerialNumber: clash.data().billSerialNumber })] : [];
+}
+
+/**
+ * Two people saving the same number at the same moment both pass the look-up above. Each save also
+ * claims the number in a document of its own, read and written in the transaction, so the second one
+ * meets the first. A claim left by a bill since deleted or renumbered is taken over.
+ */
+async function claimInvoice(transaction: Transaction, context: BtContext, projectId: string, invoice: string | undefined, billId: string): Promise<{ findings: BtFinding[]; claim: () => void }> {
+  const key = numberKey(invoice);
+  if (!key) return { findings: [], claim: () => undefined };
+  const ref = db().collection(BT_COLLECTIONS.counters).doc(`${context.organizationId}_invoice_${createHash('sha256').update(`${projectId}|${key}`).digest('hex').slice(0, 40)}`);
+  const held = await transaction.get(ref);
+  const holderId = held.data()?.billId as string | undefined;
+  const claim = () => void transaction.set(ref, { billId, projectId, invoice, updatedAt: nowIso() });
+  if (!holderId || holderId === billId) return { findings: [], claim };
+  const holder = await transaction.get(db().collection(BT_COLLECTIONS.bills).doc(holderId));
+  const bill = holder.data() as StoredBill | undefined;
+  const live = bill && !bill.isDeleted && bill.projectId === projectId && numberKey(bill.gstInvoiceNumber) === key;
+  return { findings: live ? [invoiceTaken(invoice as string, { id: holderId, billSerialNumber: bill.billSerialNumber })] : [], claim };
+}
+
+/** Another live bill under this bill number (typed by hand; generated ones skip numbers in use). */
+async function sameBillNumber(context: BtContext, number: string | undefined, ignoreId?: string): Promise<BtFinding[]> {
+  if (!number) return [];
+  const snapshot = await db().collection(BT_COLLECTIONS.bills).where('billSerialNumber', '==', number).get();
+  const clash = snapshot.docs.find((doc) => doc.id !== ignoreId && doc.data().organizationId === context.organizationId && !doc.data().isDeleted);
+  return clash ? [{ check: 'duplicateBillNumber', message: `Bill number ${number} is already used${context.can('Bills', 'View', clash.data().projectId) ? ` on ${clash.data().projectNameSnapshot}` : ''}.` }] : [];
+}
+
+/** Dates before the bill date, and a note that does not fit its invoice. */
+function billFindings(input: BillInput, composed: Pick<Bill, 'transactionType' | 'grossAmount' | 'billDate'>, against: StoredBill | undefined, invoiceNotes: readonly StoredBill[], billId?: string): BtFinding[] {
+  const findings: BtFinding[] = [];
+  const early = ([['submission', input.submissionDate], ['passed', input.passedDate]] as const).filter(([, date]) => date && date < input.billDate);
+  if (early.length) findings.push({ check: 'dateOrder', message: `The ${inWords(early.map(([name, date]) => `${name} date (${dateInWords(date)})`))} ${early.length === 1 ? 'is' : 'are'} before the bill date (${dateInWords(input.billDate)}).` });
+  if (!isNoteType(composed.transactionType) || !against) return findings;
+  const reference = against.gstInvoiceNumber || against.billSerialNumber || 'its invoice';
+  if (composed.billDate < against.billDate) findings.push({ check: 'noteOverInvoice', message: `The note is dated ${dateInWords(composed.billDate)}, before invoice ${reference} of ${dateInWords(against.billDate)}.` });
+  if (composed.transactionType === 'credit_note') {
+    const others = invoiceNotes.filter((note) => note.id !== billId);
+    const credited = -sumBy([...others.filter((note) => note.transactionType === 'credit_note'), composed], (note) => note.grossAmount);
+    const billed = sumBy([against, ...others.filter((note) => note.transactionType === 'debit_note')], (bill) => bill.grossAmount);
+    if (toPaise(credited) > toPaise(billed)) findings.push({ check: 'noteOverInvoice', message: `Credit notes of ₹${credited.toLocaleString('en-IN')} in all are more than the ₹${billed.toLocaleString('en-IN')} billed on invoice ${reference}.` });
+  }
+  return findings;
+}
+
+/**
+ * The debit notes whose deductions were taken of the invoice plus its notes, this bill among them: with
+ * its figures changed (or the bill gone) they are out of date until worked out again.
+ */
+async function balanceNotesAfter(context: BtContext, bill: StoredBill): Promise<BtFinding[]> {
+  const notes = await loadInvoiceNotes(context, isNoteType(bill.transactionType) ? bill.againstBillId : bill.id);
+  const later = notes.filter(
+    (note) =>
+      note.id !== bill.id &&
+      note.transactionType === 'debit_note' &&
+      (note.deductions ?? []).some((line) => line.invoiceBase !== undefined) &&
+      (!isNoteType(bill.transactionType) || note.billDate > bill.billDate || (note.billDate === bill.billDate && (note.createdAt ?? '') > (bill.createdAt ?? ''))),
+  );
+  if (!later.length) return [];
+  const names = inWords(later.map((note) => note.gstInvoiceNumber || note.billSerialNumber || 'a debit note'));
+  return [{ check: 'balanceNoteStale', message: `${later.length === 1 ? 'Debit note' : 'Debit notes'} ${names} took ${later.length === 1 ? 'its' : 'their'} deductions of the invoice plus its notes. Open ${later.length === 1 ? 'it' : 'each'} afterwards and choose “Work out again”.` }];
 }
 
 export async function createBill(context: BtContext, input: BillInput): Promise<{ id: string }> {
@@ -559,22 +669,47 @@ export async function createBill(context: BtContext, input: BillInput): Promise<
   assertMonthOpen(context, config, [input.billDate], 'Adding a bill dated in it');
   const project = await loadProject(input.projectId, config.projectProfiles);
   const client = await loadClient(input.clientId ?? project.clientId);
-  await assertUniqueInvoice(context, project.id, input.gstInvoiceNumber);
-  const ownerName = await userName(input.collectionOwnerId);
-  const [against, gstSetup, invoiceNotes, adjusted] = await Promise.all([loadAgainst(context, input.againstBillId), loadGstSetup(), loadInvoiceNotes(context, input, config), loadAgainst(context, input.adjustsNoteId)]);
-
+  const generated = Boolean((input.autoNumber || !input.billSerialNumber) && config.settings.numbering.enabled);
   const firestore = db();
-  const ref = firestore.collection(BT_COLLECTIONS.bills).doc();
+  // The form's own id for this save: sent again after a lost reply, it finds the bill already there.
+  const ref = input.requestId ? firestore.collection(BT_COLLECTIONS.bills).doc(`bill-${input.requestId}`) : firestore.collection(BT_COLLECTIONS.bills).doc();
+  const alreadySaved = (snapshot: FirebaseFirestore.DocumentSnapshot) => {
+    if (!snapshot.exists) return false;
+    if (snapshot.data()?.organizationId === context.organizationId && snapshot.data()?.createdBy === context.userId) return true;
+    throw new BtError('This bill could not be told from another one. Reload the page and enter it again.', 409);
+  };
+  if (input.requestId && alreadySaved(await ref.get())) return { id: ref.id };
+  const [ownerName, against, gstSetup, invoiceNotes, adjusted, invoiceFindings, numberFindings] = await Promise.all([
+    userName(input.collectionOwnerId),
+    loadAgainst(context, input.againstBillId),
+    loadGstSetup(),
+    loadInvoiceNotes(context, isNoteType(input.transactionType) ? input.againstBillId : undefined),
+    loadAgainst(context, input.adjustsNoteId),
+    sameInvoice(context, project.id, input.gstInvoiceNumber),
+    generated ? [] : sameBillNumber(context, input.billSerialNumber),
+  ]);
+
   await firestore.runTransaction(async (transaction) => {
+    if (input.requestId && alreadySaved(await transaction.get(ref))) return;
     const composed = composeBill({ context, input, config, project, client, ownerName, against, invoiceNotes, adjusted, gstSetup });
+    const { findings: claimed, claim } = await claimInvoice(transaction, context, project.id, input.gstInvoiceNumber, ref.id);
+    enforceChecks(config, [...(invoiceFindings.length ? invoiceFindings : claimed), ...numberFindings, ...billFindings(input, composed, against, invoiceNotes)], input.acknowledged);
     let billSerialNumber = composed.billSerialNumber;
-    if ((input.autoNumber || !billSerialNumber) && config.settings.numbering.enabled) {
+    if (generated) {
       const counterRef = firestore.collection(BT_COLLECTIONS.counters).doc(`${context.organizationId}_${composed.financialYear}`);
       const counter = await transaction.get(counterRef);
-      const next = (counter.exists ? Number(counter.data()?.value ?? 0) : 0) + 1;
+      let next = counter.exists ? Number(counter.data()?.value ?? 0) : 0;
+      // A number typed by hand, or brought in from the workbook, may already have one of these.
+      for (let tries = 0; ; tries += 1) {
+        if (tries === 200) throw new BtError('No free bill number was found. Check the numbering pattern in Settings.', 409);
+        next += 1;
+        billSerialNumber = formatBillNumber(config.settings.numbering.pattern, composed.financialYear, next, config.settings.numbering.padding);
+        const taken = await transaction.get(firestore.collection(BT_COLLECTIONS.bills).where('billSerialNumber', '==', billSerialNumber).limit(5));
+        if (!taken.docs.some((doc) => doc.data().organizationId === context.organizationId)) break;
+      }
       transaction.set(counterRef, { value: next, updatedAt: nowIso() }, { merge: true });
-      billSerialNumber = formatBillNumber(config.settings.numbering.pattern, composed.financialYear, next, config.settings.numbering.padding);
     }
+    claim();
     const bill = clean({
       ...composed,
       billSerialNumber,
@@ -615,13 +750,27 @@ export async function updateBill(context: BtContext, billId: string, input: Bill
   const client = await loadClient(input.clientId ?? project.clientId);
   // Imported statements share one number across their Supply, Civil and Erection lines: check only a
   // number (or project) that changes, so editing one line is not refused for its siblings.
-  if ((input.gstInvoiceNumber ?? '') !== (before.gstInvoiceNumber ?? '') || input.projectId !== before.projectId) {
-    await assertUniqueInvoice(context, project.id, input.gstInvoiceNumber, billId);
-  }
-  // Its receipts, releases and notes stay on the old project: a bill with any of them cannot move.
-  if (input.projectId !== before.projectId) {
+  const renumbered = numberKey(input.gstInvoiceNumber) !== numberKey(before.gstInvoiceNumber) || input.projectId !== before.projectId;
+  const [invoiceFindings, numberFindings, staleNotes] = await Promise.all([
+    renumbered ? sameInvoice(context, project.id, input.gstInvoiceNumber, billId) : [],
+    input.billSerialNumber && input.billSerialNumber !== before.billSerialNumber ? sameBillNumber(context, input.billSerialNumber, billId) : [],
+    balanceNotesAfter(context, before),
+  ]);
+  // Its receipts, releases and notes stay on the old project: a bill with any of them cannot move. Nor can
+  // it turn into (or out of) a note or a retention bill, which would leave them pointing at the wrong kind.
+  const wasRetention = Boolean(before.isRetentionBill);
+  const becomesRetention = isRetentionBillOf(input.transactionType, config.billTypes.find((entry) => entry.id === input.billTypeId));
+  const changesKind = isNoteType(input.transactionType) !== isNoteType(before.transactionType) || wasRetention !== becomesRetention;
+  if (input.projectId !== before.projectId || changesKind) {
     const blocking = await dependentsOf(context, before);
-    if (blocking.length) throw new BtError(`This bill has ${inWords(blocking)} on ${before.projectNameSnapshot}, so it cannot move to another project. Cancel or move those first.`, 409);
+    if (blocking.length) {
+      throw new BtError(
+        input.projectId !== before.projectId
+          ? `This bill has ${inWords(blocking)} on ${before.projectNameSnapshot}, so it cannot move to another project. Cancel or move those first.`
+          : `This bill has ${inWords(blocking)}, so it stays ${wasRetention ? 'a retention bill' : isNoteType(before.transactionType) ? 'a credit or debit note' : 'the kind of bill it is'}. Cancel or delete those first.`,
+        409,
+      );
+    }
   }
   // A debit note other notes settle stays a debit note against the same invoice, or they settle nothing.
   if (before.transactionType === 'debit_note' && (input.transactionType !== 'debit_note' || (input.againstBillId ?? null) !== (before.againstBillId ?? null))) {
@@ -629,7 +778,7 @@ export async function updateBill(context: BtContext, billId: string, input: Bill
     if (settling) throw new BtError(`${settling === 1 ? 'A note settles' : `${settling} notes settle`} this debit note’s certification, so it stays a debit note against the same invoice. Delete or re-link ${settling === 1 ? 'that note' : 'those notes'} first.`, 409);
   }
   const ownerName = await userName(input.collectionOwnerId);
-  const [against, gstSetup, invoiceNotes, adjusted] = await Promise.all([loadAgainst(context, input.againstBillId), loadGstSetup(), loadInvoiceNotes(context, input, config), loadAgainst(context, input.adjustsNoteId)]);
+  const [against, gstSetup, invoiceNotes, adjusted] = await Promise.all([loadAgainst(context, input.againstBillId), loadGstSetup(), loadInvoiceNotes(context, isNoteType(input.transactionType) ? input.againstBillId : undefined), loadAgainst(context, input.adjustsNoteId)]);
 
   let version = 0;
   await firestore.runTransaction(async (transaction) => {
@@ -651,6 +800,27 @@ export async function updateBill(context: BtContext, billId: string, input: Bill
     }
     const financialChange = protectedChange.length > 0;
     if (financialChange) assertMonthOpen(context, config, [current.billDate, composed.billDate], 'Changing a bill dated in it');
+    const { findings: claimed, claim } = renumbered ? await claimInvoice(transaction, context, project.id, input.gstInvoiceNumber, billId) : { findings: [], claim: () => undefined };
+    const releases = await readReleases(transaction, [{ ...composed, id: billId } as StoredBill]);
+    const revalued = toPaise(current.grossAmount) !== toPaise(composed.grossAmount) || toPaise(current.totalDeduction) !== toPaise(composed.totalDeduction);
+    enforceChecks(
+      config,
+      [
+        ...(invoiceFindings.length ? invoiceFindings : claimed),
+        ...numberFindings,
+        // Only what this edit brings in: a bill saved with such a date is not questioned on every remark.
+        ...(financialChange || input.submissionDate !== current.submissionDate || input.passedDate !== current.passedDate ? billFindings(input, composed, against, invoiceNotes, billId) : []),
+        ...(revalued ? staleNotes : []),
+        ...(revalued && current.paymentStatusOverride ? [{ check: 'overriddenStatus' as const, message: `The payment status was set by hand to ${current.paymentStatusOverride.status.replace(/_/g, ' ')}, so the outstanding stays as it is (₹${composed.outstandingAmount.toLocaleString('en-IN')}) whatever the amounts are now.` }] : []),
+      ],
+      input.acknowledged,
+    );
+    claim();
+    // Money owed again on a closed bill puts it back to work.
+    const reopened = reopenedStep(current, composed, config.settings);
+    if (reopened) composed.workflowStatus = reopened;
+    syncReleases(transaction, context, { ...composed, id: billId } as StoredBill, releases.get(billId), config);
+    logReopened(transaction, context, current, reopened, config.settings, 'its amounts were changed');
 
     version = (current.version ?? 1) + 1;
     transaction.set(ref, clean({ ...composed, createdAt: current.createdAt, createdBy: current.createdBy, createdByName: current.createdByName, version }));
@@ -672,7 +842,7 @@ export async function updateBill(context: BtContext, billId: string, input: Bill
   return { id: billId, version };
 }
 
-export async function deleteBill(context: BtContext, billId: string, reason: string): Promise<void> {
+export async function deleteBill(context: BtContext, billId: string, reason: string, acknowledged?: readonly string[]): Promise<void> {
   const config = await loadConfig(context.organizationId);
   const ref = db().collection(BT_COLLECTIONS.bills).doc(billId);
   // A note against a deleted invoice would keep adjusting nothing, and a release would point at
@@ -683,6 +853,7 @@ export async function deleteBill(context: BtContext, billId: string, reason: str
     context.require('Bills', 'Delete', live.projectId);
     const blocking = await dependentsOf(context, live);
     if (blocking.length) throw new BtError(`This bill still has ${inWords(blocking)}. Delete or re-link the notes, and cancel the receipts and releases, before deleting it.`, 409);
+    enforceChecks(config, await balanceNotesAfter(context, live), acknowledged);
   }
   await db().runTransaction(async (transaction) => {
     const snapshot = await transaction.get(ref);
@@ -814,9 +985,12 @@ export async function overridePaymentStatus(context: BtContext, billId: string, 
     assertMonthOpen(context, config, [bill.billDate], 'Overriding the payment status of a bill dated in it');
     const override = status ? { status, reason, by: context.userId, at: nowIso() } : undefined;
     const totals = deriveBillTotals({ ...bill, paymentStatusOverride: override }, calculationOptions(config));
+    const reopened = reopenedStep(bill, totals, config.settings);
+    logReopened(transaction, context, bill, reopened, config.settings, 'its payment status was changed');
     transaction.update(ref, {
       paymentStatusOverride: override ?? FieldValue.delete(),
       ...derivedFields(totals),
+      ...(reopened ? { workflowStatus: reopened } : {}),
       version: (bill.version ?? 1) + 1,
       updatedAt: nowIso(),
       updatedBy: context.userId,
@@ -876,19 +1050,17 @@ export async function changeDueDate(context: BtContext, billId: string, dueDate:
 }
 
 /** Planning fields only — amounts are never bulk-editable. */
-export async function bulkUpdate(context: BtContext, billIds: string[], action: string, values: { ownerId?: string; targetWeek?: string; date?: string }): Promise<{ updated: number; skipped: number }> {
+export async function bulkUpdate(context: BtContext, billIds: string[], action: string, values: { ownerId?: string; targetWeek?: string; date?: string }): Promise<{ updated: number; skipped: number; failed: number }> {
   const ownerName = await userName(values.ownerId);
-  let updated = 0;
-  let skipped = 0;
-  for (const billId of billIds) {
+  if (values.ownerId && !ownerName) throw new BtError('That person is not in the user list any more. Choose another owner.', 404);
+  // Each bill is its own transaction, counted once it has gone through: a retry never counts twice, and
+  // one that fails is reported while the others stand.
+  const change = (billId: string): Promise<'updated' | 'skipped'> => {
     const ref = db().collection(BT_COLLECTIONS.bills).doc(billId);
-    await db().runTransaction(async (transaction) => {
+    return db().runTransaction(async (transaction) => {
       const snapshot = await transaction.get(ref);
       const bill = { ...(snapshot.data() as StoredBill), id: snapshot.id };
-      if (!snapshot.exists || bill.organizationId !== context.organizationId || bill.isDeleted || !context.can('Bills', 'Edit', bill.projectId)) {
-        skipped += 1;
-        return;
-      }
+      if (!snapshot.exists || bill.organizationId !== context.organizationId || bill.isDeleted || !context.can('Bills', 'Edit', bill.projectId)) return 'skipped';
       const patch: Record<string, unknown> =
         action === 'assign_owner'
           ? { collectionOwnerId: values.ownerId ?? FieldValue.delete(), collectionOwnerName: ownerName ?? FieldValue.delete() }
@@ -899,10 +1071,16 @@ export async function bulkUpdate(context: BtContext, billIds: string[], action: 
               : { expectedPaymentDate: values.date ?? FieldValue.delete() };
       transaction.update(ref, { ...patch, version: (bill.version ?? 1) + 1, updatedAt: nowIso(), updatedBy: context.userId });
       logActivityTx(transaction, context, { entityType: 'bill', entityId: billId, billId, projectId: bill.projectId, action: `bulk_${action}`, recordRef: billRecordRef(bill), summary: `Bulk update: ${action.replace(/_/g, ' ')}`, next: { ...values, ownerName } });
-      updated += 1;
+      return 'updated';
     });
+  };
+  const results: ('updated' | 'skipped' | 'failed')[] = [];
+  const unique = [...new Set(billIds)];
+  for (let index = 0; index < unique.length; index += 10) {
+    results.push(...(await Promise.all(unique.slice(index, index + 10).map((billId) => change(billId).catch(() => 'failed' as const)))));
   }
-  return { updated, skipped };
+  const count = (what: (typeof results)[number]) => results.filter((result) => result === what).length;
+  return { updated: count('updated'), skipped: count('skipped'), failed: count('failed') };
 }
 
 export const isRetentionLine = (line: BillDeduction) => isRetentionKind(line.kind);

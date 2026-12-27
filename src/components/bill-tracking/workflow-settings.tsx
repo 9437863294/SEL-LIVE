@@ -40,13 +40,9 @@ import {
 } from '@/lib/bill-tracking/types';
 import { cn } from '@/lib/utils';
 
+import { useLookups } from './bt-client';
+import { usePersonOptions } from './bt-pickers';
 import { FormField, FormSection, InfoTip } from './bt-ui';
-
-interface UserOption {
-  id: string;
-  name: string;
-  email?: string;
-}
 
 const DEBIT_NOTE_HINTS: Record<DebitNoteCertification, string> = {
   none: 'Debit notes are SEL’s own adjustments; they never ask for certification.',
@@ -69,7 +65,6 @@ export function WorkflowSettings({
   onDebitNotesChange,
   steps,
   onStepsChange,
-  users,
   disabled,
 }: {
   rule: CertificationReceiptRule;
@@ -78,7 +73,6 @@ export function WorkflowSettings({
   onDebitNotesChange: (value: DebitNoteCertification) => void;
   steps: WorkflowStepSetting[];
   onStepsChange: (steps: WorkflowStepSetting[]) => void;
-  users: UserOption[];
   disabled?: boolean;
 }) {
   const setRule = (patch: Partial<CertificationReceiptRule>) => onRuleChange({ ...rule, ...patch });
@@ -138,17 +132,24 @@ export function WorkflowSettings({
   return (
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
       <div className="min-w-0 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
-          <div className="flex min-w-0 items-start gap-3">
-            <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-emerald-700" aria-hidden="true">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-emerald-700" aria-hidden="true">
               <Workflow className="h-4 w-4" />
             </span>
-            <div className="min-w-0">
-              <h3 className="text-sm font-semibold text-slate-900">Bill workflow</h3>
-              <p className="max-w-3xl text-xs leading-relaxed text-slate-500">
-                Add, rename, remove and reorder the steps a bill goes through. For each: who moves a bill into it, whether they are told when one is waiting, and whether it locks the amounts. Being named on a step is the permission to do it.
-              </p>
-            </div>
+            <h3 className="text-sm font-semibold text-slate-900">Bill workflow</h3>
+            <InfoTip label="About the bill workflow">
+              <span className="block">The steps a bill goes through. For each: who moves a bill into it, whether they are told when one is waiting, and whether it locks the amounts. Being named on a step is the permission to do it.</span>
+              <span className="mt-2 block">
+                <b>In order.</b> Up to {list.find((step) => step.status === 'raised')?.label ?? 'Bill Raised'} a bill moves only into the next step in use; one switched off is passed over. The client’s certification can be recorded once the bill is raised. Built-in steps can be renamed but not removed.
+              </span>
+              <span className="mt-2 block">
+                <b>Returned for correction.</b> A bill at a step marked “Can be returned” can go back to its preparer with a note. Corrected, it is resubmitted to the step before the one that returned it.
+              </span>
+              <span className="mt-2 block">
+                <b>Stages</b>, the tab of that name, are only a label on the bill. They do not move the workflow.
+              </span>
+            </InfoTip>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {named ? <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800">{named} step{named === 1 ? '' : 's'} with named people</span> : null}
@@ -217,7 +218,7 @@ export function WorkflowSettings({
               </>
             }
           >
-            <StepControls step={step} users={users} disabled={disabled} onChange={(patch) => setStep(step.status, patch)} />
+            <StepControls step={step} disabled={disabled} onChange={(patch) => setStep(step.status, patch)} />
           </StageCard>
         ))}
 
@@ -226,25 +227,10 @@ export function WorkflowSettings({
             <Plus className="h-4 w-4" /> Add step
           </Button>
         </div>
-
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs leading-relaxed text-slate-700">
-            <b>Steps in order.</b> Up to {list.find((step) => step.status === 'raised')?.label ?? 'Bill Raised'} a bill moves only into the next step in use — it cannot be raised without passing every step before it — and a step switched off is passed over. The client’s certification can be recorded once the bill is raised. Built-in steps can be renamed but not removed.
-          </div>
-          <div className="flex gap-3 rounded-lg border border-rose-100 bg-rose-50/60 p-3 text-xs text-rose-900">
-            <Undo2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <div className="leading-relaxed">
-              <b>Returned for correction.</b> A bill at a step marked “Can be returned” can go back to its preparer with a note; it is corrected and resubmitted to the step before the one that returned it.
-            </div>
-          </div>
-        </div>
-        <p className="text-xs text-slate-500">
-          The <b>Stages</b> tab is a separate free-form label (the legacy STAGES column) shown on the bill; it does not move the workflow.
-        </p>
       </div>
 
       <div className="space-y-4 xl:self-start">
-        <FormSection icon={ClipboardCheck} title="Debit notes the client certifies" description="Invoices, retention bills, advances and adjustments are always certified; credit notes never are.">
+        <FormSection icon={ClipboardCheck} title="Debit notes the client certifies" description="Invoices, retention bills, advances and adjustments are always certified; credit notes never are. When the client certifies a debit note for a different taxable or GST, the note that settles it is raised against the same invoice and names the debit note. It is compared with that debit note, not with the invoice.">
           <FormField label="Certified by the client" hint={DEBIT_NOTE_HINTS[debitNotes]}>
             <Select value={debitNotes} onValueChange={(value) => onDebitNotesChange(value as DebitNoteCertification)} disabled={disabled}>
               <SelectTrigger aria-label="Debit notes the client certifies" className="text-left">
@@ -259,9 +245,6 @@ export function WorkflowSettings({
               </SelectContent>
             </Select>
           </FormField>
-          <p className="text-xs leading-relaxed text-slate-600">
-            When the client certifies a debit note for a different taxable or GST, the note that settles it is raised against the same invoice and names the debit note. It is compared with that debit note only, never with the invoice.
-          </p>
         </FormSection>
 
         <FormSection icon={ShieldCheck} title="Payment needs client certification" description="Recording or verifying a receipt is refused until the bill’s client certification is recorded.">
@@ -343,7 +326,8 @@ function StageCard({
         >
           {index + 1}
         </span>
-        <div className={cn('min-w-0 flex-1', off && 'opacity-70')}>
+        {/* A width of its own: on a phone the tools go under the name instead of squeezing it. */}
+        <div className={cn('min-w-0 flex-1 basis-52', off && 'opacity-70')}>
           <div className="flex flex-wrap items-center gap-2">
             <h4 className="text-[15px] font-semibold text-slate-900">
               Step {index + 1}: {label}
@@ -385,7 +369,7 @@ const ASSIGNMENT_CHOICES: { value: WorkflowAssignment; label: string; hint: stri
  * it — one choice, then the one place its permission is named, in full as Access Management names
  * it — and, for review steps, its rules. Switches that do not apply are left out, not greyed.
  */
-function StepControls({ step, users, disabled, onChange }: { step: WorkflowStepSetting; users: UserOption[]; disabled?: boolean; onChange: (patch: Partial<WorkflowStepSetting>) => void }) {
+function StepControls({ step, disabled, onChange }: { step: WorkflowStepSetting; disabled?: boolean; onChange: (patch: Partial<WorkflowStepSetting>) => void }) {
   const certify = step.status === 'certified';
   const permission = `Bill Tracking · ${permissionText(step.permissions)}`;
   const fresh = step.permissions.filter((entry) => entry === 'Submit' || entry === 'Raise');
@@ -393,7 +377,7 @@ function StepControls({ step, users, disabled, onChange }: { step: WorkflowStepS
   const review = !isRoleStep(step.status);
   return (
     <div className="space-y-5">
-      <div className="grid gap-5 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <fieldset className="min-w-0 space-y-3">
           <legend className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Step details</legend>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -438,7 +422,7 @@ function StepControls({ step, users, disabled, onChange }: { step: WorkflowStepS
 
           {naming ? (
             <FormField label={step.assignment === 'collection_owner' ? 'Backup people' : 'People'} hint={step.assignment === 'collection_owner' ? 'Used when the bill has no collection owner, and alongside the owner.' : undefined}>
-              <UserPicker value={step.userIds} users={users} disabled={disabled} onChange={(userIds) => onChange({ userIds })} placeholder={step.assignment === 'collection_owner' ? 'Nobody else' : 'Choose people'} />
+              <UserPicker value={step.userIds} disabled={disabled} onChange={(userIds) => onChange({ userIds })} placeholder={step.assignment === 'collection_owner' ? 'Nobody else' : 'Choose people'} />
             </FormField>
           ) : null}
 
@@ -548,8 +532,8 @@ function PermissionPicker({ value, onChange, disabled }: { value: WorkflowStepPe
           <ChevronDown className="h-4 w-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 p-2">
-        <p className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Bill Tracking · Bills — any one is enough</p>
+      <PopoverContent align="start" className="w-[min(20rem,calc(100vw-2rem))] p-2">
+        <p className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Bill Tracking · Bills — any one is enough</p>
         <ul>
           {WORKFLOW_STEP_PERMISSIONS.map((entry) => {
             const checked = value.includes(entry);
@@ -571,19 +555,26 @@ function PermissionPicker({ value, onChange, disabled }: { value: WorkflowStepPe
   );
 }
 
-/** Pick people from the active users: search, tick, and the chosen ones listed on the button. */
-function UserPicker({ value, users, onChange, disabled, placeholder }: { value: string[]; users: UserOption[]; onChange: (userIds: string[]) => void; disabled?: boolean; placeholder: string }) {
+/** Pick people by code, name or designation: search, tick, and the chosen ones on the button. */
+function UserPicker({ value, onChange, disabled, placeholder }: { value: string[]; onChange: (userIds: string[]) => void; disabled?: boolean; placeholder: string }) {
+  const { users } = useLookups();
+  const people = usePersonOptions();
   const [query, setQuery] = useState('');
+  const labelOf = (id: string) => people.find((person) => person.value === id)?.label ?? 'Inactive user';
   const nameOf = (id: string) => users.find((user) => user.id === id)?.name ?? 'Inactive user';
-  const chosen = value.map(nameOf);
-  const label = chosen.length === 0 ? placeholder : chosen.length <= 2 ? chosen.join(', ') : `${chosen.slice(0, 2).join(', ')} +${chosen.length - 2}`;
-  const needle = query.trim().toLowerCase();
-  const shown = users.filter((user) => !needle || user.name.toLowerCase().includes(needle) || user.email?.toLowerCase().includes(needle));
+  // One person in full; of several their names, with everybody in full on hover.
+  const label = value.length === 0 ? placeholder : value.length === 1 ? labelOf(value[0]) : value.length === 2 ? value.map(nameOf).join(', ') : `${value.slice(0, 2).map(nameOf).join(', ')} +${value.length - 2}`;
+  // Every word typed must be found somewhere in the person's code, name, designation or e-mail.
+  const needles = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = people.filter((person) => {
+    const text = [person.label, ...(person.keywords ?? [])].join(' ').toLowerCase();
+    return needles.every((needle) => text.includes(needle));
+  });
   const toggle = (id: string) => onChange(value.includes(id) ? value.filter((entry) => entry !== id) : [...value, id]);
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button type="button" variant="outline" disabled={disabled} className={cn('h-10 w-full justify-between gap-2 font-normal', !chosen.length && 'text-muted-foreground')}>
+        <Button type="button" variant="outline" disabled={disabled} title={value.length ? value.map(labelOf).join('\n') : undefined} className={cn('h-10 w-full justify-between gap-2 font-normal', !value.length && 'text-muted-foreground')}>
           <span className="flex min-w-0 items-center gap-2">
             <Users className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
             <span className="truncate">{label}</span>
@@ -591,21 +582,18 @@ function UserPicker({ value, users, onChange, disabled, placeholder }: { value: 
           <ChevronDown className="h-4 w-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 p-2">
-        <Input className="h-8" placeholder="Find a person" value={query} onChange={(event) => setQuery(event.target.value)} />
+      <PopoverContent align="start" className="w-[min(24rem,calc(100vw-2rem))] p-2">
+        <Input className="h-9" placeholder="Code, name or designation" value={query} onChange={(event) => setQuery(event.target.value)} aria-label="Find a person" />
         <ul className="mt-2 max-h-64 overflow-y-auto">
-          {shown.map((user) => (
-            <li key={user.id}>
-              <label className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-slate-50">
-                <Checkbox checked={value.includes(user.id)} onCheckedChange={() => toggle(user.id)} />
-                <span className="min-w-0">
-                  <span className="block truncate">{user.name}</span>
-                  {user.email ? <span className="block truncate text-[11px] text-slate-400">{user.email}</span> : null}
-                </span>
+          {shown.map((person) => (
+            <li key={person.value}>
+              <label className="flex items-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-slate-50">
+                <Checkbox className="mt-0.5" checked={value.includes(person.value)} onCheckedChange={() => toggle(person.value)} />
+                <span className="min-w-0 break-words leading-snug">{person.label}</span>
               </label>
             </li>
           ))}
-          {shown.length === 0 ? <li className="px-2 py-3 text-center text-xs text-slate-500">No one matches.</li> : null}
+          {shown.length === 0 ? <li className="px-2 py-3 text-center text-xs text-slate-500">Nobody matches.</li> : null}
         </ul>
         {value.length ? (
           <div className="mt-2 flex items-center justify-between border-t border-slate-100 px-2 pt-2 text-xs text-slate-500">

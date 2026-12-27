@@ -40,8 +40,10 @@ import { cn } from '@/lib/utils';
 
 import { btFetch, useBtQuery, useLookups, useWorkflowActor } from './bt-client';
 import { certificationBlocked, certificationNotDue } from '@/lib/bill-tracking/workflow';
-import { Amount, BtError, BtLoading, FormField, FormSection, Notice, RupeeInput, Term, WorkflowStatusBadge, dateText, FIELD_ROW } from './bt-ui';
+import { SaveWithdrawn, useCheckedSave } from './bt-checks';
+import { Amount, BtError, BtLoading, FormField, FormSection, Notice, Term, WorkflowStatusBadge, dateText } from './bt-ui';
 import { DeductionEditor, ProjectDeductionsNotice, deductionInputs, emptyDeductionRow, num, rowsFromDeductions, str, type DeductionRow } from './deduction-editor';
+import { FigureBox, MoneyInput, RecalculateGst, amountRows } from './form-kit';
 
 interface Detail {
   bill: Bill;
@@ -203,6 +205,7 @@ function CertificationFormInner({ detail }: { detail: Detail }) {
   const [form, setForm] = useState<FormState>(() => (existing ? fromCertification(bill, config) : fromRaised(bill, config, lookups.today, suggestion.gstType)));
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const checkedSave = useCheckedSave();
   // A form: the arrow and Cancel go back where it was opened from (the bill, a register), and leave
   // it out of the history, so the browser's Back never reopens it.
   const back = useBackNavigation(`/bill-tracking/bills/${bill.id}?tab=certification`, { replace: true, fallbackLabel: 'Back to the bill' });
@@ -228,6 +231,8 @@ function CertificationFormInner({ detail }: { detail: Detail }) {
         ? { cgstAmount: num(form.cgstAmount), sgstAmount: num(form.sgstAmount), igstAmount: num(form.igstAmount) }
         : { cgstAmount: computedGst.cgstAmount, sgstAmount: computedGst.sgstAmount, igstAmount: computedGst.igstAmount };
   const gstTotal = gstChoice === 'legacy' ? num(form.legacyGstAmount) : totalFromComponents(gstChoice, components);
+  // Said (with the way back) only where the typed parts are not what the taxable gives.
+  const isGstTyped = form.gstManual && (['cgstAmount', 'sgstAmount', 'igstAmount'] as const).some((key) => toPaise(components[key]) !== toPaise(computedGst[key]));
   const editComponent = (key: 'cgstAmount' | 'sgstAmount' | 'igstAmount', value: string) =>
     setForm((current) => ({
       ...current,
@@ -279,6 +284,8 @@ function CertificationFormInner({ detail }: { detail: Detail }) {
   const needsNote = beyondTolerance(pendingTaxable) || beyondTolerance(pendingGst);
   // A note lowers the invoice value or raises it; one that nets to nothing follows the taxable.
   const noteWord = (toPaise(pendingGross) !== 0 ? pendingGross < 0 : pendingTaxable < 0) ? 'credit' : 'debit';
+  // A corrected GST rate can move the two opposite ways: no one note carries both (`suggestNote`).
+  const needsTwoNotes = needsNote && Math.sign(toPaise(pendingTaxable)) * Math.sign(toPaise(pendingGst)) < 0;
   const invoiceAsRaised = toPaise(subtractMoney(taxable, raised.taxableAmount)) === 0 && toPaise(subtractMoney(gstTotal, raised.gstAmount)) === 0;
   const deductionChange = subtractMoney(deducted, raised.totalDeduction);
   const deductionsChanged = toPaise(deductionChange) !== 0;
@@ -288,43 +295,45 @@ function CertificationFormInner({ detail }: { detail: Detail }) {
     event.preventDefault();
     setSaving(true);
     setSaveError(null);
+    const body = {
+      certifiedDate: form.certifiedDate,
+      reference: form.reference,
+      certifiedBy: form.certifiedBy,
+      remarks: form.remarks,
+      taxableAmount: taxable,
+      retentionClaimed: claim,
+      gstType: gstChoice === 'legacy' ? undefined : gstChoice,
+      gstPercent: gstChoice === 'legacy' || gstChoice === 'none' ? undefined : rate,
+      gstAmount: gstTotal,
+      cgstAmount: gstChoice === 'cgst-sgst' ? components.cgstAmount : undefined,
+      sgstAmount: gstChoice === 'cgst-sgst' ? components.sgstAmount : undefined,
+      igstAmount: gstChoice === 'igst' ? components.igstAmount : undefined,
+      deductions: inputs,
+      expectedRevision: existing?.revision ?? 0,
+    };
     try {
-      await btFetch(`bills/${bill.id}/certification`, {
-        method: 'PUT',
-        body: {
-          certifiedDate: form.certifiedDate,
-          reference: form.reference,
-          certifiedBy: form.certifiedBy,
-          remarks: form.remarks,
-          taxableAmount: taxable,
-          retentionClaimed: claim,
-          gstType: gstChoice === 'legacy' ? undefined : gstChoice,
-          gstPercent: gstChoice === 'legacy' || gstChoice === 'none' ? undefined : rate,
-          gstAmount: gstTotal,
-          cgstAmount: gstChoice === 'cgst-sgst' ? components.cgstAmount : undefined,
-          sgstAmount: gstChoice === 'cgst-sgst' ? components.sgstAmount : undefined,
-          igstAmount: gstChoice === 'igst' ? components.igstAmount : undefined,
-          deductions: inputs,
-          expectedRevision: existing?.revision ?? 0,
-        },
-      });
+      await checkedSave.run((acknowledged) => btFetch(`bills/${bill.id}/certification`, { method: 'PUT', body: { ...body, acknowledged } }));
       toast({
         title: existing ? 'Certification updated' : 'Certification recorded',
-        description: needsNote
-          ? `A ${noteWord} note of ${formatINR(Math.abs(pendingGross))} for the taxable and GST will match it.`
-          : deductionsChanged
-            ? 'Its deductions now apply to the bill — no note needed.'
-            : 'No note needed.',
+        description: needsTwoNotes
+          ? 'Two notes will match it: one for the taxable, then one for the GST.'
+          : needsNote
+            ? `A ${noteWord} note of ${formatINR(Math.abs(pendingGross))} for the taxable and GST will match it.`
+            : deductionsChanged
+              ? 'Its deductions now apply to the bill — no note needed.'
+              : 'No note needed.',
       });
       markNextNavigationAsReplace();
       router.replace(`/bill-tracking/bills/${bill.id}?tab=certification`);
     } catch (caught) {
-      setSaveError(caught instanceof Error ? caught.message : 'Could not save the certification.');
+      // Gone back from a warning: the form stays as it was, with nothing to report.
+      if (!(caught instanceof SaveWithdrawn)) setSaveError(caught instanceof Error ? caught.message : 'Could not save the certification.');
       setSaving(false);
     }
   };
 
   const reference = bill.gstInvoiceNumber || bill.billSerialNumber || bill.id.slice(0, 8);
+  const amounts = amountRows(gstChoice);
   const gstRateIsCustom = form.gstRateCustom || !(GST_RATES as readonly number[]).map(String).includes(form.gstRate);
 
   return (
@@ -419,20 +428,18 @@ function CertificationFormInner({ detail }: { detail: Detail }) {
           {/*
             Two rows that fill the width. First how GST is charged — the registration, type and rate,
             nearly always as raised — with why beneath it. Then the amounts as an invoice reads them,
-            left to right: taxable, each GST component, total GST and the gross they make, each a
-            right-aligned rupee figure with the raised one under it.
+            left to right: taxable and each GST component, then the total GST and the gross they make
+            (`amountRows`), each a right-aligned rupee figure with the raised one under it.
           */}
           {claimBill ? (
             <FormSection step={2} title="Certified retention release" description="The retention the client releases. No taxable or GST — it applies directly, no note needed.">
               <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-3 sm:p-4">
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <FormField label="Certified retention claimed *" htmlFor="certified-claim" hint={<RaisedHint raised={raisedClaim} value={claim ?? 0} />}>
-                    <RupeeInput id="certified-claim" required value={form.retentionClaimed} onChange={(value) => set('retentionClaimed', value)} />
+                    <MoneyInput id="certified-claim" required value={form.retentionClaimed} onChange={(value) => set('retentionClaimed', value)} />
                   </FormField>
                   <FormField label="Certified net" hint="The claim certified, less the deductions below.">
-                    <div className="flex h-10 items-center justify-end rounded-md border border-emerald-200 bg-emerald-50/50 px-3 text-sm font-bold tabular-nums text-slate-900">
-                      <Amount value={net} signed />
-                    </div>
+                    <FigureBox value={net} strong />
                   </FormField>
                 </div>
               </div>
@@ -489,54 +496,45 @@ function CertificationFormInner({ detail }: { detail: Detail }) {
             <p className="-mt-1 text-xs text-slate-500">{gstReason}</p>
 
             <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-3 sm:p-4">
-              <div className={cn('grid grid-cols-1 gap-4 sm:grid-cols-2', gstChoice === 'cgst-sgst' ? 'lg:grid-cols-5' : gstChoice === 'none' ? 'lg:grid-cols-2' : 'lg:grid-cols-4')}>
-                <FormField label={<Term tip="Pre-GST value the client certified.">Certified taxable *</Term>} htmlFor="certified-taxable" hint={<RaisedHint raised={bill.taxableAmount} value={taxable} />}>
-                  <RupeeInput id="certified-taxable" required value={form.taxableAmount} onChange={(value) => setForm((current) => ({ ...current, taxableAmount: value, gstManual: false }))} />
+              <div className={amounts.grid}>
+                <FormField className={amounts.taxable} label={<Term tip="Pre-GST value the client certified.">Certified taxable *</Term>} htmlFor="certified-taxable" hint={<RaisedHint raised={bill.taxableAmount} value={taxable} />}>
+                  <MoneyInput id="certified-taxable" required value={form.taxableAmount} onChange={(value) => setForm((current) => ({ ...current, taxableAmount: value, gstManual: false }))} />
                 </FormField>
                 {gstChoice === 'legacy' ? (
                   <FormField label="GST (total, not split)" hint={<RaisedHint raised={bill.gstAmount} value={gstTotal} />}>
-                    <RupeeInput aria-label="Certified GST" value={form.legacyGstAmount} onChange={(value) => set('legacyGstAmount', value)} />
+                    <MoneyInput aria-label="Certified GST" value={form.legacyGstAmount} onChange={(value) => set('legacyGstAmount', value)} />
                   </FormField>
                 ) : gstChoice === 'cgst-sgst' ? (
                   <>
-                    <FormField label={`CGST @ ${computedGst.cgstRate}%`} hint={bill.gstType === 'cgst-sgst' ? <RaisedHint raised={bill.cgstAmount ?? 0} value={components.cgstAmount} /> : undefined}>
-                      <RupeeInput aria-label="Certified CGST" value={form.gstManual ? form.cgstAmount : String(components.cgstAmount)} onChange={(value) => editComponent('cgstAmount', value)} />
+                    <FormField className={amounts.part} label={`CGST @ ${computedGst.cgstRate}%`} hint={bill.gstType === 'cgst-sgst' ? <RaisedHint raised={bill.cgstAmount ?? 0} value={components.cgstAmount} /> : undefined}>
+                      <MoneyInput aria-label="Certified CGST" value={form.gstManual ? form.cgstAmount : String(components.cgstAmount)} onChange={(value) => editComponent('cgstAmount', value)} />
                     </FormField>
-                    <FormField label={`SGST @ ${computedGst.sgstRate}%`} hint={bill.gstType === 'cgst-sgst' ? <RaisedHint raised={bill.sgstAmount ?? 0} value={components.sgstAmount} /> : undefined}>
-                      <RupeeInput aria-label="Certified SGST" value={form.gstManual ? form.sgstAmount : String(components.sgstAmount)} onChange={(value) => editComponent('sgstAmount', value)} />
+                    <FormField className={amounts.part} label={`SGST @ ${computedGst.sgstRate}%`} hint={bill.gstType === 'cgst-sgst' ? <RaisedHint raised={bill.sgstAmount ?? 0} value={components.sgstAmount} /> : undefined}>
+                      <MoneyInput aria-label="Certified SGST" value={form.gstManual ? form.sgstAmount : String(components.sgstAmount)} onChange={(value) => editComponent('sgstAmount', value)} />
                     </FormField>
                   </>
                 ) : gstChoice === 'igst' ? (
                   <FormField label={`IGST @ ${computedGst.igstRate}%`} hint={bill.gstType === 'igst' ? <RaisedHint raised={bill.igstAmount ?? 0} value={components.igstAmount} /> : undefined}>
-                    <RupeeInput aria-label="Certified IGST" value={form.gstManual ? form.igstAmount : String(components.igstAmount)} onChange={(value) => editComponent('igstAmount', value)} />
+                    <MoneyInput aria-label="Certified IGST" value={form.gstManual ? form.igstAmount : String(components.igstAmount)} onChange={(value) => editComponent('igstAmount', value)} />
                   </FormField>
                 ) : null}
                 {gstChoice === 'cgst-sgst' || gstChoice === 'igst' ? (
                   <FormField
+                    className={amounts.total}
                     label="Total GST"
                     hint={
                       <>
                         <RaisedHint raised={bill.gstAmount} value={gstTotal} />
-                        <span className="block">{form.gstManual ? 'Typed from the certificate.' : 'Worked out from the taxable.'}</span>
+                        {/* Under the box: beside the figure it left no room for one in crores. */}
+                        {isGstTyped ? <RecalculateGst source="the certificate" onRecalculate={() => set('gstManual', false)} /> : <span className="block">Worked out from the taxable.</span>}
                       </>
                     }
                   >
-                    <div className="flex h-10 items-center justify-between gap-2 rounded-md border bg-white px-3 text-sm font-semibold tabular-nums">
-                      {form.gstManual ? (
-                        <button type="button" className="text-xs font-normal text-emerald-700 hover:underline" onClick={() => set('gstManual', false)}>
-                          Recalculate
-                        </button>
-                      ) : (
-                        <span />
-                      )}
-                      <Amount value={gstTotal} signed />
-                    </div>
+                    <FigureBox value={gstTotal} />
                   </FormField>
                 ) : null}
-                <FormField label="Certified gross" hint={<RaisedHint raised={raised.grossAmount} value={gross} />}>
-                  <div className="flex h-10 items-center justify-end rounded-md border border-emerald-200 bg-emerald-50/50 px-3 text-sm font-bold tabular-nums text-slate-900">
-                    <Amount value={gross} signed />
-                  </div>
+                <FormField className={amounts.total} label="Certified gross" hint={<RaisedHint raised={raised.grossAmount} value={gross} />}>
+                  <FigureBox value={gross} strong />
                 </FormField>
               </div>
             </div>
@@ -608,10 +606,12 @@ function CertificationFormInner({ detail }: { detail: Detail }) {
               {needsNote ? (
                 <>
                   <div className="font-semibold">
-                    {noteWord === 'credit' ? 'Credit' : 'Debit'} note of {formatINR(Math.abs(pendingGross))} needed
+                    {needsTwoNotes ? 'Two notes needed: taxable first, then GST' : `${noteWord === 'credit' ? 'Credit' : 'Debit'} note of ${formatINR(Math.abs(pendingGross))} needed`}
                   </div>
                   <div className="mt-0.5">
-                    {[toPaise(pendingTaxable) !== 0 ? `Taxable ${changeText(pendingTaxable)}` : null, toPaise(pendingGst) !== 0 ? `GST ${changeText(pendingGst)}` : null].filter(Boolean).join(' · ')}. After saving, raise it against this bill from the bill page — it is filled in for you.
+                    {toPaise(pendingTaxable) !== 0 ? <span className="whitespace-nowrap">Taxable {changeText(pendingTaxable)}</span> : null}
+                    {toPaise(pendingTaxable) !== 0 && toPaise(pendingGst) !== 0 ? ' · ' : null}
+                    {toPaise(pendingGst) !== 0 ? <span className="whitespace-nowrap">GST {changeText(pendingGst)}</span> : null}. After saving, raise {needsTwoNotes ? 'each' : 'it'} from the bill page: it is filled in for you.
                   </div>
                 </>
               ) : (
@@ -627,7 +627,7 @@ function CertificationFormInner({ detail }: { detail: Detail }) {
               )}
               {deductionsChanged ? (
                 <div className={cn('mt-2 border-t border-dashed pt-2', needsNote ? 'border-violet-200' : 'border-emerald-200')}>
-                  Deductions {changeText(deductionChange)} — applied by the certification itself: the bill’s net and outstanding follow them, no note needed.
+                  <span className="whitespace-nowrap">Deductions {changeText(deductionChange)}</span>: applied by the certification itself, no note needed.
                 </div>
               ) : null}
             </div>
@@ -652,6 +652,7 @@ function CertificationFormInner({ detail }: { detail: Detail }) {
           </Button>
         </div>
       </div>
+      {checkedSave.dialog}
     </form>
   );
 }
@@ -659,13 +660,16 @@ function CertificationFormInner({ detail }: { detail: Detail }) {
 /** A change with its sign: "+₹5,000" / "−₹1,00,000". */
 const changeText = (change: number) => `${change > 0 ? '+' : '−'}${formatINR(Math.abs(change))}`;
 
-/** "Raised ₹10,00,000" under a field, amber once the certified figure differs. */
+/**
+ * "Raised ₹10,00,000" under a field, amber once the certified figure differs. The raised figure and the
+ * change each stay whole: a narrow box puts the change on the next line, never half of it.
+ */
 function RaisedHint({ raised, value }: { raised: number; value: number }) {
-  const differs = Math.round(raised * 100) !== Math.round(value * 100);
+  const differs = toPaise(raised) !== toPaise(value);
   return (
-    <span className={differs ? 'font-medium text-amber-700' : undefined}>
-      Raised {formatINR(raised)}
-      {differs ? ` · ${changeText(subtractMoney(value, raised))}` : ''}
+    <span className={cn('flex flex-wrap gap-x-1.5', differs && 'font-medium text-amber-700')}>
+      <span className="whitespace-nowrap">Raised {formatINR(raised)}</span>
+      {differs ? <span className="whitespace-nowrap">({changeText(subtractMoney(value, raised))})</span> : null}
     </span>
   );
 }

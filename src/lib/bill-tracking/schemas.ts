@@ -23,9 +23,25 @@ import {
   WORKFLOW_STATUSES,
   WORKFLOW_STEP_PERMISSIONS,
 } from './types.ts';
+import { BT_CHECK_LEVELS } from './checks.ts';
 import { WORKFLOW_ACTIONS } from './workflow.ts';
 
-const dateKey = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a yyyy-MM-dd date.');
+/** Years a record can carry: outside them a date is a slip of the keyboard (0026, 2206), not a date. */
+export const DATE_YEARS = { from: 2000, to: 2100 } as const;
+const realDate = (value: string): boolean => {
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCMonth() === month - 1 && date.getUTCDate() === day && year >= DATE_YEARS.from && year <= DATE_YEARS.to;
+};
+const dateKey = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a yyyy-MM-dd date.')
+  .refine(realDate, `Check the date: it must be a real day between ${DATE_YEARS.from} and ${DATE_YEARS.to}.`);
+/** Checks (Settings → Checks) the person has read the warning of and is going on with. */
+const acknowledged = z.array(z.string().max(40)).max(20).optional();
+/** A save's own id, made by the form: sent again after a lost reply, it is recognised, not repeated. */
+const requestId = z.string().regex(/^[A-Za-z0-9-]{8,64}$/).optional();
+const isoWeek = z.string().regex(/^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$/, 'Use an ISO week such as 2026-W41.');
 const optionalDate = z.union([dateKey, z.literal('')]).optional().transform((value) => value || undefined);
 const money = z.coerce.number().finite('Enter a valid amount.').transform((value) => Math.round(value * 100) / 100);
 const optionalText = (max = 500) =>
@@ -136,8 +152,15 @@ export const billInputSchema = z.object({
   taxableOrAdvance: optionalText(20),
   /** Required when a protected field changes on an approved bill, or the change lands in a closed month. */
   changeReason: optionalText(1000),
+  /**
+   * On a balance debit note: work its deductions out again from the invoice and notes as they stand,
+   * instead of keeping the lines as issued.
+   */
+  reworkDeductions: z.boolean().optional(),
   /** Optimistic concurrency: the version the editor loaded. */
   expectedVersion: z.coerce.number().int().optional(),
+  requestId,
+  acknowledged,
 });
 export type BillInput = z.infer<typeof billInputSchema>;
 
@@ -170,6 +193,7 @@ export const certificationInputSchema = z.object({
   remarks: optionalText(2000),
   /** Optimistic concurrency: the certification revision the form loaded (0 = none yet). */
   expectedRevision: z.coerce.number().int().min(0).optional(),
+  acknowledged,
 });
 export type CertificationInput = z.infer<typeof certificationInputSchema>;
 
@@ -193,7 +217,7 @@ export const resolveMismatchSchema = z.object({
 
 export const dueDateChangeSchema = z.object({ dueDate: dateKey, reason });
 
-export const deleteSchema = z.object({ reason });
+export const deleteSchema = z.object({ reason, acknowledged });
 
 export const collectionAllocationSchema = z.object({
   billId: z.string().min(1).max(128),
@@ -202,7 +226,8 @@ export const collectionAllocationSchema = z.object({
 
 export const collectionInputSchema = z.object({
   receiptDate: dateKey,
-  amount: money.refine((value) => value !== 0, 'Enter the amount received.'),
+  /** 0 only where the credit notes set off cover the bills in full, so no money moves. */
+  amount: money,
   allocations: z.array(collectionAllocationSchema).min(1, 'Allocate the receipt to at least one bill.').max(200),
   paymentMode: z.enum(PAYMENT_MODES).optional(),
   bankReference: optionalText(120),
@@ -215,12 +240,17 @@ export const collectionInputSchema = z.object({
   verifyNow: z.boolean().optional(),
   /** Hold `amount − Σ allocations` unallocated (needs Collections · Hold Unallocated). */
   allowUnallocated: z.boolean().optional(),
+  requestId,
+  acknowledged,
 });
 export type CollectionInput = z.infer<typeof collectionInputSchema>;
 
 export const collectionActionSchema = z.object({
-  action: z.enum(['verify', 'cancel']),
+  action: z.enum(['verify', 'cancel', 'allocate']),
   reason: optionalText(1000),
+  /** `allocate`: the bills the unallocated part of the receipt is put to. */
+  allocations: z.array(collectionAllocationSchema).max(200).optional(),
+  acknowledged,
 });
 
 export const followUpInputSchema = z.object({
@@ -230,6 +260,8 @@ export const followUpInputSchema = z.object({
   discussion: z.string().trim().min(2, 'Describe the discussion.').max(4000),
   nextFollowUpDate: optionalDate,
   ownerId: optionalText(128),
+  /** The new promise takes the place of earlier ones still open (marked Revised). Default: yes. */
+  replacesEarlier: z.boolean().optional(),
   commitment: z
     .object({
       date: dateKey,
@@ -264,10 +296,11 @@ export const retentionReleaseSchema = z.object({
   releaseDate: dateKey,
   amount: money.refine((value) => value > 0, 'Release amount must be positive.'),
   remarks: optionalText(1000),
+  acknowledged,
 });
 
 export const targetInputSchema = z.object({
-  week: z.string().regex(/^\d{4}-W\d{2}$/, 'Use an ISO week such as 2026-W41.'),
+  week: isoWeek,
   projectId: optionalText(128),
   billId: optionalText(128),
   amount: money.refine((value) => value > 0, 'Target must be positive.'),
@@ -281,7 +314,7 @@ export const bulkActionSchema = z.object({
   billIds: z.array(z.string().min(1).max(128)).min(1).max(500),
   action: z.enum(['assign_owner', 'set_target_week', 'set_next_follow_up', 'set_expected_date']),
   ownerId: optionalText(128),
-  targetWeek: optionalText(10),
+  targetWeek: z.union([isoWeek, z.literal('')]).optional().transform((value) => value || undefined),
   date: optionalDate,
 });
 
@@ -403,6 +436,10 @@ export const configInputSchema = z.object({
       .optional(),
     /** The default value basis rules (`value-basis.ts`); a project's own come first. */
     valueBasisRules: z.array(valueBasisRuleSchema).max(50).optional(),
+    /** Settings → Checks: Off / Warn / Stop per check; a key not known is dropped (`btCheckLevels`). */
+    checks: z.record(z.enum(BT_CHECK_LEVELS)).optional(),
+    countUnraised: z.boolean().optional(),
+    balancesAllYears: z.boolean().optional(),
     piMarker: z.string().trim().max(20),
   }),
   billCategories: z.array(billCategorySchema).min(1, 'Keep at least one main category.').max(100),

@@ -15,7 +15,7 @@ import 'server-only';
 
 import { FieldValue } from 'firebase-admin/firestore';
 
-import { deriveBillTotals, grossAmount, netReceivable, totalDeduction } from '../calculations.ts';
+import { dateInWords, deriveBillTotals, grossAmount, netReceivable, totalDeduction } from '../calculations.ts';
 import { canBeCertified } from '../certification.ts';
 import { roundMoney, toPaise } from '../money.ts';
 import { projectDeductionTypes } from '../deduction-types.ts';
@@ -25,8 +25,10 @@ import { claimedGross, effectiveRetentionClaim, isRetentionBillOf, retentionBill
 import type { CertificationInput } from '../schemas';
 import type { Bill, BillCertification, BillTrackingConfig } from '../types';
 import { certificationAdvances, certificationBlocked } from '../workflow.ts';
-import { assertMonthOpen, calculationOptions, composeGst, derivedFields, notifyWaiting, resolveDeductions, totalsUpdate, workflowActor } from './bills';
+import { assertMonthOpen, calculationOptions, composeGst, derivedFields, logReopened, notifyWaiting, reopenedStep, resolveDeductions, totalsUpdate, workflowActor } from './bills';
+import { enforceChecks } from './checks';
 import { BtError, db, type BtContext } from './context';
+import { readReleases, syncReleases } from './retention-releases';
 import { billRecordRef, BT_COLLECTIONS, clean, loadConfig, logActivityTx, nowIso } from './store';
 
 type StoredBill = Bill & { organizationId: string };
@@ -91,6 +93,9 @@ export async function recordCertification(context: BtContext, billId: string, in
       throw new BtError('Someone else changed this certification while you were editing it. Reload to see their changes, then edit again.', 409);
     }
 
+    if (input.certifiedDate < bill.billDate) enforceChecks(config, [{ check: 'dateOrder', message: `The certified date (${dateInWords(input.certifiedDate)}) is before the bill date (${dateInWords(bill.billDate)}).` }], input.acknowledged);
+    const releases = await readReleases(transaction, [bill]);
+
     // GST type as certified, else the raised bill's; with neither, one GST figure (an imported bill).
     const gst = composeGst({
       gstType: input.gstType ?? bill.gstType,
@@ -149,7 +154,9 @@ export async function recordCertification(context: BtContext, billId: string, in
     // further along (follow-up, reconciliation, closed) or returned for correction keeps its stage.
     const advance = !previous && certificationAdvances(bill.workflowStatus, config.settings);
     if (advance) advanced = { ...bill, ...derivedFields(totals), workflowStatus: 'certified' };
-    transaction.update(ref, { certification, ...totalsUpdate(bill, totals), ...(advance ? { workflowStatus: 'certified' } : {}), version: (bill.version ?? 1) + 1, updatedAt: now, updatedBy: context.userId, updatedByName: context.userName });
+    transaction.update(ref, { certification, ...totalsUpdate(bill, totals, config.settings), ...(advance ? { workflowStatus: 'certified' } : {}), version: (bill.version ?? 1) + 1, updatedAt: now, updatedBy: context.userId, updatedByName: context.userName });
+    syncReleases(transaction, context, { ...bill, certification, netReceivable: totals.netReceivable }, releases.get(bill.id), config);
+    logReopened(transaction, context, bill, reopenedStep(bill, totals, config.settings), config.settings, 'the client’s certification leaves money owed');
     const reference = certification.reference ? ` ${certification.reference}` : '';
     if (advance) {
       logActivityTx(transaction, context, {
@@ -198,12 +205,15 @@ export async function removeCertification(context: BtContext, billId: string, re
     const previous = bill.certification;
     if (!previous) throw new BtError('This bill has no client certification to remove.', 409);
     assertMonthOpen(context, config, [bill.billDate], 'Removing the client’s certification of a bill dated in it');
+    const releases = await readReleases(transaction, [bill]);
     // Without the certification the bill is paid against its raised deductions again.
     const totals = deriveBillTotals({ ...bill, certification: undefined }, calculationOptions(config));
     const now = nowIso();
     // A bill still at Certified goes back to Bill raised; one already further along keeps its stage.
     const revert = bill.workflowStatus === 'certified';
-    transaction.update(ref, { certification: FieldValue.delete(), ...totalsUpdate(bill, totals), ...(revert ? { workflowStatus: 'raised' } : {}), version: (bill.version ?? 1) + 1, updatedAt: now, updatedBy: context.userId, updatedByName: context.userName });
+    transaction.update(ref, { certification: FieldValue.delete(), ...totalsUpdate(bill, totals, config.settings), ...(revert ? { workflowStatus: 'raised' } : {}), version: (bill.version ?? 1) + 1, updatedAt: now, updatedBy: context.userId, updatedByName: context.userName });
+    syncReleases(transaction, context, { ...bill, certification: undefined, netReceivable: totals.netReceivable }, releases.get(bill.id), config);
+    logReopened(transaction, context, bill, reopenedStep(bill, totals, config.settings), config.settings, 'its certification was removed');
     logActivityTx(transaction, context, {
       entityType: 'bill',
       entityId: billId,

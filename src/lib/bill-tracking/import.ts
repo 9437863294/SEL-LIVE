@@ -24,7 +24,7 @@
  */
 
 import { compareNet, computePaymentStatus, netReceivable, financialYearOf, legacyStatusMismatch, normaliseWeekKey, toDateKey } from './calculations.ts';
-import { roundMoney, subtractMoney, sumMoney, toPaise, withinTolerance } from './money.ts';
+import { formatINR, roundMoney, subtractMoney, sumMoney, toPaise, withinTolerance } from './money.ts';
 import { splitLegacyClaim } from './retention-bill.ts';
 import { categoryName, inferBillCategory, inferCategoryId, isEnabledForProject } from './categories.ts';
 import type {
@@ -94,7 +94,14 @@ export function parseAmount(cell: ImportCell | undefined): number | null | undef
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
+/**
+ * The years a workbook date may fall in — the range the module's forms accept. A date outside it is a
+ * slip of the keyboard (`21/04/202`, 1926 or 2206 for 2026), and reads as no date at all.
+ */
+const IMPORT_DATE_YEARS = { from: 2000, to: 2100 } as const;
+
 const buildKey = (year: number, month: number, day: number): string | null => {
+  if (year < IMPORT_DATE_YEARS.from || year > IMPORT_DATE_YEARS.to) return null;
   if (month < 1 || month > 12 || day < 1 || day > 31) return null;
   const date = new Date(year, month - 1, day);
   if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
@@ -103,8 +110,9 @@ const buildKey = (year: number, month: number, day: number): string | null => {
 
 /**
  * Excel serial → date key. Excel's day 1 is 1900-01-01 and it believes 1900 was a leap year,
- * hence the 1899-12-30 base. Only 1954–2064 is accepted: anything else is far more likely a
- * quantity or an amount sitting in a date column than a date.
+ * hence the 1899-12-30 base. Only serials up to 60000 (2064) are accepted, from the first year a
+ * workbook date may fall in: anything else is far more likely a quantity or an amount sitting in a
+ * date column than a date.
  */
 export function excelSerialToDateKey(serial: number): string | null {
   if (!Number.isFinite(serial) || serial < 20000 || serial > 60000) return null;
@@ -113,13 +121,17 @@ export function excelSerialToDateKey(serial: number): string | null {
 }
 
 /**
- * Date parsing to a `yyyy-MM-dd` key. `undefined` = blank, `null` = unreadable.
+ * Date parsing to a `yyyy-MM-dd` key. `undefined` = blank, `null` = unreadable, or a date outside
+ * `IMPORT_DATE_YEARS`.
  * Accepts real dates, Excel serials, ISO (`2026-04-21`, with or without time), `21-04-2026`,
  * `21/04/2026`, `21.04.26`, `21-Apr-2026`, `Apr 21, 2026`. Day-first, as Indian sheets are.
  */
 export function parseDateCell(cell: ImportCell | undefined): string | null | undefined {
   if (cell === null || cell === undefined || isFormulaCell(cell)) return undefined;
-  if (isDateCell(cell)) return /^\d{4}-\d{2}-\d{2}$/.test(cell.date) ? cell.date : null;
+  if (isDateCell(cell)) {
+    const key = /^(\d{4})-(\d{2})-(\d{2})$/.exec(cell.date);
+    return key ? buildKey(Number(key[1]), Number(key[2]), Number(key[3])) : null;
+  }
   if (typeof cell === 'number') return excelSerialToDateKey(cell);
   if (typeof cell === 'boolean') return null;
   const text = cell.trim();
@@ -813,7 +825,7 @@ export function parseImportRow(
       level: 'warning',
       field: 'importedTotalDeduction',
       code: 'deduction_mismatch',
-      message: `Total Deduction on the sheet (${importedTotalDeduction}) differs from the sum of deduction columns (${sheetDeduction}).`,
+      message: `Total Deduction on the sheet (${formatINR(importedTotalDeduction)}) differs from the sum of deduction columns (${formatINR(sheetDeduction)}).`,
     });
   }
   if (importedNetAmount !== undefined) {
@@ -824,14 +836,14 @@ export function parseImportRow(
         level: 'warning',
         field: 'importedNetAmount',
         code: 'net_mismatch',
-        message: `Imported net ${importedNetAmount} vs calculated ${net} (difference ${comparison.difference}).`,
+        message: `Net on the sheet is ${formatINR(importedNetAmount)}, calculated ${formatINR(net)} (difference ${formatINR(comparison.difference)}).`,
       });
     }
   }
   if (importedDifference !== undefined && importedNetAmount !== undefined) {
     const expected = subtractMoney(importedNetAmount, received);
     if (!withinTolerance(expected, importedDifference, masters.tolerance)) {
-      issues.push({ level: 'warning', field: 'importedDifference', code: 'difference_mismatch', message: `Shortfall on the sheet (${importedDifference}) ≠ net − received (${expected}).` });
+      issues.push({ level: 'warning', field: 'importedDifference', code: 'difference_mismatch', message: `Shortfall on the sheet (${formatINR(importedDifference)}) differs from net less received (${formatINR(expected)}).` });
     }
   }
   const legacyStatus = text('legacyStatus') || undefined;
@@ -841,7 +853,7 @@ export function parseImportRow(
       level: 'warning',
       field: 'legacyStatus',
       code: 'legacy_status_mismatch',
-      message: `Sheet says ${legacyStatus} but ₹${outstanding.toLocaleString('en-IN')} is outstanding (calculated: ${status.replace(/_/g, ' ')}).`,
+      message: `Sheet says ${legacyStatus} but ${formatINR(outstanding)} is outstanding (calculated: ${status.replace(/_/g, ' ')}).`,
     });
   }
   if (received !== 0 && !receiptDate) {

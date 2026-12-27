@@ -14,12 +14,14 @@ import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
+import { typedAmount } from '@/lib/bill-tracking/form-helpers';
 import { formatINR } from '@/lib/bill-tracking/money';
 import { VALUE_BASIS_AS_IS, describeTerms, termsProblem, valueFigures } from '@/lib/bill-tracking/value-basis';
 import type { BillCategoryMaster, BillTypeMaster, ValueBasisRule, ValueBasisTerms } from '@/lib/bill-tracking/types';
 import { cn } from '@/lib/utils';
 
-import { Amount, FormField, InfoTip, RupeeInput } from './bt-ui';
+import { Amount, FormField, InfoTip } from './bt-ui';
+import { MoneyInput } from './form-kit';
 import { SubCategoryPicker, listNames } from './note-rules-settings';
 
 const percent = (value: number) => `${Math.round(value * 10000) / 10000}%`;
@@ -129,13 +131,13 @@ function PercentBox({ value, onChange, label, disabled, className }: { value: st
   );
 }
 
-/** One term of a rule: what it is and what it is of on the left, its box on the right. */
-function TermRow({ label, hint, children }: { label: string; hint: React.ReactNode; children: React.ReactNode }) {
+/** One term of a rule: what it is on the left, with what it is of behind an (i), and its box on the right. */
+function TermRow({ label, info, children }: { label: string; info: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-4 py-2.5">
-      <div className="min-w-0">
-        <p className="text-sm font-medium text-slate-800">{label}</p>
-        <p className="text-xs leading-snug text-slate-500">{hint}</p>
+      <div className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-slate-800">
+        <span className="min-w-0">{label}</span>
+        <InfoTip label={`About “${label}”`}>{info}</InfoTip>
       </div>
       {children}
     </div>
@@ -201,19 +203,16 @@ export function ValueBasisSettings({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
-        <div className="flex min-w-0 items-start gap-3">
-          <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-emerald-700" aria-hidden="true">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-emerald-700" aria-hidden="true">
             <Scale className="h-4 w-4" />
           </span>
-          <div className="min-w-0">
-            <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
-              {title}
-              <InfoTip label="About the value basis">
-                Value of work executed − discount = value after discount. The taxable is a share of it; heads whose “% of” is Value are taken of another share of it. A new invoice of the sub categories a rule names starts with its terms; the bill form shows the build-up and can change it for one bill. Saved bills keep their own copy.
-              </InfoTip>
-            </h3>
-            <p className="max-w-3xl text-xs leading-relaxed text-slate-500">When the taxable is a share of the work’s value, or comes after a discount, and retention is taken of the value rather than the taxable.</p>
-          </div>
+          <h3 className="flex min-w-0 items-center gap-1.5 text-sm font-semibold text-slate-900">
+            <span className="min-w-0">{title}</span>
+            <InfoTip label="About the value basis">
+              For invoices whose taxable is a share of the work’s value, or comes after a discount, with retention taken of the value. Value of work executed − discount = value after discount. The taxable is a share of it; heads whose “% of” is Value are taken of another share of it. A new invoice of the sub categories a rule names starts with its terms; the bill form shows the build-up and can change it for one bill. Saved bills keep their own copy.
+            </InfoTip>
+          </h3>
         </div>
         {disabled ? null : (
           <DropdownMenu>
@@ -316,13 +315,13 @@ export function ValueBasisSettings({
                   <SubCategoryPicker value={rule.billTypeIds} onChange={(billTypeIds) => setRule(rule.id, { billTypeIds })} billCategories={billCategories} billTypes={billTypes} disabled={disabled} emptyLabel="Every invoice" />
                 </FormField>
                 <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 px-3">
-                  <TermRow label="Discount on the value" hint="Taken off the value of the work executed first. 0 for none.">
+                  <TermRow label="Discount on the value" info="Taken off the value of the work executed first. 0 for none.">
                     <PercentBox className="w-24 shrink-0" label="Discount %" disabled={disabled} value={rule.discountPercent} onChange={(value) => setRule(rule.id, { discountPercent: typed(value) })} />
                   </TermRow>
-                  <TermRow label="Taxable billed" hint={`Of the value after discount${rule.taxableShare > 0 && rule.taxableShare < 100 ? ` — ${percent(100 - rule.taxableShare)} held back` : ''}.`}>
+                  <TermRow label="Taxable billed" info="Of the value after the discount. The rest is held back.">
                     <PercentBox className="w-24 shrink-0" label="Taxable share %" disabled={disabled} value={rule.taxableShare} onChange={(value) => setRule(rule.id, { taxableShare: typed(value) })} />
                   </TermRow>
-                  <TermRow label="“% of Value” deductions taken of" hint="Of the value after discount — 100 for the full value, 90 for retention against 90%.">
+                  <TermRow label="“% of Value” deductions taken of" info="Of the value after the discount: 100 for the full value, 90 for retention against 90%.">
                     <PercentBox className="w-24 shrink-0" label="Deductions share %" disabled={disabled} value={rule.valueShare} onChange={(value) => setRule(rule.id, { valueShare: typed(value) })} />
                   </TermRow>
                 </div>
@@ -395,16 +394,17 @@ export function ValueBasisPanel({
   if (!fields.basisOn) {
     return (
       <div className="flex flex-col gap-2 rounded-lg border border-dashed border-slate-300 bg-white px-3 py-2.5 text-xs text-slate-600 sm:flex-row sm:items-center sm:justify-between">
-        <span className="flex min-w-0 items-start gap-2">
-          <Scale className="mt-px h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
+        <div className="flex min-w-0 items-center gap-2">
+          <Scale className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
           {coveringRule ? (
-            <span>
+            <span className="min-w-0">
               {ruleLabel(coveringRule)} covers this bill ({lowerFirst(describeTerms(coveringRule.rule))}), but this bill has no value basis.
             </span>
           ) : (
-            <span>Taxable billed at a share of the value, or after a discount, with retention taken of the value?</span>
+            <span>The taxable is the full value</span>
           )}
-        </span>
+          {coveringRule ? null : <InfoTip label="About the value basis">Add a value basis when the taxable is a share of the work’s value, or comes after a discount, and retention is taken of the value.</InfoTip>}
+        </div>
         <Button type="button" size="sm" variant="outline" className="h-8 shrink-0" onClick={coveringRule ? onApplyRule : onStart}>
           {coveringRule ? 'Apply the rule' : 'Add a value basis'}
         </Button>
@@ -424,7 +424,10 @@ export function ValueBasisPanel({
             <Scale className="h-3.5 w-3.5" />
           </span>
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-slate-900">Value basis</p>
+            <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+              Value basis
+              <InfoTip label="About the value basis">Shares are of the value after the discount: the taxable billed, and what “% of Value” deductions are taken of.</InfoTip>
+            </div>
             <p className="truncate text-xs text-slate-500">{fields.basisRuleId ? `From rule ${fields.basisRuleName ? `“${fields.basisRuleName}”` : 'in Settings'}` : 'Set for this bill'}</p>
           </div>
         </div>
@@ -434,8 +437,8 @@ export function ValueBasisPanel({
       </div>
       <div className="grid grid-cols-1 gap-4 p-3 sm:p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
         <div className="min-w-0 space-y-3">
-          <FormField label="Value of work executed (100%)" info="From the invoice’s Total — the taxable is worked out from it. Or type the taxable below, and this follows.">
-            <RupeeInput aria-label="Value of work executed" value={fields.basisExecuted} onChange={(value) => onChange({ basisExecuted: value, basisDriver: 'value' })} />
+          <FormField label="Value of work executed (100%)" info="From the invoice’s Total: the taxable is worked out from it. Or type the taxable below, and this follows.">
+            <MoneyInput aria-label="Value of work executed" value={fields.basisExecuted} onChange={(value) => onChange({ basisExecuted: value, basisDriver: 'value' })} />
           </FormField>
           <div className="grid grid-cols-3 gap-2">
             <FormField label="Discount">
@@ -448,14 +451,13 @@ export function ValueBasisPanel({
               <PercentBox label="Deductions share %" value={fields.basisValueShare} onChange={(value) => onChange({ basisValueShare: value })} />
             </FormField>
           </div>
-          <p className="text-[11px] leading-snug text-slate-500">Shares are of the value after the discount: taxable billed, and what “% of Value” deductions are taken of.</p>
           {problem ? <p className="text-xs font-medium text-rose-700">{problem}</p> : null}
         </div>
         <div className="min-w-0">
           {valueBase !== undefined ? (
             <ValueBuildUp
               terms={terms}
-              executedValue={typed(fields.basisExecuted)}
+              executedValue={typedAmount(fields.basisExecuted)}
               taxable={taxable}
               valueBase={valueBase}
               headNames={valueHeadNames}

@@ -1,20 +1,21 @@
 'use client';
 
 /**
- * Bill Tracking settings (`/bill-tracking/settings`): module settings, ageing buckets, the bill-type,
- * deduction-type and stage masters, per-project DGM office / billing client / credit days, month
- * closure, the post-migration data-quality list, a security-rules check and the permission map.
+ * Bill Tracking settings (`/bill-tracking/settings`): module settings, the workflow, what is checked
+ * before a save, ageing buckets, the bill-type, deduction-type and stage masters, per-project DGM office
+ * / billing client / credit days, month closure, the post-migration data-quality list, a security-rules
+ * check and the permission map.
  *
  * Everything here is configuration, so an administrator can add a deduction head or a bill type
  * without a code change. Deduction types can be deactivated but not deleted — the importer and old
  * bills refer to them by code.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { collection, getDocs, limit, query } from 'firebase/firestore';
-import { BellRing, CalendarClock, Coins, Database, Hash, Lock, Plus, RotateCcw, Save, Settings, ShieldCheck, Trash2, Unlock } from 'lucide-react';
+import { BellRing, CalendarClock, Coins, Database, Hash, Lock, Plus, RotateCcw, Save, Scale, Settings, ShieldCheck, Trash2, Unlock } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -24,11 +25,16 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Textarea } from '@/components/ui/textarea';
+import { SettingsLeaveGuard } from '@/components/project-management/settings-unsaved';
+import { ClampedText } from '@/components/shared/clamped-text';
+import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { PageHeader, SectionHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { useToast } from '@/hooks/use-toast';
 import { db } from '@/lib/firebase';
 import { financialYearMonths, isRetentionKind, monthLabel, validateAgeingBuckets } from '@/lib/bill-tracking/calculations';
+import { btCheckLevels } from '@/lib/bill-tracking/checks';
 import { formatBillNumber } from '@/lib/bill-tracking/defaults';
 import { formatINR } from '@/lib/bill-tracking/money';
 import { cn } from '@/lib/utils';
@@ -60,11 +66,13 @@ import { describeTerms, normaliseValueBasisRules, projectBasisRules, valueBasisR
 import { normaliseNoteRules, noteRulesProblem } from '@/lib/bill-tracking/note-rules';
 
 import { BillCategoriesEditor } from './bill-categories-settings';
+import { ChecksSettings } from './checks-settings';
 import { NoteRulesSettings } from './note-rules-settings';
 import { ValueBasisSettings } from './value-basis-ui';
 import { OwnSettingsOverview, ProjectOwnSettings } from './own-settings-overview';
 import { WorkflowSettings } from './workflow-settings';
 import { BtApiError, btFetch, useBt, useBtQuery, useLookups } from './bt-client';
+import { SearchSelect, useProjectOptions } from './bt-pickers';
 import { BtError, BtLoading, FySelect, InfoTip, Notice, BT_TAB, BT_TABS_LIST, FormField } from './bt-ui';
 
 const KIND_LABELS: Record<string, string> = {
@@ -81,7 +89,17 @@ const KIND_LABELS: Record<string, string> = {
 
 const newId = (prefix: string) => `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
 
-const SETTINGS_TABS = ['general', 'workflow', 'ageing', 'billTypes', 'deductions', 'noteRules', 'stages', 'projects', 'months', 'quality', 'security'];
+const SETTINGS_TABS = ['general', 'workflow', 'checks', 'ageing', 'billTypes', 'deductions', 'noteRules', 'stages', 'projects', 'months', 'quality', 'security'];
+
+/**
+ * Twelve tabs: from a tablet up they wrap, six to a row on a laptop, so none is out of sight; on a phone
+ * the strip scrolls sideways as everywhere else.
+ */
+const TABS_LIST = cn(BT_TABS_LIST, 'md:flex-wrap md:overflow-visible');
+const TAB = cn(BT_TAB, 'md:grow md:basis-[15%]');
+
+/** An ageing bucket: from, to, name, remove. */
+const BUCKET_ROW = 'grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2';
 
 /** A typed number, or 0 for a blank or unreadable box (the server's range checks say what is wrong). */
 const number = (value: string) => {
@@ -128,37 +146,94 @@ function settingsProblem(config: BillTrackingConfig): string | null {
   return null;
 }
 
+const copyOf = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
+/** What a save sends. Closed months are not in it: they are closed and reopened on their own. */
+function payloadOf(config: BillTrackingConfig) {
+  const { settings } = config;
+  return {
+    settings: {
+      tolerance: settings.tolerance,
+      roundNetToRupee: settings.roundNetToRupee,
+      defaultGstRate: settings.defaultGstRate,
+      roundDeductionsToRupee: settings.roundDeductionsToRupee,
+      defaultCreditDays: settings.defaultCreditDays,
+      defaultAgeingBasis: settings.defaultAgeingBasis,
+      ageingBuckets: settings.ageingBuckets,
+      noFollowUpDays: settings.noFollowUpDays,
+      oldOutstandingDays: settings.oldOutstandingDays,
+      highValueThreshold: settings.highValueThreshold,
+      numbering: settings.numbering,
+      certificationBeforeReceipt: settings.certificationBeforeReceipt,
+      debitNoteCertification: settings.debitNoteCertification,
+      workflowSteps: settings.workflowSteps,
+      noteRules: settings.noteRules ?? [],
+      valueBasisRules: settings.valueBasisRules ?? [],
+      checks: btCheckLevels(settings.checks),
+      countUnraised: Boolean(settings.countUnraised),
+      balancesAllYears: settings.balancesAllYears !== false,
+      piMarker: settings.piMarker,
+    },
+    billCategories: config.billCategories,
+    billTypes: config.billTypes,
+    deductionTypes: config.deductionTypes,
+    stages: config.stages,
+    projectProfiles: config.projectProfiles.filter((profile) => profile.dgmOffice || profile.clientId || profile.creditDays !== undefined || profile.deductionTypes?.length || profile.valueBasisRules?.length),
+    projectMappings: config.projectMappings,
+  };
+}
+
+/** The same as text, to tell whether anything was changed. An edited profile moves to the end of the list, which changes nothing. */
+function savedAs(config: BillTrackingConfig): string {
+  const payload = payloadOf(config);
+  return JSON.stringify({ ...payload, projectProfiles: [...payload.projectProfiles].sort((a, b) => a.projectId.localeCompare(b.projectId)) });
+}
+
 /**
  * Settings start from the configuration as saved now, not the copy loaded when the module opened —
  * an import or another administrator may have changed it since, and a save sends whole lists.
  */
 export default function SettingsPage() {
   const { reload } = useBt();
-  const [ready, setReady] = useState(false);
+  /** 0 while loading; each fresh start from the saved settings is a new form. */
+  const [round, setRound] = useState(0);
   useEffect(() => {
     let alive = true;
     void reload()
       .catch(() => undefined)
       .finally(() => {
-        if (alive) setReady(true);
+        if (alive) setRound(1);
       });
     return () => {
       alive = false;
     };
   }, [reload]);
-  return ready ? <SettingsForm /> : <BtLoading label="Loading settings…" />;
+  const startAgain = async () => {
+    await reload().catch(() => undefined);
+    setRound((current) => current + 1);
+  };
+  return round ? <SettingsForm key={round} onStartAgain={startAgain} /> : <BtLoading label="Loading settings…" />;
 }
 
-function SettingsForm() {
+function SettingsForm({ onStartAgain }: { onStartAgain: () => Promise<void> }) {
   const lookups = useLookups();
   const { can, reload } = useBt();
   const { toast } = useToast();
-  const [config, setConfig] = useState<BillTrackingConfig>(() => JSON.parse(JSON.stringify(lookups.config)) as BillTrackingConfig);
+  /**
+   * The settings as this form was opened with, its version (`updatedAt`) among them. A save names that
+   * version, so the server can refuse it if somebody else saved since. Not read from `lookups` when
+   * saving: closing a month refreshes those, and the other person's save would pass for one seen here.
+   */
+  const [opened, setOpened] = useState<BillTrackingConfig>(() => copyOf(lookups.config));
+  const [config, setConfig] = useState<BillTrackingConfig>(() => copyOf(lookups.config));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
   const manage = can('Settings', 'Manage');
+  const openedAs = useMemo(() => savedAs(opened), [opened]);
+  const unsaved = useMemo(() => manage && savedAs(config) !== openedAs, [manage, config, openedAs]);
   const settings = config.settings;
+  const clientOptions = lookups.clients.map((client) => ({ value: client.id, label: client.name }));
   const setSettings = (patch: Partial<BillTrackingConfig['settings']>) => setConfig((current) => ({ ...current, settings: { ...current.settings, ...patch } }));
   // `?tab=deductions&project=<id>` opens a project's deduction heads (the bill forms link here).
   const params = useSearchParams();
@@ -168,6 +243,13 @@ function SettingsForm() {
   const openProjectDeductions = (projectId: string) => {
     setDeductionScope(projectId);
     setTab('deductions');
+  };
+
+  /** A month closed or reopened is saved at once, on its own: only that is taken into the form. */
+  const takeClosedMonths = (closedMonths: string[]) => {
+    const put = (current: BillTrackingConfig): BillTrackingConfig => ({ ...current, settings: { ...current.settings, closedMonths } });
+    setOpened(put);
+    setConfig(put);
   };
 
   const save = async () => {
@@ -184,20 +266,10 @@ function SettingsForm() {
     setSaving(true);
     setError(null);
     try {
-      await btFetch('config', {
-        method: 'PUT',
-        body: {
-          settings: { tolerance: settings.tolerance, roundNetToRupee: settings.roundNetToRupee, defaultGstRate: settings.defaultGstRate, roundDeductionsToRupee: settings.roundDeductionsToRupee, defaultCreditDays: settings.defaultCreditDays, defaultAgeingBasis: settings.defaultAgeingBasis, ageingBuckets: settings.ageingBuckets, noFollowUpDays: settings.noFollowUpDays, oldOutstandingDays: settings.oldOutstandingDays, highValueThreshold: settings.highValueThreshold, numbering: settings.numbering, certificationBeforeReceipt: settings.certificationBeforeReceipt, debitNoteCertification: settings.debitNoteCertification, workflowSteps: settings.workflowSteps, noteRules: settings.noteRules ?? [], valueBasisRules: settings.valueBasisRules ?? [], piMarker: settings.piMarker },
-          billCategories: config.billCategories,
-          billTypes: config.billTypes,
-          deductionTypes: config.deductionTypes,
-          stages: config.stages,
-          projectProfiles: config.projectProfiles.filter((profile) => profile.dgmOffice || profile.clientId || profile.creditDays !== undefined || profile.deductionTypes?.length || profile.valueBasisRules?.length),
-          projectMappings: config.projectMappings,
-          // The version this page started from: the server refuses the save if anything was saved since.
-          expectedUpdatedAt: lookups.config.settings.updatedAt,
-        },
-      });
+      // '' where nothing has been saved yet: a first save by somebody else in the meantime is refused too.
+      const { config: stored } = await btFetch<{ config: BillTrackingConfig }>('config', { method: 'PUT', body: { ...payloadOf(config), expectedUpdatedAt: opened.settings.updatedAt ?? '' } });
+      setOpened(copyOf(stored));
+      setConfig(copyOf(stored));
       toast({ title: 'Settings saved' });
       await reload();
     } catch (caught) {
@@ -227,38 +299,41 @@ function SettingsForm() {
       {!manage ? <Notice tone="blue">You can view these settings; changing them needs Bill Tracking · Settings · Manage.</Notice> : null}
       <BtError message={error} />
       {conflict ? (
-        <Button variant="outline" size="sm" onClick={() => window.location.reload()}>
-          Reload the saved settings (discards these changes)
+        <Button variant="outline" size="sm" className="h-auto min-h-9 whitespace-normal" onClick={() => void onStartAgain()}>
+          Open the saved settings again (these changes are lost)
         </Button>
       ) : null}
+      <SettingsLeaveGuard when={unsaved && !saving} />
 
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList className={BT_TABS_LIST}>
-          <TabsTrigger className={BT_TAB} value="general">General</TabsTrigger>
-          <TabsTrigger className={BT_TAB} value="workflow">Workflow</TabsTrigger>
-          <TabsTrigger className={BT_TAB} value="ageing">Ageing</TabsTrigger>
-          <TabsTrigger className={BT_TAB} value="billTypes">Bill categories</TabsTrigger>
-          <TabsTrigger className={BT_TAB} value="deductions">
+      {/* Held still while saving: what is typed meanwhile would be lost when the saved settings come back. */}
+      <Tabs value={tab} onValueChange={setTab} inert={saving}>
+        <TabsList className={TABS_LIST}>
+          <TabsTrigger className={TAB} value="general">General</TabsTrigger>
+          <TabsTrigger className={TAB} value="workflow">Workflow</TabsTrigger>
+          <TabsTrigger className={TAB} value="checks">Checks</TabsTrigger>
+          <TabsTrigger className={TAB} value="ageing">Ageing</TabsTrigger>
+          <TabsTrigger className={TAB} value="billTypes">Bill categories</TabsTrigger>
+          <TabsTrigger className={TAB} value="deductions">
             Deduction types
             {ownDeductions.length ? (
-              <span className="ml-1.5 rounded-full bg-amber-100 px-1.5 py-px text-[10px] font-semibold text-amber-800" title={`${ownDeductions.length} project${ownDeductions.length === 1 ? ' has its' : 's have their'} own deduction settings`}>
+              <span className="rounded-full bg-amber-100 px-1.5 py-px text-[10px] font-semibold text-amber-800" title={`${ownDeductions.length} project${ownDeductions.length === 1 ? ' has its' : 's have their'} own deduction settings`}>
                 {ownDeductions.length} own
               </span>
             ) : null}
           </TabsTrigger>
-          <TabsTrigger className={BT_TAB} value="noteRules">Note rules</TabsTrigger>
-          <TabsTrigger className={BT_TAB} value="stages">Stages</TabsTrigger>
-          <TabsTrigger className={BT_TAB} value="projects">Projects & DGM offices</TabsTrigger>
-          <TabsTrigger className={BT_TAB} value="months">Month closure</TabsTrigger>
-          <TabsTrigger className={BT_TAB} value="quality">Data quality</TabsTrigger>
-          <TabsTrigger className={BT_TAB} value="security">Security & permissions</TabsTrigger>
+          <TabsTrigger className={TAB} value="noteRules">Note rules</TabsTrigger>
+          <TabsTrigger className={TAB} value="stages">Stages</TabsTrigger>
+          <TabsTrigger className={TAB} value="projects">Projects & DGM offices</TabsTrigger>
+          <TabsTrigger className={TAB} value="months">Month closure</TabsTrigger>
+          <TabsTrigger className={TAB} value="quality">Data quality</TabsTrigger>
+          <TabsTrigger className={TAB} value="security">Security & permissions</TabsTrigger>
         </TabsList>
 
         {/*
-          Four groups a finance admin looks for — amounts and GST, due dates and ageing, alerts, and
-          numbering — each a list: what the setting does on the left, its control on the right, so a
-          long explanation no longer pushes the grid out of line. Amounts, rates and days carry their
-          unit beside the figure.
+          The groups a finance admin looks for — amounts and GST, due dates and ageing, what counts as
+          owed, alerts, and numbering — each a list: what the setting does on the left, its control on
+          the right, so a long explanation no longer pushes the grid out of line. Amounts, rates and days
+          carry their unit beside the figure.
         */}
         <TabsContent value="general" className="space-y-4">
           <SettingsGroup icon={Coins} title="Amounts & GST" description="How bills are worked out and when a bill counts as paid.">
@@ -296,6 +371,15 @@ function SettingsForm() {
             </SettingRow>
             <SettingRow title="Old outstanding after" description="An unpaid bill older than this is listed in Exceptions as old outstanding.">
               <AffixInput suffix="days" inputMode="numeric" disabled={!manage} value={settings.oldOutstandingDays} onChange={(value) => setSettings({ oldOutstandingDays: number(value) })} aria-label="Old outstanding after (days)" />
+            </SettingRow>
+          </SettingsGroup>
+
+          <SettingsGroup icon={Scale} title="What counts as owed" description="Which bills are in the outstanding, and over which years.">
+            <SettingRow title="Count bills not yet raised" description="Off: a bill the client has not been sent is shown as “Not raised yet” and left out of billing, outstanding and ageing. On: it counts from the day it is entered, like any other bill.">
+              <Switch disabled={!manage} checked={Boolean(settings.countUnraised)} onCheckedChange={(value) => setSettings({ countUnraised: value })} aria-label="Count bills not yet raised" />
+            </SettingRow>
+            <SettingRow title="Outstanding, ageing and retention cover every year" description="What a client owes does not end on 31 March. On: the dashboard counts what is owed over every year, and Outstanding and Ageing open on all years. Off: they follow the financial year. Retention always covers every year.">
+              <Switch disabled={!manage} checked={settings.balancesAllYears !== false} onCheckedChange={(value) => setSettings({ balancesAllYears: value })} aria-label="Outstanding, ageing and retention cover every year" />
             </SettingRow>
           </SettingsGroup>
 
@@ -347,15 +431,25 @@ function SettingsForm() {
 
         <TabsContent value="workflow">
           {/* Remounted after a save, so the "Removed steps — Restore" list lasts until Save. */}
-          <WorkflowSettings key={lookups.config.settings.updatedAt ?? 'unsaved'} rule={settings.certificationBeforeReceipt} onRuleChange={(rule) => setSettings({ certificationBeforeReceipt: rule })} debitNotes={settings.debitNoteCertification ?? 'none'} onDebitNotesChange={(debitNoteCertification) => setSettings({ debitNoteCertification })} steps={settings.workflowSteps} onStepsChange={(workflowSteps) => setSettings({ workflowSteps })} users={lookups.users} disabled={!manage} />
+          <WorkflowSettings key={opened.settings.updatedAt ?? 'unsaved'} rule={settings.certificationBeforeReceipt} onRuleChange={(rule) => setSettings({ certificationBeforeReceipt: rule })} debitNotes={settings.debitNoteCertification ?? 'none'} onDebitNotesChange={(debitNoteCertification) => setSettings({ debitNoteCertification })} steps={settings.workflowSteps} onStepsChange={(workflowSteps) => setSettings({ workflowSteps })} disabled={!manage} />
+        </TabsContent>
+
+        <TabsContent value="checks">
+          <ChecksSettings levels={btCheckLevels(settings.checks)} saved={btCheckLevels(opened.settings.checks)} disabled={!manage} onChange={(key, level) => setSettings({ checks: { ...btCheckLevels(settings.checks), [key]: level } })} />
         </TabsContent>
 
         <TabsContent value="ageing">
           <Card className="border-slate-200 bg-white shadow-sm">
             <CardContent className="space-y-3 p-4">
               <SectionHeader descriptionAs="info" title="Ageing buckets" as="h3" description="Contiguous from day 0; the last bucket is open-ended. Changing them re-buckets every report immediately." />
+              <div className={cn(BUCKET_ROW, 'text-xs font-medium text-slate-600')} aria-hidden="true">
+                <span>From day</span>
+                <span>To day</span>
+                <span>Name</span>
+                <span className="w-10" />
+              </div>
               {settings.ageingBuckets.map((bucket, index) => (
-                <div key={index} className="grid grid-cols-[1fr_1fr_1fr_auto] items-center gap-2">
+                <div key={index} className={BUCKET_ROW}>
                   <NumberInput aria-label="From day" inputMode="numeric" disabled={!manage} value={bucket.from} onValue={(from) => setSettings({ ageingBuckets: settings.ageingBuckets.map((entry, position) => (position === index ? { ...entry, from: from ?? 0 } : entry)) })} />
                   <NumberInput aria-label="To day" inputMode="numeric" disabled={!manage} placeholder="open-ended" value={bucket.to} optional onValue={(to) => setSettings({ ageingBuckets: settings.ageingBuckets.map((entry, position) => (position === index ? { ...entry, to: to ?? null } : entry)) })} />
                   <Input aria-label="Label" disabled={!manage} value={bucket.label} onChange={(event) => setSettings({ ageingBuckets: settings.ageingBuckets.map((entry, position) => (position === index ? { ...entry, label: event.target.value } : entry)) })} />
@@ -379,7 +473,7 @@ function SettingsForm() {
         </TabsContent>
 
         <TabsContent value="deductions">
-          <DeductionTypesTab config={config} setConfig={setConfig} manage={manage} scope={deductionScope} setScope={setDeductionScope} />
+          <DeductionTypesTab config={config} savedHeads={opened.deductionTypes} setConfig={setConfig} manage={manage} scope={deductionScope} setScope={setDeductionScope} />
         </TabsContent>
 
         <TabsContent value="noteRules">
@@ -397,7 +491,7 @@ function SettingsForm() {
                 onChange={(rows) => setConfig((current) => ({ ...current, stages: rows }))}
                 columns={[
                   { label: 'Order', render: (row, set) => <NumberInput className="w-16" inputMode="numeric" value={row.sequence} onValue={(sequence) => set({ sequence: sequence ?? 0 })} aria-label="Order" /> },
-                  { label: 'Name', render: (row, set) => <Input value={row.name} onChange={(event) => set({ name: event.target.value })} /> },
+                  { label: 'Name', className: 'min-w-[11rem]', render: (row, set) => <Input value={row.name} onChange={(event) => set({ name: event.target.value })} /> },
                   { label: 'Active', render: (row, set) => <Switch checked={row.active} onCheckedChange={(value) => set({ active: value })} /> },
                 ]}
               />
@@ -409,9 +503,9 @@ function SettingsForm() {
           <Card className="border-slate-200 bg-white shadow-sm">
             <CardContent className="space-y-3 p-4">
               <SectionHeader descriptionAs="info" title="Project attributes for billing" as="h3" description="The project master has no DGM office, and its client link is optional — set them here (keyed to the master's project, never a second project list). Credit days override the client's payment terms." />
-              <div className="max-h-[60vh] overflow-auto rounded-lg border border-slate-200">
-                <table className="w-full text-sm">
-                  <thead className="sticky top-0 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              <div className="overflow-auto rounded-lg border border-slate-200 md:max-h-[60vh]">
+                <table className="w-full text-sm max-md:block">
+                  <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 max-md:hidden">
                     <tr>
                       <th className="px-3 py-2 text-left">Project</th>
                       <th className="px-3 py-2 text-left">DGM office</th>
@@ -420,7 +514,7 @@ function SettingsForm() {
                       <th className="px-3 py-2 text-left">Deduction types</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody className="max-md:block">
                     {lookups.projects.map((project) => {
                       const profile = config.projectProfiles.find((entry) => entry.projectId === project.id) ?? { projectId: project.id };
                       const ownCount = { heads: profile.deductionTypes?.length ?? 0, basisRules: profile.valueBasisRules?.length ?? 0 };
@@ -428,32 +522,34 @@ function SettingsForm() {
                       const setProfile = (patch: Partial<typeof profile>) =>
                         setConfig((current) => ({ ...current, projectProfiles: [...current.projectProfiles.filter((entry) => entry.projectId !== project.id), { ...profile, ...patch }] }));
                       return (
-                        <tr key={project.id} className="border-t border-slate-100">
-                          <td className="px-3 py-1.5">{project.name}</td>
-                          <td className="px-3 py-1.5">
-                            <Input className="h-8" disabled={!manage} value={profile.dgmOffice ?? ''} onChange={(event) => setProfile({ dgmOffice: event.target.value || undefined })} list="bt-settings-dgm" />
+                        <tr key={project.id} className={cn(CARD_ROW, 'first:border-t-0 md:first:border-t')}>
+                          <td className="px-3 py-1.5 max-md:block max-md:p-0 max-md:font-medium md:w-[34%] md:min-w-[14rem]">
+                            <ClampedText text={project.name} lines={2} />
                           </td>
-                          <td className="px-3 py-1.5">
-                            <Select disabled={!manage} value={profile.clientId || 'none'} onValueChange={(value) => setProfile({ clientId: value === 'none' ? undefined : value, clientName: lookups.clients.find((client) => client.id === value)?.name })}>
-                              <SelectTrigger className="h-8">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent className="max-h-72">
-                                <SelectItem value="none">From project master{project.clientName ? ` (${project.clientName})` : ''}</SelectItem>
-                                {lookups.clients.map((client) => (
-                                  <SelectItem key={client.id} value={client.id}>
-                                    {client.name}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
+                          <td className={cn('px-3 py-1.5 md:min-w-[8rem]', CARD_CELL)}>
+                            <span className={CARD_LABEL}>DGM office</span>
+                            <Input className={cn('h-9', CARD_CONTROL)} disabled={!manage} value={profile.dgmOffice ?? ''} onChange={(event) => setProfile({ dgmOffice: event.target.value || undefined })} list="bt-settings-dgm" aria-label={`DGM office of ${project.name}`} />
                           </td>
-                          <td className="px-3 py-1.5">
-                            <NumberInput className="h-8 w-24" inputMode="numeric" disabled={!manage} value={profile.creditDays} optional onValue={(creditDays) => setProfile({ creditDays })} aria-label={`Credit days for ${project.name}`} />
+                          <td className={cn('px-3 py-1.5 md:min-w-[12rem]', CARD_CELL)}>
+                            <span className={CARD_LABEL}>Billing client</span>
+                            <SearchSelect
+                              className={cn('h-9', CARD_CONTROL)}
+                              disabled={!manage}
+                              value={profile.clientId ?? ''}
+                              emptyLabel={`From project master${project.clientName ? ` (${project.clientName})` : ''}`}
+                              options={clientOptions}
+                              onChange={(value) => setProfile({ clientId: value || undefined, clientName: lookups.clients.find((client) => client.id === value)?.name })}
+                              aria-label={`Billing client of ${project.name}`}
+                            />
                           </td>
-                          <td className="px-3 py-1.5">
+                          <td className={cn('px-3 py-1.5', CARD_CELL)}>
+                            <span className={CARD_LABEL}>Credit days</span>
+                            <NumberInput className={cn('h-9 md:w-20', CARD_CONTROL)} inputMode="numeric" disabled={!manage} value={profile.creditDays} optional onValue={(creditDays) => setProfile({ creditDays })} aria-label={`Credit days for ${project.name}`} />
+                          </td>
+                          <td className={cn('px-3 py-1.5', CARD_CELL)}>
+                            <span className={CARD_LABEL}>Deduction types</span>
                             {/* Open to view-only users too: it shows what the project uses. */}
-                            <Button type="button" variant="ghost" size="sm" className={cn('h-8 gap-1 px-2', ownHeads ? 'font-medium text-amber-800 hover:text-amber-900' : 'text-slate-500')} onClick={() => openProjectDeductions(project.id)} title={ownHeads ? `${[describeDeductionChanges(projectDeductionChanges(config, project.id)), ...projectBasisRules(config.projectProfiles, project.id).map((rule) => `Value basis: ${describeTerms(rule)}`)].filter(Boolean).join('; ')} — open` : 'Open this project’s deduction types'}>
+                            <Button type="button" variant="ghost" size="sm" className={cn('h-8 gap-1 whitespace-nowrap px-2', ownHeads ? 'font-medium text-amber-800 hover:text-amber-900' : 'text-slate-500')} onClick={() => openProjectDeductions(project.id)} title={ownHeads ? `${[describeDeductionChanges(projectDeductionChanges(config, project.id)), ...projectBasisRules(config.projectProfiles, project.id).map((rule) => `Value basis: ${describeTerms(rule)}`)].filter(Boolean).join('; ')} — open` : 'Open this project’s deduction types'}>
                               {ownHeads ? `Own settings · ${ownSettingsCount(ownCount)}` : 'Default'}
                             </Button>
                           </td>
@@ -474,7 +570,7 @@ function SettingsForm() {
               <ul className="divide-y divide-slate-100 text-sm">
                 {config.projectMappings.map((mapping) => (
                   <li key={mapping.key} className="flex items-center justify-between gap-2 py-1.5">
-                    <span>
+                    <span className="min-w-0 break-words">
                       <b>{mapping.excelName}</b> → {mapping.projectName}
                     </span>
                     {manage ? (
@@ -490,7 +586,7 @@ function SettingsForm() {
         </TabsContent>
 
         <TabsContent value="months">
-          <MonthClosure />
+          <MonthClosure closed={settings.closedMonths} onChanged={takeClosedMonths} />
         </TabsContent>
 
         <TabsContent value="quality">
@@ -526,8 +622,9 @@ const overridableFields = (row: DeductionTypeMaster): Omit<DeductionTypeOverride
  * with what it sets differently), a Projects column on the master, the tab's badge and the Projects
  * tab's Deduction types column.
  */
-function DeductionTypesTab({ config, setConfig, manage, scope, setScope }: { config: BillTrackingConfig; setConfig: React.Dispatch<React.SetStateAction<BillTrackingConfig>>; manage: boolean; scope: string; setScope: (scope: string) => void }) {
+function DeductionTypesTab({ config, savedHeads, setConfig, manage, scope, setScope }: { config: BillTrackingConfig; /** The heads as saved: those can be switched off, not deleted. */ savedHeads: readonly DeductionTypeMaster[]; setConfig: React.Dispatch<React.SetStateAction<BillTrackingConfig>>; manage: boolean; scope: string; setScope: (scope: string) => void }) {
   const lookups = useLookups();
+  const projectOptions = useProjectOptions();
   const projectName = (id: string) => lookups.projects.find((project) => project.id === id)?.name ?? `A project outside your list (${id})`;
   const ownSettings = projectsWithOwnDeductions(config.projectProfiles);
   const project = scope === 'default' ? null : scope;
@@ -619,23 +716,18 @@ function DeductionTypesTab({ config, setConfig, manage, scope, setScope }: { con
 
         <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 sm:flex-row sm:items-center">
           <span className="shrink-0 text-sm font-medium text-slate-700">Configure for</span>
-          <Select value={scope} onValueChange={setScope}>
-            <SelectTrigger className="w-full text-left sm:w-80" aria-label="Configure deduction types for">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent className="max-h-80">
-              <SelectItem value="default">All projects (default)</SelectItem>
-              {pickable.map((entry) => {
-                const counted = ownSettings.find((item) => item.projectId === entry.id);
-                return (
-                  <SelectItem key={entry.id} value={entry.id}>
-                    {entry.name}
-                    {counted ? ` · own settings (${ownSettingsCount(counted)})` : ''}
-                  </SelectItem>
-                );
-              })}
-            </SelectContent>
-          </Select>
+          <SearchSelect
+            className="bg-white sm:w-80 sm:shrink-0"
+            aria-label="Configure deduction types for"
+            value={project ?? ''}
+            onChange={(value) => setScope(value || 'default')}
+            emptyLabel="All projects (default)"
+            options={pickable.map((entry) => {
+              const counted = ownSettings.find((item) => item.projectId === entry.id);
+              const known = projectOptions.find((option) => option.value === entry.id);
+              return { ...known, value: entry.id, label: entry.name, detail: [known?.detail, counted ? `own settings (${ownSettingsCount(counted)})` : ''].filter(Boolean).join(' · ') || undefined };
+            })}
+          />
           <p className="min-w-0 text-xs text-slate-600">
             {project ? (
               <button type="button" className="font-medium text-emerald-700 hover:underline" onClick={() => setScope('default')}>
@@ -666,11 +758,11 @@ function DeductionTypesTab({ config, setConfig, manage, scope, setScope }: { con
           key={scope}
           rows={rows}
           disabled={!manage}
-          allowDelete={(row) => !project && !lookups.config.deductionTypes.some((type) => type.id === row.id)}
+          allowDelete={(row) => !project && !savedHeads.some((type) => type.id === row.id)}
           onChange={(changed) => (project ? fromRows(changed) : setConfig((current) => ({ ...current, deductionTypes: changed })))}
           columns={[
             { label: 'Order', render: (row, set) => (project ? fixedText(String(row.sequence)) : <NumberInput className="w-16" inputMode="numeric" value={row.sequence} onValue={(sequence) => set({ sequence: sequence ?? 0 })} aria-label="Order" />) },
-            { label: 'Name', render: (row, set) => (project ? fixedText(row.name) : <Input value={row.name} onChange={(event) => set({ name: event.target.value })} />) },
+            { label: 'Name', className: 'min-w-[11rem]', render: (row, set) => (project ? fixedText(row.name) : <Input value={row.name} onChange={(event) => set({ name: event.target.value })} />) },
             { label: 'Code', render: (row, set) => (project ? fixedText(row.code) : <Input value={row.code} placeholder="From the name" onChange={(event) => set({ code: event.target.value.toUpperCase() })} />) },
             {
               label: 'Kind',
@@ -942,44 +1034,45 @@ function NumberInput({ value, onValue, optional = false, ...props }: { value: nu
   );
 }
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <FormField label={label} hint={hint}>
-      {children}
-    </FormField>
-  );
-}
+/** From a tablet up a table; on a phone each row is a card, its columns one under the other with their names. */
+const CARD_ROW = 'border-t border-slate-100 max-md:block max-md:space-y-2 max-md:p-3';
+const CARD_CELL = 'max-md:flex max-md:items-center max-md:justify-between max-md:gap-3 max-md:p-0';
+const CARD_LABEL = 'text-xs font-medium text-slate-600 md:hidden';
+const CARD_CONTROL = 'max-md:w-3/5 max-md:shrink-0';
 
 /** `free` columns are left outside the disabled fieldset — read-only information that stays clickable. */
-function MasterTable<T extends { id: string }>({ rows, columns, onChange, disabled, allowDelete }: { rows: T[]; columns: { label: string; free?: boolean; render: (row: T, set: (patch: Partial<T>) => void) => React.ReactNode }[]; onChange: (rows: T[]) => void; disabled?: boolean; allowDelete?: (row: T) => boolean }) {
+function MasterTable<T extends { id: string }>({ rows, columns, onChange, disabled, allowDelete }: { rows: T[]; columns: { label: string; free?: boolean; className?: string; render: (row: T, set: (patch: Partial<T>) => void) => React.ReactNode }[]; onChange: (rows: T[]) => void; disabled?: boolean; allowDelete?: (row: T) => boolean }) {
   return (
-    <div className="max-h-[60vh] overflow-auto rounded-lg border border-slate-200">
-      <table className="w-full text-sm">
-        <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+    <div className="overflow-auto rounded-lg border border-slate-200 md:max-h-[60vh]">
+      <table className="w-full text-sm max-md:block">
+        <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 max-md:hidden">
           <tr>
             {columns.map((column) => (
-              <th key={column.label} className="px-2 py-2 text-left">
+              <th key={column.label} className={cn('px-2 py-2 text-left', column.className)}>
                 {column.label}
               </th>
             ))}
             <th className="w-10" />
           </tr>
         </thead>
-        <tbody>
+        <tbody className="max-md:block">
           {rows.map((row) => (
-            <tr key={row.id} className="border-t border-slate-100">
+            <tr key={row.id} className={cn(CARD_ROW, 'first:border-t-0 md:first:border-t')}>
               {columns.map((column) => (
-                <td key={column.label} className="px-2 py-1.5">
-                  {column.free ? (
-                    column.render(row, () => undefined)
-                  ) : (
-                    <fieldset disabled={disabled} className="contents">
-                      {column.render(row, (patch) => onChange(rows.map((entry) => (entry.id === row.id ? { ...entry, ...patch } : entry))))}
-                    </fieldset>
-                  )}
+                <td key={column.label} className={cn('px-2 py-1.5', CARD_CELL)}>
+                  <span className={CARD_LABEL}>{column.label}</span>
+                  <div className={CARD_CONTROL}>
+                    {column.free ? (
+                      column.render(row, () => undefined)
+                    ) : (
+                      <fieldset disabled={disabled} className="contents">
+                        {column.render(row, (patch) => onChange(rows.map((entry) => (entry.id === row.id ? { ...entry, ...patch } : entry))))}
+                      </fieldset>
+                    )}
+                  </div>
                 </td>
               ))}
-              <td className="px-2">
+              <td className="px-2 max-md:block max-md:p-0 max-md:text-right max-md:empty:hidden">
                 {!disabled && allowDelete?.(row) ? (
                   <Button variant="ghost" size="icon" aria-label="Remove" onClick={() => onChange(rows.filter((entry) => entry.id !== row.id))}>
                     <Trash2 className="h-4 w-4 text-rose-600" />
@@ -994,39 +1087,64 @@ function MasterTable<T extends { id: string }>({ rows, columns, onChange, disabl
   );
 }
 
-function MonthClosure() {
+/** Closes and reopens months. Each is saved at once; `onChanged` gives the page the months now closed. */
+function MonthClosure({ closed, onChanged }: { closed: string[]; onChanged: (closedMonths: string[]) => void }) {
   const lookups = useLookups();
   const { can, reload } = useBt();
   const { toast } = useToast();
   const [fy, setFy] = useState(lookups.currentFy);
-  const [closed, setClosed] = useState<string[]>(lookups.config.settings.closedMonths);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [reopening, setReopening] = useState<string | null>(null);
+  const [reason, setReason] = useState('');
+  const [problem, setProblem] = useState<string | null>(null);
   const allowed = can('Settings', 'Close Month');
-  const toggle = async (month: string, action: 'close' | 'reopen') => {
-    const reason = action === 'reopen' ? window.prompt(`Reason for reopening ${monthLabel(month)}?`) : undefined;
-    if (action === 'reopen' && !reason) return;
+  const change = async (month: string, action: 'close' | 'reopen', why?: string) => {
+    setBusy(month);
     try {
-      const result = await btFetch<{ closedMonths: string[] }>('config/months', { body: { month, action, reason } });
-      setClosed(result.closedMonths);
+      const result = await btFetch<{ closedMonths: string[] }>('config/months', { body: { month, action, reason: why } });
+      onChanged(result.closedMonths);
       toast({ title: `${monthLabel(month)} ${action === 'close' ? 'closed' : 'reopened'}` });
+      // The rest of the module reads the closed months too.
       await reload();
+    } finally {
+      setBusy(null);
+    }
+  };
+  const close = (month: string) => void change(month, 'close').catch((caught) => toast({ title: 'Could not close the month', description: caught instanceof Error ? caught.message : undefined, variant: 'destructive' }));
+  const askToReopen = (month: string) => {
+    setReason('');
+    setProblem(null);
+    setReopening(month);
+  };
+  /** Throws when it cannot be done, which keeps the question open with the reason typed. */
+  const reopen = async () => {
+    if (!reopening) return;
+    if (!reason.trim()) {
+      setProblem('Give a reason.');
+      throw new Error('No reason given.');
+    }
+    setProblem(null);
+    try {
+      await change(reopening, 'reopen', reason.trim());
     } catch (caught) {
-      toast({ title: 'Failed', description: caught instanceof Error ? caught.message : undefined, variant: 'destructive' });
+      setProblem(caught instanceof Error ? caught.message : 'The month could not be reopened.');
+      throw caught;
     }
   };
   return (
     <Card className="border-slate-200 bg-white shadow-sm">
       <CardContent className="space-y-3 p-4">
-        <SectionHeader descriptionAs="info" title="Month closure" as="h3" description="A closed month accepts no new, changed, deleted or cancelled bills and receipts dated in it — except by someone holding Close Month. Reopening needs a reason; both are audited." actions={<FySelect value={fy} onChange={setFy} allowAll={false} />} />
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+        <SectionHeader descriptionAs="info" title="Month closure" as="h3" description="A closed month takes no new, changed, deleted or cancelled bills and receipts dated in it, except from someone with Close Month. Reopening needs a reason. Both are saved at once and kept in the audit trail." actions={<FySelect value={fy} onChange={setFy} allowAll={false} />} />
+        <div className="grid grid-cols-1 gap-2 min-[360px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4">
           {financialYearMonths(fy).map((month) => {
             const isClosed = closed.includes(month);
             return (
               <div key={month} className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2">
-                <span className="text-sm font-medium">{monthLabel(month)}</span>
-                <span className="flex items-center gap-2">
+                <span className="min-w-0 text-sm font-medium">{monthLabel(month)}</span>
+                <span className="flex shrink-0 items-center gap-1 sm:gap-2">
                   {isClosed ? <StatusBadge tone="neutral">Closed</StatusBadge> : <StatusBadge tone="success">Open</StatusBadge>}
                   {allowed ? (
-                    <Button size="icon" variant="ghost" className="h-7 w-7" aria-label={isClosed ? `Reopen ${monthLabel(month)}` : `Close ${monthLabel(month)}`} onClick={() => void toggle(month, isClosed ? 'reopen' : 'close')}>
+                    <Button size="icon" variant="ghost" className="h-7 w-7" disabled={busy !== null} title={isClosed ? 'Reopen' : 'Close'} aria-label={isClosed ? `Reopen ${monthLabel(month)}` : `Close ${monthLabel(month)}`} onClick={() => (isClosed ? askToReopen(month) : close(month))}>
                       {isClosed ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
                     </Button>
                   ) : null}
@@ -1036,12 +1154,24 @@ function MonthClosure() {
           })}
         </div>
       </CardContent>
+      <ConfirmDialog
+        open={reopening !== null}
+        onOpenChange={(open) => !open && setReopening(null)}
+        title={reopening ? `Reopen ${monthLabel(reopening)}?` : 'Reopen the month?'}
+        description="Bills and receipts dated in it can be changed again."
+        confirmLabel="Reopen"
+        onConfirm={reopen}
+      >
+        <FormField label="Reason *" htmlFor="reopen-reason" hint={problem ? <span role="alert" className="text-rose-700">{problem}</span> : undefined}>
+          <Textarea id="reopen-reason" rows={3} value={reason} onChange={(event) => setReason(event.target.value)} />
+        </FormField>
+      </ConfirmDialog>
     </Card>
   );
 }
 
 function DataQuality() {
-  const { data, loading, error, reload } = useBtQuery<{ checks: { key: string; label: string; count: number; billIds: string[] }[]; billCount: number }>('config/data-quality');
+  const { data, loading, error, reload } = useBtQuery<{ checks: { key: string; label: string; count: number }[]; billCount: number }>('config/data-quality');
   if (loading && !data) return <BtLoading />;
   return (
     <Card className="border-slate-200 bg-white shadow-sm">
@@ -1053,8 +1183,9 @@ function DataQuality() {
             <li key={check.key} className="flex items-center justify-between gap-2 py-2 text-sm">
               <span>{check.label}</span>
               {check.count ? (
-                <Link className="font-semibold text-amber-700 hover:underline" href={`/bill-tracking/bills?fy=all&ids=${check.billIds.slice(0, 150).join(',')}`}>
-                  {check.count} bill{check.count === 1 ? '' : 's'} →
+                // The register works the check out itself, so it opens on every bill counted here.
+                <Link className="shrink-0 font-semibold text-amber-700 hover:underline" href={`/bill-tracking/bills?check=${encodeURIComponent(check.key)}&fy=all`}>
+                  {check.count.toLocaleString('en-IN')} bill{check.count === 1 ? '' : 's'} →
                 </Link>
               ) : (
                 <StatusBadge tone="success">OK</StatusBadge>
@@ -1069,20 +1200,27 @@ function DataQuality() {
 
 const PROBE_COLLECTIONS = ['billTrackingBills', 'billTrackingCollections', 'billTrackingRetention', 'billTrackingFollowUps', 'billTrackingComments', 'billTrackingDocuments', 'billTrackingTargets', 'billTrackingActivity', 'billTrackingImportJobs', 'billTrackingConfig'];
 
-const PERMISSION_MAP: [string, string][] = [
-  ['billTracking.view', 'Bills · View (and the module)'],
-  ['billTracking.create / edit / delete', 'Bills · Add / Edit / Delete'],
-  ['billTracking.verify / approve', 'Bills · Verify / Approve'],
-  ['billTracking.statusOverride', 'Bills · Override Status'],
-  ['(change after approval)', 'Bills · Edit After Approval'],
-  ['(client certification)', 'Bills · Certify — record, change or remove the client’s certified figures'],
-  ['billTracking.import / rollbackImport', 'Import · Import / Rollback'],
-  ['billTracking.collection.view / create / edit / verify', 'Collections · View / Add / Edit / Verify (+ Cancel, Hold Unallocated)'],
-  ['billTracking.retention.view / manage', 'Retention · View / Manage'],
-  ['billTracking.report.view / export', 'Reports · View / Export'],
-  ['billTracking.settings.manage', 'Settings · Manage (+ Close Month)'],
-  ['billTracking.allProjects', 'All Projects · View'],
-  ['billTracking.assignedProjects', 'No All Projects — the projects granted in Access Management'],
+/** Each permission by its name in Access Management, and what it lets a person do. */
+const PERMISSIONS: [string, string][] = [
+  ['View Module', 'Opens Bill Tracking.'],
+  ['All Projects · View', 'Covers every project. Without it a person sees the projects granted to them, and no others.'],
+  ['Dashboard · View', 'Opens the dashboard.'],
+  ['Bills · View', 'Sees bills and adds comments. Opens the module too.'],
+  ['Bills · Add, Edit, Delete', 'Adds, changes and deletes bills. Edit also covers documents.'],
+  ['Bills · Submit, Verify, Approve, Raise', 'Moves bills on, where the step in Workflow asks for it.'],
+  ['Bills · Certify', 'Records, changes or removes the client’s certified figures.'],
+  ['Bills · Edit After Approval', 'Changes amounts once they are locked, with a reason.'],
+  ['Bills · Override Status', 'Sets a payment status by hand, with a reason.'],
+  ['Collections · View, Add, Edit', 'Sees, records and corrects receipts.'],
+  ['Collections · Verify, Cancel', 'Verifies receipts, which reduces the outstanding, and cancels them.'],
+  ['Collections · Hold Unallocated', 'Keeps part of a receipt without putting it to a bill.'],
+  ['Retention · View, Manage', 'Sees the retention ledger; records and cancels releases.'],
+  ['Follow-ups · View, Add, Edit', 'Sees and records follow-ups; marks promises kept or missed.'],
+  ['Targets · View, Manage', 'Sees and sets collection targets.'],
+  ['Reports · View', 'Opens Reports, Ageing and Deductions.'],
+  ['Reports · Export', 'Shows Export on lists and reports. Without it there is no Export button.'],
+  ['Import · View, Import, Rollback', 'Sees, runs and undoes workbook imports.'],
+  ['Settings · View, Manage, Close Month', 'Sees and changes these settings; closes and reopens months.'],
 ];
 
 function SecurityPanel() {
@@ -1121,22 +1259,20 @@ function SecurityPanel() {
               ))}
             </ul>
           ) : null}
-          {results?.some((result) => result.open) ? <Notice tone="rose" title="Rules need updating">Some collections can be read directly by any signed-in user, bypassing project scope. Deploy the Bill Tracking blocks in firestore.rules to the console.</Notice> : null}
+          {results?.some((result) => result.open) ? <Notice tone="rose" title="Rules need updating">Any signed-in user can read some of these directly, whatever projects they were given. Deploy the Bill Tracking blocks in firestore.rules to the console.</Notice> : null}
         </CardContent>
       </Card>
       <Card className="border-slate-200 bg-white shadow-sm">
         <CardContent className="space-y-3 p-4">
-          <SectionHeader descriptionAs="info" title="Permissions" as="h3" description="Granted per role in Settings → Access Management under “Bill Tracking”. Project-scoped grants limit a user to those projects." />
-          <table className="w-full text-xs">
-            <tbody>
-              {PERMISSION_MAP.map(([spec, actual]) => (
-                <tr key={spec} className="border-t border-slate-100">
-                  <td className="py-1.5 pr-2 font-mono text-[11px] text-slate-600">{spec}</td>
-                  <td className="py-1.5">{actual}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <SectionHeader descriptionAs="info" title="Permissions" as="h3" description="Given in Settings → Access Management under “Bill Tracking”, to a role or a person. Given for one project, a permission works for that project: it opens the module and allows the action there, and nowhere else. All Projects, Import and Settings belong to the module as a whole and cannot be given for one project." />
+          <dl className="divide-y divide-slate-100 text-sm">
+            {PERMISSIONS.map(([name, allows]) => (
+              <div key={name} className="grid grid-cols-1 gap-x-4 gap-y-0.5 py-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+                <dt className="font-medium text-slate-800">{name}</dt>
+                <dd className="text-slate-600">{allows}</dd>
+              </div>
+            ))}
+          </dl>
           <Link className="text-xs font-medium text-emerald-700 hover:underline" href="/settings/access-management">
             Open Access Management →
           </Link>

@@ -244,6 +244,24 @@ const effectiveStatus = (bill: Pick<Bill, 'workflowStatus' | 'returnedFrom'>): B
 /** At or past Bill raised: the client has been sent the bill. */
 export const isRaisedOrLater = (bill: Pick<Bill, 'workflowStatus' | 'returnedFrom'>, settings: WorkflowSettings): boolean => indexIn(settings, effectiveStatus(bill)) >= raisedIndex(settings);
 
+/**
+ * Whether a bill counts as billed and owed. It does once it has been raised — and, whatever its step
+ * says, once the client has certified it or paid on it, since neither happens to a bill it never got.
+ * A credit or debit note is a document of its own with no journey to the client: numbered, it counts.
+ */
+export const countsAsRaised = (
+  bill: Pick<Bill, 'workflowStatus' | 'returnedFrom' | 'certification' | 'collections' | 'transactionType' | 'gstInvoiceNumber'>,
+  settings: WorkflowSettings,
+): boolean =>
+  isRaisedOrLater(bill, settings) ||
+  Boolean(bill.certification) ||
+  (bill.collections ?? []).some((entry) => entry.status === 'verified') ||
+  ((bill.transactionType === 'credit_note' || bill.transactionType === 'debit_note') && Boolean(bill.gstInvoiceNumber));
+
+/** The bills as read, those not yet raised marked so (none, where Settings counts them like any other). */
+export const markUnraised = <T extends Bill>(bills: readonly T[], settings: WorkflowSettings & { countUnraised?: boolean }): T[] =>
+  settings?.countUnraised ? [...bills] : bills.map((bill) => (countsAsRaised(bill, settings) ? bill : { ...bill, unraised: true }));
+
 /** Past Reconciliation's start: the bookkeeping after the payment (Reconciliation, Closed). */
 export const isAfterPayment = (status: BillWorkflowStatus): boolean => status === 'reconciliation' || status === 'closed';
 

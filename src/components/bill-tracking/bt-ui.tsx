@@ -32,7 +32,7 @@ import {
   type KnownWorkflowStatus,
 } from '@/lib/bill-tracking/types';
 import { exportWorkbook } from '@/lib/report-excel';
-import { useStepLabel } from './bt-client';
+import { useBt, useStepLabel } from './bt-client';
 import { DEFAULT_COMPANY_PROFILE, type CompanyProfile } from '@/lib/company-profile';
 import { useCompanyProfile, useUiText } from '@/hooks/use-company-profile';
 import { openPrintWindow } from '@/lib/open-print-window';
@@ -43,11 +43,11 @@ import { cn } from '@/lib/utils';
 /**
  * An amount. Compact (₹12.43 Cr) where space is tight, with the exact figure on hover; exact
  * (₹1,24,30,000) in tables and on the bill. Negative amounts keep their sign — a credit note is
- * shown as one.
+ * shown as one. `whole` leaves the paise to the hover, for a register whose columns must all fit.
  */
-export function Amount({ value, compact = false, className, muted = false, signed = false }: { value: number | null | undefined; compact?: boolean; className?: string; muted?: boolean; signed?: boolean }) {
+export function Amount({ value, compact = false, whole = false, className, muted = false, signed = false }: { value: number | null | undefined; compact?: boolean; whole?: boolean; className?: string; muted?: boolean; signed?: boolean }) {
   if (value === null || value === undefined || Number.isNaN(value)) return <span className={cn('text-muted-foreground', className)}>—</span>;
-  const text = compact ? formatINRCompact(value) : formatINR(value);
+  const text = compact ? formatINRCompact(value) : formatINR(whole ? Math.round(value) : value);
   return (
     <span title={formatINR(value, { paise: true })} className={cn('tabular-nums whitespace-nowrap', muted && value === 0 && 'text-muted-foreground', signed && value < 0 && 'text-rose-600', className)}>
       {text}
@@ -63,6 +63,20 @@ export const dateText = (key: string | undefined | null) => {
   if (!year) return key;
   return new Date(year, month - 1, day).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 };
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** A date in a register with many columns: "26-Dec-26", the full date on hover. */
+export function ShortDate({ value, className }: { value: string | undefined | null; className?: string }) {
+  if (!value) return <span className="text-muted-foreground">—</span>;
+  const [year, month, day] = value.slice(0, 10).split('-');
+  const name = MONTHS[Number(month) - 1];
+  return (
+    <span title={dateText(value)} className={cn('whitespace-nowrap tabular-nums', className)}>
+      {name ? `${day}-${name}-${year.slice(2)}` : value}
+    </span>
+  );
+}
 
 export const dateTimeText = (iso: string | undefined | null) =>
   iso ? new Date(iso).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
@@ -81,19 +95,38 @@ const PAYMENT_TONES: Record<BillPaymentStatus, StatusTone> = {
 /** The payment status in words: *Held as retention* for a bill wholly held back (`isHeldAsRetention`). */
 export const paymentStatusText = (bill: Parameters<typeof isHeldAsRetention>[0]): string => (isHeldAsRetention(bill) ? 'Held as retention' : PAYMENT_STATUS_LABELS[bill.paymentStatus]);
 
-export function PaymentStatusBadge({ status, overridden, heldAsRetention }: { status: BillPaymentStatus; overridden?: boolean; /** Nothing to collect and nothing received: the whole value is held as retention. */ heldAsRetention?: boolean }) {
+const SHORT_PAYMENT_LABELS: Record<BillPaymentStatus, string> = {
+  not_received: 'Not received',
+  partially_received: 'Part received',
+  received: 'Received',
+  over_received: 'Over received',
+  adjusted: 'Adjusted',
+  cancelled: 'Cancelled',
+};
+const SHORT_BADGE = 'px-1.5 text-[11px]';
+
+export function PaymentStatusBadge({ status, overridden, heldAsRetention, short = false }: { status: BillPaymentStatus; overridden?: boolean; /** Nothing to collect and nothing received: the whole value is held as retention. */ heldAsRetention?: boolean; /** Smaller and worded shorter, for a register's column. */ short?: boolean }) {
   if (heldAsRetention) {
     return (
-      <StatusBadge tone="info" dot title="Nothing to collect and nothing received: the whole value is held back as retention, paid when the client releases it.">
-        Held as retention
+      <StatusBadge tone="info" dot className={short ? SHORT_BADGE : undefined} title="Held as retention. Nothing to collect and nothing received: the whole value is held back, and paid when the client releases it.">
+        {short ? 'Held' : 'Held as retention'}
       </StatusBadge>
     );
   }
   return (
-    <StatusBadge tone={PAYMENT_TONES[status]} dot title={overridden ? 'Set by a finance override — see the bill’s activity for the reason' : undefined}>
-      {PAYMENT_STATUS_LABELS[status]}
+    <StatusBadge tone={PAYMENT_TONES[status]} dot className={short ? SHORT_BADGE : undefined} title={overridden ? 'Set by hand. The bill’s activity gives the reason.' : undefined}>
+      {short ? SHORT_PAYMENT_LABELS[status] : PAYMENT_STATUS_LABELS[status]}
       {overridden ? ' *' : ''}
     </StatusBadge>
+  );
+}
+
+/** In place of the outstanding or ageing of a bill the client has not been sent: nothing is owed on it yet. */
+export function NotRaisedYet() {
+  return (
+    <span className="whitespace-nowrap text-xs text-muted-foreground" title="This bill has not been raised to the client, so nothing is owed on it yet.">
+      Not raised yet
+    </span>
   );
 }
 
@@ -142,9 +175,16 @@ export function WorkflowStatusBadge({ status }: { status: BillWorkflowStatus }) 
 
 const AGEING_TONES: StatusTone[] = ['success', 'info', 'warning', 'warning', 'danger', 'danger'];
 
-export function AgeingBadge({ label, days, buckets }: { label: string; days?: number; buckets: { label: string }[] }) {
+export function AgeingBadge({ label, days, buckets, daysOnly = false }: { label: string; days?: number; buckets: { label: string }[]; /** "140 days" in the bucket's colour, for a register's column. */ daysOnly?: boolean }) {
   if (!label) return <span className="text-muted-foreground">—</span>;
   const index = Math.max(0, buckets.findIndex((bucket) => bucket.label === label));
+  if (daysOnly && days !== undefined) {
+    return (
+      <StatusBadge tone={AGEING_TONES[Math.min(index, AGEING_TONES.length - 1)]} className={SHORT_BADGE} title={`${label} days`}>
+        {days} day{days === 1 ? '' : 's'}
+      </StatusBadge>
+    );
+  }
   return (
     <StatusBadge tone={AGEING_TONES[Math.min(index, AGEING_TONES.length - 1)]} title={days !== undefined ? `${days} days` : undefined}>
       {label}
@@ -156,6 +196,25 @@ export function AgeingBadge({ label, days, buckets }: { label: string; days?: nu
 export function TransactionTypeBadge({ type }: { type: BillTransactionType }) {
   if (type === 'invoice') return null;
   return <StatusBadge tone={type === 'credit_note' ? 'danger' : type === 'retention_bill' ? 'progress' : 'info'}>{TRANSACTION_TYPE_LABELS[type]}</StatusBadge>;
+}
+
+const TRANSACTION_WORDS: Partial<Record<BillTransactionType, { text: string; className: string }>> = {
+  credit_note: { text: 'Credit note', className: 'text-rose-700' },
+  debit_note: { text: 'Debit note', className: 'text-sky-700' },
+  retention_bill: { text: 'Retention', className: 'text-violet-700' },
+  advance: { text: 'PI', className: 'text-amber-700' },
+  adjustment: { text: 'Adjustment', className: 'text-slate-600' },
+};
+
+/** What a row is, in a narrow column of its own: empty for an invoice, which most rows are. */
+export function TransactionTypeText({ type }: { type: BillTransactionType }) {
+  const words = TRANSACTION_WORDS[type];
+  if (!words) return null;
+  return (
+    <span className={cn('whitespace-nowrap text-[11px] font-medium', words.className)} title={TRANSACTION_TYPE_LABELS[type]}>
+      {words.text}
+    </span>
+  );
 }
 
 /** A finance term with its definition on hover. */
@@ -191,6 +250,22 @@ export function TruncatedText({ text, className }: { text: string | null | undef
   );
 }
 
+/**
+ * A bill number by its end: the running number is what tells two bills apart, and every number of a
+ * series starts the same ("SEL/BILL/2026-27/000011" reads "…/000011"). The whole of it on hover.
+ */
+export function RunningNumber({ text, className }: { text: string | null | undefined; className?: string }) {
+  if (!text) return <span className="text-muted-foreground">—</span>;
+  const parts = text.split('/');
+  const last = parts[parts.length - 1];
+  const end = text.length <= 14 ? text : parts.length > 1 && last.length <= 14 ? `…/${last.length >= 3 ? last : parts.slice(-2).join('/')}` : `…${text.slice(-12)}`;
+  return (
+    <span title={text} className={cn('whitespace-nowrap', className)}>
+      {end}
+    </span>
+  );
+}
+
 /* ── KPI ─────────────────────────────────────────────────────────────────── */
 
 export function MoneyKpi({ label, value, hint, info, icon, tone = 'slate', href, compact = true }: { label: string; value: number | null | undefined; hint?: string; /** What the figure means, behind an (i). */ info?: React.ReactNode; icon?: React.ElementType; tone?: Tone; href?: string; compact?: boolean }) {
@@ -203,6 +278,10 @@ export interface StatItem {
   hint?: React.ReactNode;
   /** Text colour of the value, e.g. `text-emerald-700`. */
   tone?: string;
+  /** What the figure counts: the whole tile opens it. */
+  href?: string;
+  /** What the figure means, behind an (i) beside the label. */
+  info?: React.ReactNode;
 }
 
 /**
@@ -211,22 +290,42 @@ export interface StatItem {
  *
  * The figures size to their contents: each grows from a base width and a figure that will not fit
  * moves to the next row whole, never cut to "₹37,95,…". Every row fills the frame edge to edge at
- * any width, and gap-px over the tinted background draws the hairlines wherever the rows break.
+ * any width, and the tiles' own borders draw the hairlines wherever the rows break. On a phone two
+ * tiles share a row, so a long label goes onto a second line; it is never cut.
+ *
+ * `title` heads the strip. `grid` lays the tiles in even columns instead (its `grid-cols-*` classes),
+ * for a strip whose number of figures is known.
  */
-export function StatStrip({ items, className }: { items: StatItem[]; className?: string }) {
+export function StatStrip({ items, className, title, grid }: { items: StatItem[]; className?: string; title?: React.ReactNode; grid?: string }) {
   return (
     // Real borders between the tiles, not a 1px gap over a grey background: at a zoom or display
     // scale other than 100% a 1px gap can round to nothing, leaving tiles with no line between them,
     // whereas a border is always drawn. Each tile draws its left and top edge; the -1px margins tuck
     // the outer ones under the card's own border, wherever the tiles wrap.
     <div className={cn('overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm', className)}>
-      <dl className="-ml-px -mt-px flex flex-wrap">
+      {title ? <h2 className="flex flex-wrap items-baseline gap-x-2 px-3.5 pb-2 pt-2.5 text-sm font-semibold text-slate-800">{title}</h2> : null}
+      <dl className={cn('-ml-px -mt-px', grid ? cn('grid', grid) : 'flex flex-wrap')}>
       {items.map((item, index) => (
-        <div key={index} className="grow basis-32 border-l border-t border-slate-200 bg-white px-3.5 py-3">
+        <div key={index} className={cn('relative flex flex-col border-l border-t border-slate-200 bg-white px-3.5 py-3', grid ? 'min-w-0' : 'grow basis-32', item.href && 'transition-colors hover:bg-emerald-50')}>
           {/* The label centred over its tile; the figure (and its hint) to the right, as amounts sit
               in a table column, so the tiles' digits line up from one to the next. */}
-          <dt className="whitespace-nowrap text-center text-[11px] font-medium uppercase tracking-wide text-slate-500">{item.label}</dt>
-          <dd className={cn('mt-1 whitespace-nowrap text-right text-base font-semibold tabular-nums', item.tone ?? 'text-slate-900')}>{item.value}</dd>
+          {/* Room for a label of two lines where it may wrap, so the figures still stand on one line. */}
+          <dt className={cn('flex min-h-8 items-center justify-center gap-1 text-center text-[11px] font-medium uppercase leading-4 tracking-wide text-slate-500', !grid && 'sm:min-h-0 sm:whitespace-nowrap')}>
+            {item.label}
+            {/* Above the tile's link, so the (i) opens its note instead of the page. */}
+            {item.info ? <InfoTip className="relative z-10">{item.info}</InfoTip> : null}
+          </dt>
+          <dd className={cn('mt-1 whitespace-nowrap text-right text-base font-semibold tabular-nums', item.tone ?? 'text-slate-900')}>
+            {item.href ? (
+              // The link is the figure; its ::after covers the tile, so a click anywhere on it counts.
+              <Link href={item.href} className="after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-emerald-500">
+                <span className="sr-only">{item.label}: </span>
+                {item.value}
+              </Link>
+            ) : (
+              item.value
+            )}
+          </dd>
           {item.hint ? <dd className="mt-0.5 whitespace-nowrap text-right text-[11px] text-slate-400">{item.hint}</dd> : null}
         </div>
       ))}
@@ -372,6 +471,17 @@ export function RupeeInput({ value, onChange, className, ...props }: { value: st
     </div>
   );
 }
+
+const letPickerScroll = (event: React.SyntheticEvent<HTMLElement>) => {
+  if (!event.currentTarget.contains(event.target as Node)) event.stopPropagation();
+};
+
+/**
+ * Spread on the body of a dialog or drawer that holds searched pickers. An open dialog stops everything
+ * outside it from scrolling, and a picker's list opens outside it: without this the list can be typed
+ * into but not scrolled. Events from the dialog's own content are left alone.
+ */
+export const PICKERS_SCROLL = { onWheel: letPickerScroll, onTouchMove: letPickerScroll } as const;
 
 /* ── tabs ────────────────────────────────────────────────────────────────── */
 
@@ -543,7 +653,12 @@ export function printReport<T>(spec: ExportSpec<T>, company: CompanyProfile = DE
   });
 }
 
-export function ExportMenu<T>({ spec, extra, disabled, loadAll }: { spec: () => ExportSpec<T> | Promise<ExportSpec<T>>; extra?: { label: string; onSelect: () => void | Promise<void> }[]; disabled?: boolean; loadAll?: boolean }) {
+/** The square button of a filter bar that has to stay on one line: the icon, its name on hover. */
+export const ICON_BUTTON = 'relative h-9 w-9 shrink-0 bg-white p-0';
+
+/** Export and print, for people with Reports · Export; nobody else sees the button. */
+export function ExportMenu<T>({ spec, extra, disabled, loadAll, compact = false }: { spec: () => ExportSpec<T> | Promise<ExportSpec<T>>; extra?: { label: string; onSelect: () => void | Promise<void> }[]; disabled?: boolean; loadAll?: boolean; /** Just the icon, for a filter bar. */ compact?: boolean }) {
+  const { can } = useBt();
   const { profile } = useCompanyProfile();
   const t = useUiText();
   const { toast } = useToast();
@@ -554,17 +669,18 @@ export function ExportMenu<T>({ spec, extra, disabled, loadAll }: { spec: () => 
       const resolved = await spec();
       if (kind === 'excel') await downloadExcel(resolved);
       else if (kind === 'csv') downloadCsv(resolved);
-      else if (!printReport(resolved, profile)) window.alert('Allow pop-ups for this site to print the report.');
+      else if (!printReport(resolved, profile)) toast({ title: 'Nothing opened to print', description: 'Allow pop-ups for this site, then print again.', variant: 'destructive' });
     } catch (error) {
       failed(error);
     }
   };
+  if (!can('Reports', 'Export')) return null;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="sm" disabled={disabled} className="h-9 gap-1.5">
+        <Button variant="outline" size="sm" disabled={disabled} className={compact ? ICON_BUTTON : 'h-9 gap-1.5'} aria-label={compact ? t('export') : undefined} title={compact ? t('export') : undefined}>
           <Download className="h-4 w-4" />
-          {t('export')}
+          {compact ? null : t('export')}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">

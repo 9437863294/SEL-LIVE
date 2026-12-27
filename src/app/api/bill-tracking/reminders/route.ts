@@ -7,7 +7,9 @@ import { withConfigDefaults } from '@/lib/bill-tracking/defaults';
 import { dueReminders } from '@/lib/bill-tracking/reminders';
 import { indiaToday } from '@/lib/bill-tracking/server/context';
 import { BT_COLLECTIONS } from '@/lib/bill-tracking/server/store';
-import type { Bill, BillTrackingConfig } from '@/lib/bill-tracking/types';
+import { retentionStillHeld } from '@/lib/bill-tracking/reports';
+import { markUnraised } from '@/lib/bill-tracking/workflow';
+import type { Bill, BillTrackingConfig, BillTrackingSettings, RetentionRelease } from '@/lib/bill-tracking/types';
 
 /**
  * Daily Bill Tracking reminders (Vercel cron, `CRON_SECRET`): follow-ups due, client commitments
@@ -24,19 +26,22 @@ export async function GET(request: Request) {
   }
   const db = getFirebaseAdminFirestore();
   const today = indiaToday();
-  const snapshot = await db.collection(BT_COLLECTIONS.bills).where('isDeleted', '==', false).get();
+  const [snapshot, released] = await Promise.all([db.collection(BT_COLLECTIONS.bills).where('isDeleted', '==', false).get(), db.collection(BT_COLLECTIONS.retention).where('status', '==', 'active').get()]);
+  const releases = released.docs.map((doc) => ({ ...(doc.data() as RetentionRelease & { organizationId?: string }), id: doc.id }));
   const bills = snapshot.docs.map((doc) => ({ ...(doc.data() as Bill & { organizationId?: string }), id: doc.id }));
 
-  const thresholds = new Map<string, number>();
+  const settingsOf = new Map<string, BillTrackingSettings>();
   for (const organizationId of new Set(bills.map((bill) => bill.organizationId ?? 'default'))) {
     const config = await db.collection(BT_COLLECTIONS.config).doc(organizationId).get();
-    thresholds.set(organizationId, withConfigDefaults(config.data() as Partial<BillTrackingConfig> | undefined).settings.highValueThreshold);
+    settingsOf.set(organizationId, withConfigDefaults(config.data() as Partial<BillTrackingConfig> | undefined).settings);
   }
 
   let sent = 0;
   const byKind: Record<string, number> = {};
-  for (const [organizationId, threshold] of thresholds) {
-    const reminders = dueReminders(bills.filter((bill) => (bill.organizationId ?? 'default') === organizationId), today, threshold);
+  for (const [organizationId, settings] of settingsOf) {
+    const own = markUnraised(bills.filter((bill) => (bill.organizationId ?? 'default') === organizationId), settings);
+    const stillHeld = retentionStillHeld(own.filter((bill) => !bill.unraised), releases.filter((release) => (release.organizationId ?? 'default') === organizationId));
+    const reminders = dueReminders(own, today, settings.highValueThreshold, stillHeld);
     for (const reminder of reminders) {
       const delivered = await dispatchNotificationOnce(
         { userIds: reminder.recipients },

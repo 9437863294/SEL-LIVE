@@ -8,6 +8,9 @@
  * sit under a main category and are enabled per project — "All projects" or a chosen list — which is
  * what the bill form offers once the project and main category are chosen.
  *
+ * A sub category also carries a "price variation" mark (`isPriceVariation`). Nothing reads it, so there
+ * is no switch for it here; the stored mark is passed through as it is.
+ *
  * Edits are held on the page and written by "Save settings", so a delete can still be undone by
  * reloading before saving. Bills already saved keep the category names they were saved with.
  */
@@ -23,6 +26,7 @@ import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { SectionHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { isEnabledForProject, sortedCategories, validateCategoryConfig } from '@/lib/bill-tracking/categories';
@@ -30,6 +34,7 @@ import { SUMMARY_COLUMNS, SUMMARY_COLUMN_LABELS, type BillCategoryMaster, type B
 import { cn } from '@/lib/utils';
 
 import { useLookups, type ProjectOption } from './bt-client';
+import { SearchSelect, useProjectOptions } from './bt-pickers';
 import { Notice } from './bt-ui';
 
 const newId = (prefix: string) => `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
@@ -47,6 +52,9 @@ export function BillCategoriesEditor({
   disabled?: boolean;
 }) {
   const lookups = useLookups();
+  const projectOptions = useProjectOptions();
+  /** What a delete was pressed for, until it is confirmed. */
+  const [deleting, setDeleting] = useState<{ category: BillCategoryMaster } | { type: BillTypeMaster } | null>(null);
   const ordered = sortedCategories(categories);
   const [selectedId, setSelectedId] = useState<string>(ordered[0]?.id ?? '');
   const [projectFilter, setProjectFilter] = useState('');
@@ -76,9 +84,6 @@ export function BillCategoriesEditor({
     setSelectedId(id);
   };
   const deleteCategory = (category: BillCategoryMaster) => {
-    const count = countOf(category.id);
-    const message = `Delete main category “${category.name}”${count ? ` and its ${count} sub categor${count === 1 ? 'y' : 'ies'}` : ''}?\n\nBills already saved keep their category names. Nothing is removed until you click Save settings.`;
-    if (!window.confirm(message)) return;
     const remaining = categories.filter((entry) => entry.id !== category.id);
     onChange(remaining, types.filter((type) => type.categoryId !== category.id));
     setSelectedId(sortedCategories(remaining)[0]?.id ?? '');
@@ -91,22 +96,22 @@ export function BillCategoriesEditor({
     ]);
     setSearch('');
   };
-  const deleteType = (type: BillTypeMaster) => {
-    if (!window.confirm(`Delete sub category “${type.name || 'unnamed'}”?\n\nBills already saved keep this name. Nothing is removed until you click Save settings.`)) return;
-    onChange(categories, types.filter((entry) => entry.id !== type.id));
-  };
+  const deleteType = (type: BillTypeMaster) => onChange(categories, types.filter((entry) => entry.id !== type.id));
+  const deletingCount = deleting && 'category' in deleting ? countOf(deleting.category.id) : 0;
+  const deletingTitle = !deleting
+    ? 'Delete?'
+    : 'category' in deleting
+      ? `Delete main category “${deleting.category.name || 'unnamed'}”${deletingCount ? ` and its ${deletingCount} sub categor${deletingCount === 1 ? 'y' : 'ies'}` : ''}?`
+      : `Delete sub category “${deleting.type.name || 'unnamed'}”?`;
 
   return (
     <div className="space-y-3">
-      <Notice tone="blue">
-        <b>Main categories</b> are the same for every project. <b>Sub categories</b> sit under a main category and are enabled per project — a new bill asks for the main category first, then offers only its sub categories enabled for that bill’s project. Changes take effect when you click <b>Save settings</b>.
-      </Notice>
       {problem ? <Notice tone="rose">{problem}</Notice> : null}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[300px_minmax(0,1fr)] lg:items-start">
         <Card className="border-slate-200 bg-white shadow-sm">
           <CardContent className="space-y-2 p-3">
-            <SectionHeader descriptionAs="info" title="Main categories" icon={FolderTree} as="h3" description="Shared by all projects." />
+            <SectionHeader descriptionAs="info" title="Main categories" icon={FolderTree} as="h3" description="The same for every project. A new bill asks for the main category first, then offers its sub categories enabled for that bill’s project." />
             <ul className="space-y-1" role="listbox" aria-label="Main categories">
               {ordered.map((category) => {
                 const active = category.id === selectedId;
@@ -190,7 +195,7 @@ export function BillCategoriesEditor({
                   Active
                 </label>
                 {!disabled ? (
-                  <Button type="button" variant="outline" className="gap-1.5 text-rose-700" onClick={() => deleteCategory(selected)}>
+                  <Button type="button" variant="outline" className="gap-1.5 text-rose-700" onClick={() => setDeleting({ category: selected })}>
                     <Trash2 className="h-4 w-4" /> Delete
                   </Button>
                 ) : null}
@@ -220,35 +225,22 @@ export function BillCategoriesEditor({
                     <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                     <Input className="pl-8" placeholder="Find a sub category" value={search} onChange={(event) => setSearch(event.target.value)} />
                   </div>
-                  <Select value={projectFilter || 'all'} onValueChange={(value) => setProjectFilter(value === 'all' ? '' : value)}>
-                    <SelectTrigger className="w-full sm:w-64" aria-label="Show sub categories for a project">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="max-h-72">
-                      <SelectItem value="all">Every sub category</SelectItem>
-                      {lookups.projects.map((project) => (
-                        <SelectItem key={project.id} value={project.id}>
-                          Enabled for: {project.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <SearchSelect className="sm:w-72" prefix="Enabled for" emptyLabel="any project" aria-label="Show sub categories enabled for a project" value={projectFilter} onChange={setProjectFilter} options={projectOptions} />
                 </div>
 
                 {visibleTypes.length === 0 ? (
                   <p className="rounded-lg border border-dashed border-slate-300 py-8 text-center text-sm text-muted-foreground">{projectFilter ? 'No sub categories of this main category are enabled for that project.' : 'No sub categories yet.'}</p>
                 ) : (
                   <div className="space-y-2">
-                    <div className="hidden grid-cols-[minmax(0,1.3fr)_minmax(0,1.3fr)_repeat(3,72px)_40px] gap-2 px-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500 lg:grid">
+                    <div className="hidden grid-cols-[minmax(0,1.3fr)_minmax(0,1.3fr)_repeat(2,72px)_40px] gap-2 px-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500 lg:grid">
                       <span>Sub category</span>
                       <span>Projects</span>
                       <span>Retention</span>
-                      <span>Price var.</span>
                       <span>Active</span>
                       <span />
                     </div>
                     {visibleTypes.map((type) => (
-                      <fieldset key={type.id} disabled={disabled} className="grid grid-cols-1 items-center gap-2 rounded-lg border border-slate-200 bg-white p-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1.3fr)_repeat(3,72px)_40px]">
+                      <fieldset key={type.id} disabled={disabled} className="grid grid-cols-1 items-center gap-2 rounded-lg border border-slate-200 bg-white p-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1.3fr)_repeat(2,72px)_40px]">
                         <div className="space-y-1">
                           <Label className="text-[11px] text-muted-foreground lg:sr-only">Sub category</Label>
                           <Input value={type.name} placeholder="e.g. SUPPLY-60%" onChange={(event) => updateType(type.id, { name: event.target.value.toUpperCase(), code: event.target.value.toUpperCase() })} aria-label="Sub category name" />
@@ -272,10 +264,9 @@ export function BillCategoriesEditor({
                           <ProjectScopePicker value={type.projectIds} projects={lookups.projects} onChange={(projectIds) => updateType(type.id, { projectIds })} disabled={disabled} />
                         </div>
                         <ToggleCell label="Retention bill" checked={type.isRetentionBill} onChange={(value) => updateType(type.id, { isRetentionBill: value })} />
-                        <ToggleCell label="Price variation" checked={type.isPriceVariation} onChange={(value) => updateType(type.id, { isPriceVariation: value })} />
                         <ToggleCell label="Active" checked={type.active} onChange={(value) => updateType(type.id, { active: value })} />
                         {!disabled ? (
-                          <Button type="button" variant="ghost" size="icon" aria-label={`Delete sub category ${type.name}`} onClick={() => deleteType(type)} className="justify-self-end">
+                          <Button type="button" variant="ghost" size="icon" aria-label={`Delete sub category ${type.name}`} onClick={() => setDeleting({ type })} className="justify-self-end">
                             <Trash2 className="h-4 w-4 text-rose-600" />
                           </Button>
                         ) : (
@@ -290,6 +281,20 @@ export function BillCategoriesEditor({
           </CardContent>
         </Card>
       </div>
+
+      <ConfirmDialog
+        open={deleting !== null}
+        onOpenChange={(open) => !open && setDeleting(null)}
+        title={deletingTitle}
+        description="Bills already saved keep the name. Nothing is removed until you press Save settings."
+        confirmLabel="Delete"
+        destructive
+        onConfirm={() => {
+          if (!deleting) return;
+          if ('category' in deleting) deleteCategory(deleting.category);
+          else deleteType(deleting.type);
+        }}
+      />
     </div>
   );
 }

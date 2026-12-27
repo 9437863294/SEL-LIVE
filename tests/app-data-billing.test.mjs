@@ -48,7 +48,9 @@ test('client bills: what is outstanding, overdue and held, as the register shows
   assert.equal(at.paid.outstanding, 0, 'a settled bill owes nothing, whatever paise are left');
   assert.equal(at.paid.days_left, undefined);
   assert.equal(at.held.status, 'Held as retention');
-  assert.equal(moneyTotals(source('client_bills'), rows).outstanding, 2000);
+  assert.deepEqual([at.far.raised, at.far.outstanding, at.far.days_left], ['No', 0, undefined], 'a bill the client has not been sent is not owed yet');
+  assert.equal(at.late.raised, 'Yes');
+  assert.equal(moneyTotals(source('client_bills'), rows).outstanding, 1000);
   const overdue = findRows(source('client_bills'), rows, { filters: [{ field: 'days_left', test: 'to', values: ['-1'] }] });
   assert.deepEqual(ids(overdue), ['late']);
 });
@@ -58,7 +60,7 @@ test('client bills: only the projects granted, and none without a grant', async 
   assert.deepEqual(ids(await ask('client_bills', BILLS, rights, { projectIds: ['p2'] })), ['far']);
   assert.deepEqual(await ask('client_bills', BILLS, rights), []);
   assert.deepEqual(await ask('client_bills', BILLS, { 'Bill Tracking': ['View Module'], 'Bill Tracking.All Projects': ['View'] }), [], 'the module without Bills');
-  assert.deepEqual(await ask('client_bills', BILLS, { 'Bill Tracking': ['View Module'], 'Bill Tracking.Bills.p1': ['View'] }, { projectIds: ['p1'] }), [], 'the module asks for Bills app-wide, then for the project');
+  assert.deepEqual(await ask('client_bills', BILLS, { 'Bill Tracking': ['View Module'], 'Bill Tracking.Bills.p1': ['View'] }, { projectIds: ['p1', 'p2'] }).then(ids), ['held', 'late', 'paid'], 'a grant for one project shows that project, and no other');
 });
 
 test('client bills: named on the next step, a person sees the bills waiting for them and no others', async () => {

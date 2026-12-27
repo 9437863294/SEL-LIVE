@@ -9,6 +9,9 @@
  * A control showing a filter that is set is outlined, so a filtered list is obvious at a glance; the
  * filters behind "More filters" show as removable chips under the row. On a phone the dropdowns fold
  * behind a "Filters (n)" button.
+ *
+ * `compact` is the Bill Tracking filter bar: everything on one line at 1440px, and on a phone the
+ * search box and the square buttons only, the dropdowns being in the drawer the filter button opens.
  */
 
 import { useState } from 'react';
@@ -40,6 +43,16 @@ export function DrawerSelect({ label, value, onChange, options, placeholder = 'A
           ))}
         </SelectContent>
       </Select>
+    </div>
+  );
+}
+
+/** Any other control in a "More filters" drawer, labelled like the rest. */
+export function DrawerField({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="min-w-0 space-y-1.5">
+      <Label className="text-xs font-medium text-slate-700">{label}</Label>
+      {children}
     </div>
   );
 }
@@ -130,20 +143,23 @@ export function ToolbarSelect({
   );
 }
 
-/** A date control that names itself, same height and frame as the dropdowns. */
-export function ToolbarDate({ label, value, onChange, className }: { label: string; value: string; onChange: (value: string) => void; className?: string }) {
+/**
+ * A date control that names itself, same height and frame as the dropdowns. `active` false for a date
+ * that only stands at its default (today): not outlined, and nothing to clear.
+ */
+export function ToolbarDate({ label, value, onChange, className, active = Boolean(value) }: { label: string; value: string; onChange: (value: string) => void; className?: string; active?: boolean }) {
   return (
     <label
       className={cn(
         'flex h-9 w-full items-center gap-1.5 rounded-md border border-input bg-white px-2.5 text-sm shadow-sm focus-within:border-emerald-500 focus-within:ring-2 focus-within:ring-emerald-500/20 sm:w-auto',
-        value && 'border-emerald-400 bg-emerald-50',
+        active && 'border-emerald-400 bg-emerald-50',
         className,
       )}
     >
       <CalendarRange className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="shrink-0 text-muted-foreground">{label}:</span>
       <input type="date" value={value} onChange={(event) => onChange(event.target.value)} aria-label={label} className="min-w-0 flex-1 bg-transparent font-medium outline-none" />
-      {value ? (
+      {active ? (
         <button type="button" aria-label={`Clear ${label}`} onClick={(event) => {
             event.preventDefault();
             onChange('');
@@ -175,6 +191,7 @@ export function BtToolbar({
   activeCount = 0,
   onClear,
   framed = true,
+  compact = false,
 }: {
   search?: React.ReactNode;
   controls?: React.ReactNode;
@@ -185,8 +202,50 @@ export function BtToolbar({
   onClear?: () => void;
   /** False inside a card that already frames it: no border, fill or padding of its own. */
   framed?: boolean;
+  /** One line, with square buttons: `controls` are not shown on a phone, so the page's drawer must hold them too. */
+  compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const chipRow = chips.length ? (
+    <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2">
+      <span className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Also filtered by</span>
+      {chips.map((chip) => (
+        <span key={chip.key} className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 py-0.5 pl-2.5 pr-1 text-xs text-emerald-900">
+          <span className="shrink-0 text-emerald-700/80">{chip.label}:</span>
+          <span className="max-w-[14rem] truncate font-medium" title={chip.value}>
+            {chip.value}
+          </span>
+          <button type="button" onClick={chip.onRemove} aria-label={`Remove ${chip.label} filter`} className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full hover:bg-emerald-200">
+            <X className="h-3 w-3" />
+          </button>
+        </span>
+      ))}
+    </div>
+  ) : null;
+  if (compact) {
+    return (
+      <section className={cn(framed && 'rounded-xl border border-slate-200 bg-white/90 p-2.5 shadow-sm', 'print:hidden')} aria-label="Filters">
+        <div className="flex items-start gap-2">
+          {/* The dropdowns are laid out beside the search box itself (`contents`), so they only move to
+              a second line one by one, where the screen is too narrow for all of them. */}
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:flex-wrap">
+            {search}
+            {controls ? <div className="hidden sm:contents">{controls}</div> : null}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {summary ? <span className="mr-1 whitespace-nowrap text-xs font-medium text-slate-500">{summary}</span> : null}
+            {onClear && activeCount > 0 ? (
+              <Button type="button" variant="ghost" size="sm" className="h-9 w-9 shrink-0 p-0 text-muted-foreground" onClick={onClear} aria-label="Clear all filters" title="Clear all filters">
+                <X className="h-4 w-4" />
+              </Button>
+            ) : null}
+            {actions}
+          </div>
+        </div>
+        {chipRow}
+      </section>
+    );
+  }
   return (
     <section className={cn(framed && 'rounded-xl border border-slate-200 bg-white/90 p-2.5 shadow-sm', 'print:hidden')} aria-label="Filters">
       <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
@@ -214,20 +273,7 @@ export function BtToolbar({
           </div>
         ) : null}
       </div>
-      {chips.length ? (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2">
-          <span className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Also filtered by</span>
-          {chips.map((chip) => (
-            <span key={chip.key} className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 py-0.5 pl-2.5 pr-1 text-xs text-emerald-900">
-              <span className="text-emerald-700/80">{chip.label}:</span>
-              <span className="max-w-[14rem] truncate font-medium">{chip.value}</span>
-              <button type="button" onClick={chip.onRemove} aria-label={`Remove ${chip.label} filter`} className="flex h-4 w-4 items-center justify-center rounded-full hover:bg-emerald-200">
-                <X className="h-3 w-3" />
-              </button>
-            </span>
-          ))}
-        </div>
-      ) : null}
+      {chipRow}
     </section>
   );
 }

@@ -17,6 +17,7 @@
 import Link from 'next/link';
 import { CheckCircle2, ClipboardCheck, Plus, ReceiptIndianRupee, Scale } from 'lucide-react';
 
+import { ClampedText } from '@/components/shared/clamped-text';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { PageHeader } from '@/components/shared/page-header';
@@ -28,10 +29,10 @@ import { cn } from '@/lib/utils';
 
 import { btFetch, useBt, useBtQuery, useLookups, useWorkflowActor } from './bt-client';
 import { certificationBlocked } from '@/lib/bill-tracking/workflow';
-import { BillFilterBar, useUrlFilters } from './bt-filters';
+import { BillFilterBar, useAppliedFilters, useUrlFilters, type FilterScope } from './bt-filters';
 import { BtTable, Pager, type BtColumn } from './bt-table';
 import { ToolbarSelect } from './bt-toolbar';
-import { Amount, BT_TAB, BT_TABS_LIST, BtEmpty, BtError, BtLoading, CertificationBadge, ExportMenu, StatStrip, TransactionTypeBadge, dateText, type ExportColumn, TruncatedText } from './bt-ui';
+import { Amount, BT_TAB, BT_TABS_LIST, BtEmpty, BtError, BtLoading, CertificationBadge, ExportMenu, RunningNumber, ShortDate, StatStrip, TransactionTypeText, TruncatedText, type ExportColumn } from './bt-ui';
 import type { BillRow } from './bill-register';
 
 export type RegisterView = 'raised' | 'certified' | 'compare';
@@ -85,12 +86,16 @@ const COMPARE_FILTERS = [
   { value: 'pending', label: 'Note pending' },
 ];
 
+/** The certification filter is a control of the page's own, and bills not yet raised are never listed here. */
+const SCOPE: FilterScope = { hide: ['cert', 'raised'] };
+
 export default function CertificationRegister({ view }: { view: 'certified' | 'compare' }) {
   const lookups = useLookups();
   const { can } = useBt();
   const { toast } = useToast();
   const actor = useWorkflowActor();
   const filters = useUrlFilters();
+  const applied = useAppliedFilters(filters, SCOPE);
   const compare = view === 'compare';
   // The comparison only makes sense for certified bills, so it never shows the ones still awaiting.
   const cert = filters.get('cert') || (compare ? 'certified' : '');
@@ -109,62 +114,70 @@ export default function CertificationRegister({ view }: { view: 'certified' | 'c
     mobile: 'title',
     sortKey: 'gstInvoiceNumber',
     cell: (row) => (
-      <div className="min-w-0">
+      <span className="inline-flex flex-wrap items-baseline gap-x-2">
         <Link href={`/bill-tracking/bills/${row.id}?tab=certification`} className={row.gstInvoiceNumber ? 'whitespace-nowrap font-medium text-emerald-700 hover:underline' : 'font-medium text-slate-500 hover:underline'}>
           {row.gstInvoiceNumber || 'NA'}
         </Link>
-        <div className="flex flex-wrap items-center gap-1">
-          <TransactionTypeBadge type={row.transactionType} />
-        </div>
-      </div>
+        <span className="sm:hidden">
+          <TransactionTypeText type={row.transactionType} />
+        </span>
+      </span>
     ),
     total: 'Total',
   };
   const shared: BtColumn<CertificationRow>[] = [
-    { key: 'bill', header: 'Bill no.', label: 'Bill no.', sortKey: 'billSerialNumber', cell: (row) => <TruncatedText text={row.billSerialNumber} className="max-w-[150px] text-xs text-slate-600" /> },
-    { key: 'date', header: 'Bill date', sortKey: 'billDate', defaultHidden: compare, cell: (row) => <span className="whitespace-nowrap">{dateText(row.billDate)}</span> },
-    { key: 'project', header: 'Project', sortKey: 'projectNameSnapshot', cell: (row) => <TruncatedText text={row.projectNameSnapshot} className="max-w-[180px]" /> },
-    { key: 'state', header: 'Certification', mobile: 'detail', cell: (row) => <CertificationBadge state={row.cert.state} /> },
-    { key: 'certDate', header: 'Certified', sortKey: 'certifiedDate', defaultHidden: compare, cell: (row) => <span className="whitespace-nowrap">{dateText(row.certification?.certifiedDate)}</span> },
-    { key: 'reference', header: 'Certificate ref', defaultHidden: compare, cell: (row) => row.certification?.reference || '—' },
+    { key: 'txn', header: 'Type', mobile: 'omit', cell: (row) => <TransactionTypeText type={row.transactionType} /> },
+    { key: 'bill', header: 'Bill no.', sortKey: 'billSerialNumber', defaultHidden: true, mobile: 'more', cell: (row) => <RunningNumber text={row.billSerialNumber} className="text-xs text-slate-600" /> },
+    { key: 'date', header: 'Bill date', sortKey: 'billDate', defaultHidden: true, mobile: 'more', cell: (row) => <ShortDate value={row.billDate} /> },
+    { key: 'project', header: 'Project', sortKey: 'projectNameSnapshot', mobile: 'detail', className: 'sm:min-w-[7.5rem]', cell: (row) => <ClampedText text={row.projectNameSnapshot} lines={2} /> },
+    { key: 'state', header: 'Certification', defaultHidden: compare, mobile: 'detail', cell: (row) => <CertificationBadge state={row.cert.state} /> },
+    { key: 'certDate', header: 'Certified on', sortKey: 'certifiedDate', sortType: 'date', defaultHidden: compare, mobile: 'detail', cell: (row) => <ShortDate value={row.certification?.certifiedDate} /> },
+    { key: 'reference', header: 'Certificate ref', defaultHidden: true, mobile: 'more', cell: (row) => <TruncatedText text={row.certification?.reference} className="max-w-[140px]" /> },
   ];
   const actions: BtColumn<CertificationRow> = {
     key: 'actions',
     header: '',
     label: 'Actions',
-    mobile: 'omit',
+    pinned: true,
+    mobile: 'actions',
     align: 'right',
-    cell: (row) => (
-      <div className="flex justify-end gap-1">
-        {row.cert.state === 'adjustment_pending' && can('Bills', 'Add') ? (
-          <Button asChild size="sm" variant="outline" className="h-7 border-violet-300 px-2 text-xs text-violet-800">
-            <Link href={matchNoteHref(row)}>Raise note</Link>
-          </Button>
-        ) : null}
-        {certificationBlocked(row, lookups.config.settings, actor) === null ? (
-          <Button asChild size="sm" variant={row.certification ? 'ghost' : 'outline'} className="h-7 px-2 text-xs">
-            <Link href={`/bill-tracking/bills/${row.id}/certify`}>{row.certification ? 'Edit' : 'Certify'}</Link>
-          </Button>
-        ) : null}
-      </div>
-    ),
+    cell: (row) => {
+      const raise = row.cert.state === 'adjustment_pending' && can('Bills', 'Add', row.projectId);
+      const certify = certificationBlocked(row, lookups.config.settings, actor) === null;
+      if (!raise && !certify) return null;
+      return (
+        <div className="flex justify-end gap-1">
+          {raise ? (
+            <Button asChild size="sm" variant="outline" className="h-7 border-violet-300 px-1.5 text-xs text-violet-800 max-sm:h-9 max-sm:px-3">
+              <Link href={matchNoteHref(row)}>Raise note</Link>
+            </Button>
+          ) : null}
+          {certify ? (
+            <Button asChild size="sm" variant={row.certification ? 'ghost' : 'outline'} className="h-7 px-1.5 text-xs max-sm:h-9 max-sm:px-3">
+              <Link href={`/bill-tracking/bills/${row.id}/certify`}>{row.certification ? 'Edit' : 'Certify'}</Link>
+            </Button>
+          ) : null}
+        </div>
+      );
+    },
   };
   const certifiedOnly = (row: CertificationRow, value: (certification: NonNullable<Bill['certification']>) => number, className?: string) =>
-    row.certification ? <Amount value={value(row.certification)} signed className={className} /> : <span className="text-muted-foreground">—</span>;
+    row.certification ? <Amount value={value(row.certification)} whole signed className={className} /> : <span className="text-muted-foreground">—</span>;
 
   const columns: BtColumn<CertificationRow>[] = compare
     ? [
         billColumn,
         ...shared,
-        { key: 'raisedNet', header: 'Raised net', align: 'right', sortKey: 'raisedNet', cell: (row) => <Amount value={row.cert.raisedNet} signed />, total: <Amount value={totals?.raisedNetCertified} signed /> },
-        { key: 'certifiedNet', header: 'Certified net', align: 'right', sortKey: 'certifiedNet', cell: (row) => <Amount value={row.cert.certifiedNet} signed />, total: <Amount value={totals?.certifiedNet} signed /> },
+        { key: 'raisedNet', header: 'Raised net', align: 'right', sortKey: 'raisedNet', mobile: 'detail', cell: (row) => <Amount value={row.cert.raisedNet} whole signed />, total: <Amount value={totals?.raisedNetCertified} whole signed /> },
+        { key: 'certifiedNet', header: 'Certified net', align: 'right', sortKey: 'certifiedNet', mobile: 'detail', cell: (row) => <Amount value={row.cert.certifiedNet} whole signed />, total: <Amount value={totals?.certifiedNet} whole signed /> },
         {
           key: 'variance',
           header: 'Client change',
           align: 'right',
           sortKey: 'variance',
-          cell: (row) => <Amount value={row.cert.variance} signed className={cn((row.cert.variance ?? 0) < 0 && 'text-rose-700', (row.cert.variance ?? 0) > 0 && 'text-emerald-700')} />,
-          total: <Amount value={totals?.variance} signed />,
+          mobile: 'detail',
+          cell: (row) => <Amount value={row.cert.variance} whole signed className={cn((row.cert.variance ?? 0) < 0 && 'text-rose-700', (row.cert.variance ?? 0) > 0 && 'text-emerald-700')} />,
+          total: <Amount value={totals?.variance} whole signed />,
         },
         {
           // The part of the client's change that is deductions: the certification applies it, no note.
@@ -172,11 +185,13 @@ export default function CertificationRegister({ view }: { view: 'certified' | 'c
           header: <span title="Certified − raised total deduction. Applied by the certification itself — the bill is paid against the certified deductions, so no note is needed.">Deductions changed</span>,
           label: 'Deductions changed',
           align: 'right',
+          mobile: 'detail',
+          headerClassName: 'whitespace-normal',
           // More deducted means less to receive, so an increase reads red.
-          cell: (row) => <Amount value={row.cert.deductionChange} muted className={cn((row.cert.deductionChange ?? 0) > 0 && 'text-rose-700', (row.cert.deductionChange ?? 0) < 0 && 'text-emerald-700')} />,
-          total: <Amount value={totals?.deductionChange} />,
+          cell: (row) => <Amount value={row.cert.deductionChange} whole muted className={cn((row.cert.deductionChange ?? 0) > 0 && 'text-rose-700', (row.cert.deductionChange ?? 0) < 0 && 'text-emerald-700')} />,
+          total: <Amount value={totals?.deductionChange} whole />,
         },
-        { key: 'notes', header: 'Notes raised', align: 'right', cell: (row) => (row.cert.notesCount ? <Amount value={row.cert.notesNet} signed muted /> : <span className="text-muted-foreground">—</span>), total: <Amount value={totals?.notesNet} signed /> },
+        { key: 'notes', header: 'Notes raised', align: 'right', defaultHidden: true, mobile: 'more', cell: (row) => (row.cert.notesCount ? <Amount value={row.cert.notesNet} whole signed muted /> : <span className="text-muted-foreground">—</span>), total: <Amount value={totals?.notesNet} whole signed /> },
         {
           key: 'pending',
           header: <span title="Taxable + GST still to adjust by a credit / debit note against the bill: certified − (raised + notes). Negative is a credit note.">Note to raise</span>,
@@ -190,21 +205,21 @@ export default function CertificationRegister({ view }: { view: 'certified' | 'c
                 <CheckCircle2 className="h-3.5 w-3.5" /> Matched
               </span>
             ) : (
-              <Amount value={row.cert.pendingGross} signed className="font-semibold text-violet-700" />
+              <Amount value={row.cert.pendingGross} whole signed className="font-semibold text-violet-700" />
             ),
-          total: <Amount value={totals?.pendingGross} signed />,
+          total: <Amount value={totals?.pendingGross} whole signed />,
         },
         actions,
       ]
     : [
         billColumn,
         ...shared,
-        { key: 'certTaxable', header: 'Cert. taxable', align: 'right', cell: (row) => certifiedOnly(row, (certification) => certification.taxableAmount) },
-        { key: 'certGst', header: 'Cert. GST', align: 'right', cell: (row) => certifiedOnly(row, (certification) => certification.gstAmount) },
-        { key: 'certGross', header: 'Cert. gross', align: 'right', defaultHidden: true, cell: (row) => certifiedOnly(row, (certification) => certification.grossAmount) },
-        { key: 'certDeduction', header: 'Cert. deduction', align: 'right', cell: (row) => certifiedOnly(row, (certification) => certification.totalDeduction, 'text-slate-500') },
-        { key: 'certifiedNet', header: 'Certified net', align: 'right', sortKey: 'certifiedNet', mobile: 'aside', cell: (row) => certifiedOnly(row, (certification) => certification.netAmount, 'font-semibold'), total: <Amount value={totals?.certifiedNet} signed /> },
-        { key: 'raisedNet', header: 'Raised net', align: 'right', sortKey: 'raisedNet', cell: (row) => <Amount value={row.cert.raisedNet} signed muted />, total: <Amount value={totals?.raisedNet} signed /> },
+        { key: 'certTaxable', header: 'Cert. taxable', align: 'right', defaultHidden: true, mobile: 'more', cell: (row) => certifiedOnly(row, (certification) => certification.taxableAmount) },
+        { key: 'certGst', header: 'Cert. GST', align: 'right', defaultHidden: true, mobile: 'more', cell: (row) => certifiedOnly(row, (certification) => certification.gstAmount) },
+        { key: 'certGross', header: 'Cert. gross', align: 'right', defaultHidden: true, mobile: 'more', cell: (row) => certifiedOnly(row, (certification) => certification.grossAmount) },
+        { key: 'certDeduction', header: 'Cert. deduction', align: 'right', mobile: 'detail', headerClassName: 'whitespace-normal', cell: (row) => certifiedOnly(row, (certification) => certification.totalDeduction, 'text-slate-500') },
+        { key: 'certifiedNet', header: 'Certified net', align: 'right', sortKey: 'certifiedNet', mobile: 'aside', cell: (row) => certifiedOnly(row, (certification) => certification.netAmount, 'font-semibold'), total: <Amount value={totals?.certifiedNet} whole signed /> },
+        { key: 'raisedNet', header: 'Raised net', align: 'right', sortKey: 'raisedNet', mobile: 'detail', cell: (row) => <Amount value={row.cert.raisedNet} whole signed muted />, total: <Amount value={totals?.raisedNet} whole signed /> },
         actions,
       ];
 
@@ -244,11 +259,6 @@ export default function CertificationRegister({ view }: { view: 'certified' | 'c
       <PageHeader
         icon={compare ? Scale : ClipboardCheck}
         title="Bill Register"
-        description={
-          compare
-            ? 'Certified bills: what the client changed, the notes raised so far, and the credit / debit note still to raise where the taxable or GST differs. Changed deductions need no note — the certified ones apply to the bill.'
-            : 'What the client approved and deducts on each bill, and which bills are still awaiting certification. A certified bill is paid against its certified deductions.'
-        }
         actions={
           can('Bills', 'Add') ? (
             <Button asChild size="sm" className="gap-1.5">
@@ -264,16 +274,18 @@ export default function CertificationRegister({ view }: { view: 'certified' | 'c
       <BillFilterBar
         filters={filters}
         page={`bills-${view}`}
-        extra={<ToolbarSelect label="Certification" value={cert} onChange={(value) => filters.set({ cert: value || undefined })} options={compare ? COMPARE_FILTERS : CERTIFIED_FILTERS} allLabel="All bills" showAll={!compare} />}
+        {...SCOPE}
+        extra={<ToolbarSelect label="Certification" value={cert} onChange={(value) => filters.set({ cert: value || undefined })} options={compare ? COMPARE_FILTERS : CERTIFIED_FILTERS} allLabel="All bills" showAll={!compare} className="sm:min-w-0 sm:max-w-[14rem]" />}
         actions={
           <ExportMenu<CertificationRow>
+            compact
             loadAll
             spec={async () => ({
               title,
-              fileName: `${compare ? 'raised-vs-certified' : 'certified-bills'}-${filters.fy}`,
+              fileName: `${compare ? 'raised-vs-certified' : 'certified-bills'}-${filters.fy === 'all' ? 'all-years' : filters.fy}`,
               columns: exportColumns,
               rows: await loadAll(),
-              meta: [{ label: 'Financial year', value: filters.fy === 'all' ? 'All' : filters.fy }, ...(cert ? [{ label: 'Certification', value: [...CERTIFIED_FILTERS, ...COMPARE_FILTERS].find((option) => option.value === cert)?.label ?? cert }] : [])],
+              meta: [...applied, ...(cert ? [{ label: 'Certification', value: [...CERTIFIED_FILTERS, ...COMPARE_FILTERS].find((option) => option.value === cert)?.label ?? cert }] : [])],
               generatedBy: lookups.user.name,
             })}
           />
@@ -289,7 +301,7 @@ export default function CertificationRegister({ view }: { view: 'certified' | 'c
                   { label: 'Matched', value: totals.matched.toLocaleString('en-IN'), tone: 'text-emerald-700' },
                   { label: 'Note pending', value: totals.pending.toLocaleString('en-IN'), tone: totals.pending ? 'text-violet-700' : 'text-slate-900' },
                   { label: 'Client changed', value: <Amount value={totals.variance} compact signed />, tone: totals.variance < 0 ? 'text-rose-700' : 'text-slate-900' },
-                  { label: 'Deductions changed', value: <Amount value={totals.deductionChange} compact />, tone: totals.deductionChange > 0 ? 'text-rose-700' : 'text-slate-900', hint: 'Applied — no note' },
+                  { label: 'Deductions changed', value: <Amount value={totals.deductionChange} compact />, tone: totals.deductionChange > 0 ? 'text-rose-700' : 'text-slate-900', hint: 'Applied, no note' },
                   { label: 'Notes raised', value: <Amount value={totals.notesNet} compact signed /> },
                   { label: 'Note to raise', value: <Amount value={totals.pendingGross} compact signed />, tone: totals.pending ? 'text-violet-700' : 'text-emerald-700', hint: 'Taxable + GST' },
                 ]
@@ -312,7 +324,9 @@ export default function CertificationRegister({ view }: { view: 'certified' | 'c
         <BtTable
           rows={data?.rows ?? []}
           columns={columns}
-          storageKey={`bills-${view}`}
+          compact
+          // A new key with the new set of columns: a choice stored for the old, wide set is not brought back.
+          storageKey={`bills-${view}-2`}
           sort={{ key: sort, dir }}
           onSort={(key, nextDir) => filters.set({ sort: key, dir: nextDir })}
           rowHref={(row) => `/bill-tracking/bills/${row.id}?tab=certification`}

@@ -26,6 +26,7 @@ import {
   addDays,
   ageingBucketOf,
   ageingDays,
+  financialYearOf,
   collectionPercent,
   countedCollections,
   daysBetween,
@@ -33,6 +34,7 @@ import {
   financialYearMonths,
   isoWeekOf,
   isoWeekRange,
+  lastReceiptDate,
   monthKeyOf,
   monthRange,
   outstandingAsOf,
@@ -97,8 +99,12 @@ export interface BillFilters {
   /** Only bills with something left to collect. */
   outstandingOnly?: boolean;
   chips?: OutstandingChip[];
-  /** Legacy `TAXABLE / ADVANCE` marker filter (the PI report). */
+  /** Legacy `TAXABLE / ADVANCE` marker filter. */
   taxableOrAdvance?: string;
+  /** Proforma invoices as the PI report counts them: this marker, or a bill entered as an advance. */
+  piMarker?: string;
+  /** True: only bills raised to the client. False: only those not yet raised. */
+  raised?: boolean;
   /** Bill ids — a drill-down from a reconciliation or exception. */
   billIds?: string[];
   asOf?: string;
@@ -113,9 +119,34 @@ export interface ReportContext {
 const includesOrAll = <T>(list: readonly T[] | undefined, value: T | undefined) =>
   !list?.length || (value !== undefined && list.includes(value));
 
-/** Bills whose outstanding counts — settled, adjusted and cancelled bills owe nothing. */
+/** The value of a filter that asks for bills with none: no client, no DGM office. */
+export const NONE = 'none';
+const includesOrNone = (list: readonly string[] | undefined, value: string | undefined) => !list?.length || (value ? list.includes(value) : list.includes(NONE));
+
+/** A proforma invoice row: the marker of the old sheet, or a bill entered as an advance. */
+export const isProforma = (bill: Pick<Bill, 'taxableOrAdvance' | 'transactionType'>, marker: string): boolean => (bill.taxableOrAdvance ?? '').toUpperCase() === marker.toUpperCase() || bill.transactionType === 'advance';
+
+/**
+ * Bills whose outstanding counts — settled, adjusted and cancelled bills owe nothing, and a bill the
+ * client has not been sent is not owed yet (`unraised`, set when bills are read).
+ */
 export const isOpen = (bill: Bill): boolean =>
-  !bill.isDeleted && bill.paymentStatus !== 'received' && bill.paymentStatus !== 'adjusted' && bill.paymentStatus !== 'cancelled' && toPaise(bill.outstandingAmount) !== 0;
+  !bill.isDeleted && !bill.unraised && bill.paymentStatus !== 'received' && bill.paymentStatus !== 'adjusted' && bill.paymentStatus !== 'cancelled' && toPaise(bill.outstandingAmount) !== 0;
+
+/** The bills that count as billed: all but those not yet raised to the client. */
+export const billedOnly = <T extends Bill>(bills: readonly T[]): T[] => bills.filter((bill) => !bill.unraised);
+
+/**
+ * A bill as it stood on an earlier date: only receipts dated by then, with the received, outstanding
+ * and status they gave. Null for a bill dated later. The certification and any status set by hand count
+ * as `outstandingAsOf` has them, so the lists, the totals and the ageing report agree on the day.
+ */
+export function billAsOf(bill: Bill, asOf: string, tolerance: number): Bill | null {
+  if (bill.billDate > asOf) return null;
+  const collections = (bill.collections ?? []).filter((entry) => entry.receiptDate <= asOf);
+  const position = outstandingAsOf({ ...bill, collections }, asOf, tolerance);
+  return { ...bill, collections, totalReceived: position.received, outstandingAmount: position.outstanding, shortfallSurplus: subtractMoney(bill.netReceivable, position.received), paymentStatus: position.status, lastReceiptDate: lastReceiptDate(collections) };
+}
 
 export const billAgeingDays = (bill: Bill, context: ReportContext, basis?: AgeingBasis): number =>
   ageingDays(bill, basis ?? context.settings.defaultAgeingBasis, context.asOf);
@@ -163,8 +194,8 @@ export function filterBills(bills: readonly Bill[], filters: BillFilters, contex
     if (filters.from && bill.billDate < filters.from) return false;
     if (filters.to && bill.billDate > filters.to) return false;
     if (!includesOrAll(filters.projectIds, bill.projectId)) return false;
-    if (!includesOrAll(filters.clientIds, bill.clientId)) return false;
-    if (!includesOrAll(filters.dgmOffices, bill.dgmOffice)) return false;
+    if (!includesOrNone(filters.clientIds, bill.clientId)) return false;
+    if (!includesOrNone(filters.dgmOffices, bill.dgmOffice)) return false;
     if (!includesOrAll(filters.billTypeNames, bill.billTypeName)) return false;
     if (!includesOrAll(filters.categories, bill.billCategory)) return false;
     if (!includesOrAll(filters.transactionTypes, bill.transactionType)) return false;
@@ -173,6 +204,8 @@ export function filterBills(bills: readonly Bill[], filters: BillFilters, contex
     if (filters.targetWeek && bill.targetWeek !== filters.targetWeek) return false;
     if (filters.ownerId && bill.collectionOwnerId !== filters.ownerId) return false;
     if (filters.taxableOrAdvance && (bill.taxableOrAdvance ?? '').toUpperCase() !== filters.taxableOrAdvance.toUpperCase()) return false;
+    if (filters.piMarker && !isProforma(bill, filters.piMarker)) return false;
+    if (filters.raised !== undefined && filters.raised === Boolean(bill.unraised)) return false;
     if (filters.outstandingOnly && !isOpen(bill)) return false;
     if (filters.outstandingMin !== undefined && bill.outstandingAmount < filters.outstandingMin) return false;
     if (filters.outstandingMax !== undefined && bill.outstandingAmount > filters.outstandingMax) return false;
@@ -253,13 +286,19 @@ export interface BillTotals {
   received: number;
   outstanding: number;
   collectionPercent: number | null;
+  /** Of these bills, those not yet raised: in the amounts above, but not in `outstanding`. */
+  unraisedCount: number;
+  unraisedNet: number;
 }
 
 export function billTotals(bills: readonly Bill[]): BillTotals {
   const net = sumBy(bills, (bill) => bill.netReceivable);
   const received = sumBy(bills, (bill) => bill.totalReceived);
+  const unraised = bills.filter((bill) => bill.unraised);
   return {
     count: bills.length,
+    unraisedCount: unraised.length,
+    unraisedNet: sumBy(unraised, (bill) => bill.netReceivable),
     taxable: sumBy(bills, (bill) => bill.taxableAmount),
     gst: sumBy(bills, (bill) => bill.gstAmount),
     gross: sumBy(bills, (bill) => bill.grossAmount),
@@ -443,7 +482,7 @@ export function ageingReport(
 
   for (const bill of bills) {
     const position = outstandingAsOf(bill, context.asOf, context.settings.tolerance);
-    if (!position.included || toPaise(position.outstanding) === 0) continue;
+    if (bill.unraised || !position.included || toPaise(position.outstanding) === 0) continue;
     const bucket = ageingBucketOf(ageingDays(bill, basis, context.asOf), buckets);
     const { key, label } = dimensionOf(bill, dimension);
     const row = rows.get(key) ?? { key, label, buckets: buckets.map((b) => ({ label: b.label, amount: 0, count: 0 })), total: 0, count: 0 };
@@ -529,10 +568,13 @@ const kindSum = (bill: Bill, kinds: readonly DeductionKind[]) => sumBy(effective
  * The deduction columns read a certified bill's certified deductions, as its net does, so a month's
  * taxable + GST − deductions still comes to its net — plus what its retention bills claim, which
  * carry no taxable or GST (`retention-bill.ts`) and show as "Retention raised".
+ *
+ * `period` is a financial year or a list of months. A receipt belongs to its own month whatever year
+ * its bill is of, so "Collection in this Month" reads `receiptBills` — the bills of every year.
  */
-export function monthlySummary(bills: readonly Bill[], financialYear: string, categories: readonly Pick<BillCategoryMaster, 'id' | 'summaryColumn'>[] = []): MonthlySummaryRow[] {
+export function monthlySummary(bills: readonly Bill[], period: string | readonly string[], categories: readonly Pick<BillCategoryMaster, 'id' | 'summaryColumn'>[] = [], receiptBills: readonly Bill[] = bills): MonthlySummaryRow[] {
   const columnOf = (bill: Bill) => summaryColumnOf(bill.billCategory, categories);
-  const months = financialYearMonths(financialYear);
+  const months = monthsOf(period);
   return months.map((month) => {
     const { from, to } = monthRange(month);
     const inMonth = bills.filter((bill) => !bill.isDeleted && bill.billDate >= from && bill.billDate <= to);
@@ -544,7 +586,7 @@ export function monthlySummary(bills: readonly Bill[], financialYear: string, ca
     const net = sumBy(inMonth, (bill) => bill.netReceivable);
     const netReceived = sumBy(inMonth, (bill) => bill.totalReceived);
     const collectionInMonth = sumMoney(
-      bills
+      receiptBills
         .filter((bill) => !bill.isDeleted)
         .flatMap((bill) => countedCollections(bill.collections ?? []).filter((entry) => entry.receiptDate >= from && entry.receiptDate <= to).map((entry) => entry.amount)),
     );
@@ -579,6 +621,22 @@ export function monthlySummary(bills: readonly Bill[], financialYear: string, ca
       billCount: inMonth.length,
     };
   });
+}
+
+/** The months of a financial year, or the months given. */
+const monthsOf = (period: string | readonly string[]): readonly string[] => (typeof period === 'string' ? financialYearMonths(period) : period);
+
+/** Every month from one to another, both included ("2025-04" … "2026-12"). */
+export function monthsBetween(from: string, to: string): string[] {
+  const months: string[] = [];
+  for (let month = from; month <= to && months.length < 600; month = monthKeyOf(addDays(monthRange(month).to, 1))) months.push(month);
+  return months;
+}
+
+/** The months a report over every year covers: from the first bill's financial year to the date it is read. */
+export function monthsOfEveryYear(bills: readonly Bill[], asOf: string): string[] {
+  const years = [...new Set([...bills.map((bill) => financialYearOf(bill.billDate)), financialYearOf(asOf)])].filter(Boolean).sort();
+  return monthsBetween(financialYearMonths(years[0])[0], monthKeyOf(asOf));
 }
 
 export function sumMonthlyRows(rows: readonly MonthlySummaryRow[]): Omit<MonthlySummaryRow, 'month' | 'from' | 'to'> {
@@ -647,7 +705,7 @@ export function retentionStatusOf(deducted: number, released: number, options: {
 export function retentionReport(bills: readonly Bill[], releases: readonly RetentionRelease[], context: ReportContext): { rows: RetentionRow[]; totals: { deducted: number; released: number; balance: number; dueThisMonth: number; overdue: number } } {
   const byProject = new Map<string, RetentionRow & { disputed: boolean }>();
   for (const bill of bills) {
-    if (bill.isDeleted || toPaise(bill.retentionDeducted) === 0) continue;
+    if (bill.isDeleted || bill.unraised || toPaise(bill.retentionDeducted) === 0) continue;
     const row = byProject.get(bill.projectId) ?? {
       projectId: bill.projectId,
       projectName: bill.projectNameSnapshot,
@@ -717,6 +775,49 @@ export function retentionReport(bills: readonly Bill[], releases: readonly Reten
   };
 }
 
+/**
+ * What is still held on each bill: its retention less the releases that name it — and nothing once the
+ * project's releases together cover all the project holds, since most releases name no bill.
+ */
+export function retentionStillHeld(bills: readonly Bill[], releases: readonly RetentionRelease[]): (bill: Bill) => number {
+  const active = releases.filter((release) => release.status === 'active');
+  const onBill = new Map<string, number>();
+  const onProject = new Map<string, number>();
+  for (const release of active) {
+    if (release.againstBillId) onBill.set(release.againstBillId, sumMoney([onBill.get(release.againstBillId) ?? 0, release.amount]));
+    onProject.set(release.projectId, sumMoney([onProject.get(release.projectId) ?? 0, release.amount]));
+  }
+  const heldByProject = new Map<string, number>();
+  for (const bill of bills) if (!bill.isDeleted) heldByProject.set(bill.projectId, sumMoney([heldByProject.get(bill.projectId) ?? 0, bill.retentionDeducted ?? 0]));
+  return (bill) => {
+    if (toPaise(subtractMoney(heldByProject.get(bill.projectId) ?? 0, onProject.get(bill.projectId) ?? 0)) <= 0) return 0;
+    return Math.max(0, subtractMoney(bill.retentionDeducted ?? 0, onBill.get(bill.id) ?? 0));
+  };
+}
+
+/**
+ * The releases that belong to a view narrowed to some bills (one client, one category). A release that
+ * names a bill goes with it. One recorded for the project as a whole goes along only when every bill of
+ * the project holding retention is in view; otherwise there is no saying which bills it was for, and it
+ * is counted in `leftOut` so the screen can say so.
+ */
+export function releasesInView(releases: readonly RetentionRelease[], inView: readonly Bill[], every: readonly Bill[]): { releases: RetentionRelease[]; leftOut: number } {
+  const shown = new Set(inView.map((bill) => bill.id));
+  const partly = new Set(every.filter((bill) => !bill.isDeleted && toPaise(bill.retentionDeducted) !== 0 && !shown.has(bill.id)).map((bill) => bill.projectId));
+  const projects = new Set(inView.map((bill) => bill.projectId));
+  const known = new Set(every.map((bill) => bill.id));
+  const kept: RetentionRelease[] = [];
+  let leftOut = 0;
+  for (const release of releases) {
+    if (release.status !== 'active') continue;
+    if (release.againstBillId && known.has(release.againstBillId)) {
+      if (shown.has(release.againstBillId)) kept.push(release);
+    } else if (!partly.has(release.projectId)) kept.push(release);
+    else if (projects.has(release.projectId)) leftOut = sumMoney([leftOut, release.amount]);
+  }
+  return { releases: kept, leftOut };
+}
+
 /* ── collections over time, targets, forecast ────────────────────────────── */
 
 export interface CollectionLine {
@@ -767,17 +868,21 @@ export interface MonthlyFlowPoint {
   outstanding: number;
 }
 
-/** Billing vs collection vs outstanding per FY month — the dashboard's main chart. */
-export function monthlyFlow(bills: readonly Bill[], financialYear: string, context: ReportContext): MonthlyFlowPoint[] {
-  return financialYearMonths(financialYear).map((month) => {
+/**
+ * Billing vs collection vs outstanding per month — the dashboard's main chart. `period` is a financial
+ * year or a list of months. What was collected in a month, and what was owed at its end, do not depend
+ * on the year of the bill: both read `everyBill`.
+ */
+export function monthlyFlow(bills: readonly Bill[], period: string | readonly string[], context: ReportContext, everyBill: readonly Bill[] = bills): MonthlyFlowPoint[] {
+  return monthsOf(period).map((month) => {
     const { from, to } = monthRange(month);
     const pointDate = to > context.asOf ? context.asOf : to;
     const future = from > context.asOf;
     return {
       month,
       billing: sumBy(bills.filter((bill) => !bill.isDeleted && bill.billDate >= from && bill.billDate <= to), (bill) => bill.netReceivable),
-      collection: sumBy(collectionLines(bills, from, to), (line) => line.amount),
-      outstanding: future ? 0 : sumBy(bills, (bill) => outstandingAsOf(bill, pointDate, context.settings.tolerance).outstanding),
+      collection: sumBy(collectionLines(everyBill, from, to), (line) => line.amount),
+      outstanding: future ? 0 : sumBy(billedOnly(everyBill), (bill) => outstandingAsOf(bill, pointDate, context.settings.tolerance).outstanding),
     };
   });
 }
@@ -831,7 +936,7 @@ export interface ForecastItem {
 }
 
 export interface ForecastWindow {
-  key: 'next7' | 'thisWeek' | 'nextWeek' | 'thisMonth' | 'nextMonth';
+  key: 'overdue' | 'next7' | 'thisWeek' | 'nextWeek' | 'thisMonth' | 'nextMonth';
   label: string;
   from: string;
   to: string;
@@ -861,16 +966,21 @@ export function forecastItems(bills: readonly Bill[]): ForecastItem[] {
   });
 }
 
+/**
+ * The forecast by window. Each starts at `asOf`: money due before then has not come, so it is counted
+ * apart as overdue rather than as expected this week or month.
+ */
 export function forecastWindows(items: readonly ForecastItem[], asOf: string): ForecastWindow[] {
   const thisWeek = isoWeekRange(isoWeekOf(asOf)) as { from: string; to: string };
   const nextWeek = isoWeekRange(isoWeekOf(addDays(thisWeek.to, 1))) as { from: string; to: string };
   const thisMonth = monthRange(monthKeyOf(asOf));
   const nextMonth = monthRange(monthKeyOf(addDays(thisMonth.to, 1)));
   const windows: Omit<ForecastWindow, 'amount' | 'count' | 'bySource'>[] = [
+    { key: 'overdue', label: 'Overdue, no new date', from: '', to: addDays(asOf, -1) },
     { key: 'next7', label: 'Next 7 days', from: asOf, to: addDays(asOf, 6) },
-    { key: 'thisWeek', label: 'This week', ...thisWeek },
+    { key: 'thisWeek', label: 'This week', from: asOf, to: thisWeek.to },
     { key: 'nextWeek', label: 'Next week', ...nextWeek },
-    { key: 'thisMonth', label: 'This month', ...thisMonth },
+    { key: 'thisMonth', label: 'This month', from: asOf, to: thisMonth.to },
     { key: 'nextMonth', label: 'Next month', ...nextMonth },
   ];
   return windows.map((window) => {
@@ -929,13 +1039,15 @@ export interface ExceptionItem {
  * record, never an estimate: a mismatch the import recorded, a receipt still in draft, a commitment
  * date that has passed, and so on.
  */
-export function exceptionItems(bills: readonly Bill[], context: ReportContext, notesByBill?: ReadonlyMap<string, readonly Bill[]>): ExceptionItem[] {
+export function exceptionItems(bills: readonly Bill[], context: ReportContext, notesByBill?: ReadonlyMap<string, readonly Bill[]>, heldOn: (bill: Bill) => number = (bill) => bill.retentionDeducted): ExceptionItem[] {
   const items: ExceptionItem[] = [];
   const { asOf, settings } = context;
   const base = (bill: Bill) => ({ billId: bill.id, projectName: bill.projectNameSnapshot, billSerialNumber: bill.billSerialNumber, gstInvoiceNumber: bill.gstInvoiceNumber });
   for (const bill of bills) {
-    if (bill.isDeleted) continue;
-    const open = isOpen(bill);
+    // A bill the client has not been sent is still being prepared: nothing about it is overdue or missing.
+    if (bill.isDeleted || bill.unraised) continue;
+    // Money is chased only where it is owed to SEL: a credit note not yet set off owes the client.
+    const open = isOpen(bill) && bill.outstandingAmount > 0;
     if (bill.netMismatch && !bill.netMismatch.resolvedAt) {
       items.push({ kind: 'net_mismatch', ...base(bill), amount: subtractMoney(bill.netMismatch.imported, bill.netMismatch.calculated), detail: `Imported ${bill.netMismatch.imported} vs calculated ${bill.netMismatch.calculated}` });
     }
@@ -973,8 +1085,9 @@ export function exceptionItems(bills: readonly Bill[], context: ReportContext, n
         items.push({ kind: 'certification_note_pending', ...base(bill), amount: summary.pendingGross ?? 0, detail: `Certified taxable + GST ${bill.certification.grossAmount} vs raised ${bill.grossAmount}${summary.notesCount ? ` and ${summary.notesCount} note(s)` : ''}` });
       }
     }
-    if (bill.retentionExpectedReleaseDate && bill.retentionExpectedReleaseDate < asOf && toPaise(bill.retentionDeducted) > 0) {
-      items.push({ kind: 'retention_overdue', ...base(bill), amount: bill.retentionDeducted, detail: `Release expected ${bill.retentionExpectedReleaseDate}` });
+    const held = heldOn(bill);
+    if (bill.retentionExpectedReleaseDate && bill.retentionExpectedReleaseDate < asOf && toPaise(held) > 0) {
+      items.push({ kind: 'retention_overdue', ...base(bill), amount: held, detail: `Release expected ${bill.retentionExpectedReleaseDate}` });
     }
   }
   return items;
@@ -1029,20 +1142,28 @@ export interface DashboardKpis extends BillTotals {
   collectionThisMonth: number;
 }
 
-export function dashboardKpis(bills: readonly Bill[], releases: readonly RetentionRelease[], context: ReportContext): DashboardKpis {
-  const totals = billTotals(bills);
+/**
+ * `bills` are those billed in the period: what was billed, deducted and collected on them. What is owed
+ * now — outstanding, overdue, promises, the retention balance — is read over `position`, and what came in
+ * this month over `everyBill`: neither depends on the year a bill was dated in.
+ */
+export function dashboardKpis(bills: readonly Bill[], releases: readonly RetentionRelease[], context: ReportContext, across: { position?: readonly Bill[]; everyBill?: readonly Bill[] } = {}): DashboardKpis {
+  const position = across.position ?? bills;
+  const everyBill = across.everyBill ?? position;
+  const totals = { ...billTotals(bills), outstanding: billTotals(position).outstanding };
   const released = sumBy(releases.filter((release) => release.status === 'active'), (release) => release.amount);
   const week = isoWeekRange(isoWeekOf(context.asOf)) as { from: string; to: string };
   const month = monthRange(monthKeyOf(context.asOf));
-  const open = bills.filter(isOpen);
+  const open = position.filter(isOpen);
   return {
     ...totals,
     retentionReleased: released,
-    retentionBalance: subtractMoney(totals.retention, released),
+    retentionBalance: subtractMoney(sumBy(billedOnly(everyBill), (bill) => bill.retentionDeducted), released),
     overdue: sumBy(open.filter((bill) => isOverdue(bill, context.asOf)), (bill) => bill.outstandingAmount),
-    promisedThisWeek: sumBy(open.filter((bill) => bill.nextCommitmentDate && bill.nextCommitmentDate >= week.from && bill.nextCommitmentDate <= week.to), (bill) => bill.nextCommitmentAmount ?? 0),
+    // From today: a promise for a day already gone is a missed one, counted beside it.
+    promisedThisWeek: sumBy(open.filter((bill) => bill.nextCommitmentDate && bill.nextCommitmentDate >= context.asOf && bill.nextCommitmentDate <= week.to), (bill) => bill.nextCommitmentAmount ?? 0),
     missedCommitments: open.filter((bill) => commitmentMissed(bill, context.asOf)).length,
-    collectionThisMonth: sumBy(collectionLines(bills, month.from, month.to), (line) => line.amount),
+    collectionThisMonth: sumBy(collectionLines(everyBill, month.from, month.to), (line) => line.amount),
   };
 }
 

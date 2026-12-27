@@ -100,6 +100,8 @@ export interface Lookups {
   gstSetup: RegistrationSetup;
   dgmOffices: string[];
   permissions: Record<string, string[]>;
+  /** Rights held on some projects only: resource → action → those projects. Any other right covers all of `projects`. */
+  onProjects?: Record<string, Record<string, string[]>>;
   allProjects: boolean;
   today: string;
   currentFy: string;
@@ -115,8 +117,11 @@ interface LookupState {
   loading: boolean;
   error: string | null;
   reload: () => Promise<void>;
-  /** Server-resolved permission check (project scope already applied to the lists). */
-  can: (resource: string, action: string) => boolean;
+  /**
+   * Server-resolved permission check. Without a project: allowed on any of them (a menu entry, a new
+   * record). For something of one project — a bill's Edit — give the project.
+   */
+  can: (resource: string, action: string, projectId?: string) => boolean;
 }
 
 const LookupContext = createContext<LookupState | null>(null);
@@ -154,7 +159,12 @@ export function BillTrackingProvider({ children }: { children: React.ReactNode }
       loading,
       error,
       reload,
-      can: (resource, action) => Boolean(lookups?.permissions[resource]?.includes(action)),
+      can: (resource, action, projectId) => {
+        if (!lookups?.permissions[resource]?.includes(action)) return false;
+        if (projectId === undefined) return true;
+        const only = lookups.onProjects?.[resource]?.[action];
+        return only ? only.includes(projectId) : lookups.allProjects || lookups.projects.some((project) => project.id === projectId);
+      },
     }),
     [lookups, loading, error, reload],
   );
@@ -170,7 +180,7 @@ export function useBt(): LookupState {
 /** The signed-in user for the shared workflow rules (`workflow.ts`): who they are and what their roles allow. */
 export function useWorkflowActor(): WorkflowActor {
   const { lookups, can } = useBt();
-  return { userId: lookups?.user.id ?? '', can: (resource, action) => can(resource, action) };
+  return { userId: lookups?.user.id ?? '', can: (resource, action, projectId) => can(resource, action, projectId) };
 }
 
 /** The workflow as configured once loaded, else undefined (read as the default) — safe outside the shell. */

@@ -124,6 +124,7 @@ const MATCHERS = {
   '!=': (field, value) => field !== undefined && field !== value,
   in: (field, values) => values.includes(field),
   'array-contains': (field, value) => Array.isArray(field) && field.includes(value),
+  'array-contains-any': (field, values) => Array.isArray(field) && field.some((entry) => values.includes(entry)),
   '>=': (field, value) => field !== undefined && field !== null && field >= value,
   '>': (field, value) => field !== undefined && field !== null && field > value,
   '<': (field, value) => field !== undefined && field !== null && field < value,

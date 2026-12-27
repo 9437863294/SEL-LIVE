@@ -96,5 +96,30 @@ export function releasedByReceipt(bill: { retentionClaimed?: number | null; cert
   return roundMoney((amount * claim) / bill.netReceivable);
 }
 
+/**
+ * What each receipt on a retention bill releases, worked out together: after every receipt, the retention
+ * released is the claim in the proportion paid so far, and never more than the claim. A bill paid in full
+ * has released the whole claim however its receipts, deductions or certification came to change since.
+ * Receipts count by date; `receipts` are the verified ones.
+ */
+export function releasesOfReceipts(
+  bill: { retentionClaimed?: number | null; certification?: Pick<BillCertification, 'retentionClaimed'> | null; netReceivable: number },
+  receipts: readonly { collectionId: string; receiptDate: string; amount: number }[],
+): Map<string, number> {
+  const claim = toPaise(effectiveRetentionClaim(bill));
+  const net = toPaise(bill.netReceivable);
+  const released = new Map<string, number>();
+  let received = 0;
+  let sofar = 0;
+  for (const receipt of [...receipts].sort((a, b) => a.receiptDate.localeCompare(b.receiptDate) || a.collectionId.localeCompare(b.collectionId))) {
+    received += toPaise(receipt.amount);
+    // Without a claim (an old bill) or with nothing to pay, a receipt releases what was received.
+    const upTo = claim > 0 && net > 0 ? Math.max(0, Math.min(claim, Math.round((received * claim) / net))) : received;
+    released.set(receipt.collectionId, roundMoney((upTo - sofar) / 100));
+    sofar = upTo;
+  }
+  return released;
+}
+
 /** Gross plus the claim: what a bill's deductions come off. */
 export const claimedGross = (gross: number, claim: number): number => sumMoney([gross, claim]);

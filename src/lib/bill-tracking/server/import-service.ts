@@ -12,9 +12,13 @@ import 'server-only';
  *   process  — imports the next chunk of pending rows, one transaction per row. Bill and receipt ids
  *              are derived from the job and row (`imp-<job>-<row>`), so re-running a chunk after a
  *              timeout finds the bill already there and marks the row imported instead of
- *              duplicating it. The browser calls this until nothing is pending.
+ *              duplicating it. The browser calls this until nothing is pending. A paused job may be
+ *              resumed days later, so a row is first checked against the bills there now: one added
+ *              since is not created a second time.
+ *   abandon  — ends a paused job: the rows still pending are left out, what was imported stays.
  *   rollback — soft-deletes what the job created and restores what it updated, but only if none of
- *              those bills has been changed since (receipt, edit, follow-up all bump `version`).
+ *              those bills has been changed since (receipt, edit, follow-up all bump `version`) and
+ *              nothing recorded since rests on the ones it created (a note, a retention release).
  *
  * Each row keeps its original cells, so the import is traceable back to the sheet row it came from.
  */
@@ -23,14 +27,16 @@ import { FieldValue, type DocumentReference } from 'firebase-admin/firestore';
 
 import { getFirebaseAdminBucket } from '@/lib/firebase-admin';
 
-import { RETENTION_KINDS, deductionsOfKind, deriveBillTotals, financialYearOf, monthKeyOf, protectedChanges } from '../calculations.ts';
+import { RETENTION_KINDS, compareNet, deductionsOfKind, deriveBillTotals, financialYearOf, monthKeyOf, protectedChanges } from '../calculations.ts';
 import { withConfigDefaults } from '../defaults.ts';
 import { amountsLocked, stepLabel } from '../workflow.ts';
 import {
   classifyDuplicate,
+  DEDUCTION_IMPORT_COLUMNS,
   defaultRowAction,
   excelTotals,
   IMPORT_COLUMNS,
+  isFormulaCell,
   parseImportRows,
   projectKey,
   againstInvoiceFromDescription,
@@ -44,10 +50,12 @@ import {
   type ParsedImportRow,
   type ProjectMatch,
 } from '../import.ts';
-import { deductionsByType } from '../certification.ts';
-import { roundMoney, subtractMoney, sumMoney, toPaise } from '../money.ts';
-import { releasedByReceipt } from '../retention-bill.ts';
+import { isNoteType } from '../certification.ts';
+import { legacyDeductionCode } from '../legacy-export.ts';
+import { formatINR, roundMoney, subtractMoney, sumMoney, toPaise } from '../money.ts';
+import { effectiveRetentionClaim, isRetentionBillOf, releasedByReceipt, splitLegacyClaim } from '../retention-bill.ts';
 import { buildSearchTokens } from '../reports.ts';
+import { billValueBase, valueBasisProblem, valueFromTaxable } from '../value-basis.ts';
 import type { ImportPreviewInput } from '../schemas';
 import type {
   Bill,
@@ -61,13 +69,17 @@ import type {
   ImportRowState,
   ProjectNameMapping,
 } from '../types';
-import { calculationOptions, computeDueDate, derivedFields } from './bills';
+import { calculationOptions, computeDueDate, derivedFields, inWords, logReopened, reopenedStep } from './bills';
 import { BtError, db, type BtContext } from './context';
-import { billRecordRef, BT_COLLECTIONS, clean, configRef, invalidateConfig, loadClients, loadConfig, loadProjects, loadScopedBills, logActivity, logActivityTx, nowIso, type ProjectRecord } from './store';
+import { readReleases, syncReleases } from './retention-releases';
+import { billRecordRef, BT_COLLECTIONS, clean, configRef, diffFields, invalidateConfig, loadClients, loadConfig, loadProjects, loadScopedBills, logActivity, logActivityTx, nowIso, type ProjectRecord } from './store';
 
 type StoredBill = Bill & { organizationId: string };
 /** `headings`: the sheet's own column headings, so the error-rows CSV labels its cells as the sheet did. */
-type StoredJob = BillImportJob & { organizationId: string; columnMap: ImportColumnMap; headerRow: number; headings?: string[] };
+type StoredJob = ImportJobRecord & { organizationId: string; columnMap: ImportColumnMap; headerRow: number; headings?: string[] };
+
+/** A job as the screens read it: with who abandoned it and when, once it was ended with rows still pending. */
+export type ImportJobRecord = BillImportJob & { abandonedAt?: string; abandonedBy?: string; abandonedByName?: string };
 
 export interface PreviewRow extends Omit<ParsedImportRow, 'projectMatch' | 'raw'> {
   duplicate: ReturnType<typeof classifyDuplicate>;
@@ -115,6 +127,8 @@ function applyColumnOverrides(map: ImportColumnMap, overrides: Record<string, nu
   return next;
 }
 
+const raisedNet = (bill: Pick<Bill, 'raisedNetReceivable' | 'netReceivable'>): number => bill.raisedNetReceivable ?? bill.netReceivable;
+
 /**
  * A bill's figures as raised: its raised deductions (and the retention among them), the net they give
  * and that net less what was received. The workbook knows nothing of a client certification on the
@@ -123,7 +137,7 @@ function applyColumnOverrides(map: ImportColumnMap, overrides: Record<string, nu
  * still the raised figures.)
  */
 const asRaised = (bill: Bill) => {
-  const net = bill.raisedNetReceivable ?? bill.netReceivable;
+  const net = raisedNet(bill);
   // The sheet writes a retention bill's claim as a negative retention line: compare like with like.
   const claim = bill.retentionClaimed ?? 0;
   return {
@@ -134,15 +148,49 @@ const asRaised = (bill: Bill) => {
   };
 };
 
-/**
- * The same deduction amounts per head, in any order — a sheet row carries only heads and amounts. A
- * head at ₹0 deducts nothing, so a certified ₹0 line and a sheet with no such column agree.
- */
-const sameDeductionAmounts = (a: readonly BillDeduction[], b: readonly BillDeduction[]) => {
-  const byHead = (lines: readonly BillDeduction[]) =>
-    JSON.stringify([...deductionsByType(lines).entries()].filter(([, entry]) => toPaise(entry.amount) !== 0).map(([id, entry]) => [id, toPaise(entry.amount)]).sort());
-  return byHead(a) === byHead(b);
+/** Whether the sheet says anything for a field: it has the column, and the cell is not a formula with no saved result. */
+const sheetSays = (columnMap: ImportColumnMap, cells: readonly ImportCell[], key: ImportFieldKey): boolean => {
+  const index = columnMap[key];
+  return index !== undefined && !isFormulaCell(cells[index] ?? null);
 };
+
+/** A sheet row's deductions beside a bill's, column by column as the sheet lays them out. */
+interface LineComparison {
+  /** The sheet column a line is written in: its head's own, or Other (`legacyDeductionCode`). */
+  codeOf: (line: BillDeduction) => string;
+  /** The sheet says what this column deducts. */
+  says: (code: string) => boolean;
+}
+
+const columnTotal = (lines: readonly BillDeduction[], code: string, { codeOf }: LineComparison) => sumMoney(lines.filter((line) => codeOf(line) === code).map((line) => line.amount));
+
+/**
+ * The same deduction amounts in a column of the sheet — it carries only columns and amounts. One at ₹0
+ * deducts nothing, so a certified ₹0 line and a blank cell agree, and so does a column the sheet lacks.
+ */
+const sameInColumn = (sheet: readonly BillDeduction[], stored: readonly BillDeduction[], code: string, comparison: LineComparison) =>
+  !comparison.says(code) || toPaise(columnTotal(sheet, code, comparison)) === toPaise(columnTotal(stored, code, comparison));
+
+const sameDeductionAmounts = (sheet: readonly BillDeduction[], stored: readonly BillDeduction[], comparison: LineComparison) =>
+  DEDUCTION_IMPORT_COLUMNS.every((column) => sameInColumn(sheet, stored, column.deductionCode as string, comparison));
+
+/**
+ * A bill's deduction lines after a sheet row updates it: the stored lines of every column whose amount
+ * the sheet leaves as it is — with their %, the GST on them and what they were taken of, none of which
+ * a sheet can carry — and the sheet's own line for a column whose amount it changes.
+ */
+function updatedLines(sheet: readonly BillDeduction[], stored: readonly BillDeduction[], comparison: LineComparison): BillDeduction[] {
+  const same = (line: BillDeduction) => sameInColumn(sheet, stored, comparison.codeOf(line), comparison);
+  const lines = stored.filter(same);
+  for (const line of sheet) {
+    if (same(line)) continue;
+    // Two lines of a bill may not share an id, and a kept line may have been imported with this one's.
+    let id = line.id;
+    while (lines.some((entry) => entry.id === id)) id = `${id}-x`;
+    lines.push({ ...line, id });
+  }
+  return lines;
+}
 
 /**
  * A bill's GST parts for the sheet's GST total, split the way the bill is: CGST + SGST halves (an odd
@@ -160,7 +208,11 @@ function gstPartsFor(bill: Pick<Bill, 'gstType' | 'gstAmount'>, gstAmount: numbe
   return {};
 }
 
-const existingKeys = (bills: readonly Bill[]): ExistingBillKey[] =>
+/** What a live bill is recognised by — as a duplicate of a row, or as the invoice a note names. */
+const LIVE_BILL_FIELDS = ['projectId', 'projectNameSnapshot', 'transactionType', 'billSerialNumber', 'gstInvoiceNumber', 'billDate', 'billTypeName', 'taxableAmount', 'netReceivable', 'raisedNetReceivable', 'importFingerprint', 'importJobId', 'createdAt'] as const;
+type LiveBill = Pick<Bill, 'id' | (typeof LIVE_BILL_FIELDS)[number]>;
+
+const existingKeys = (bills: readonly LiveBill[]): ExistingBillKey[] =>
   bills.map((bill) => ({
     id: bill.id,
     projectId: bill.projectId,
@@ -170,9 +222,9 @@ const existingKeys = (bills: readonly Bill[]): ExistingBillKey[] =>
     billTypeName: bill.billTypeName,
     taxableAmount: bill.taxableAmount,
     // A sheet row's net is its own deduction columns' net, so the same bill matches on its raised net.
-    netReceivable: asRaised(bill).net,
+    netReceivable: raisedNet(bill),
     // …and a workbook exported from SEL LIVE carries the net it is paid (the certified deductions').
-    paidNetReceivable: toPaise(bill.netReceivable) !== toPaise(asRaised(bill).net) ? bill.netReceivable : undefined,
+    paidNetReceivable: toPaise(bill.netReceivable) !== toPaise(raisedNet(bill)) ? bill.netReceivable : undefined,
     importFingerprint: bill.importFingerprint,
     projectNameSnapshot: bill.projectNameSnapshot,
   }));
@@ -453,10 +505,18 @@ interface StoredRow {
   importVersion?: number;
   previous?: Partial<Bill>;
   error?: string;
+  /** Why a row chosen for import was left out after all: added by someone else meanwhile, or the import abandoned. */
+  skipReason?: string;
   issues: ParsedImportRow['issues'];
 }
 
-const importedBillId = (jobId: string, row: number) => `imp-${jobId}-${row}`;
+/** Every record a job creates carries its id: bills `imp-<job>-<row>`, their receipts `…-c` and releases `…-r`. */
+const importedPrefix = (jobId: string) => `imp-${jobId}-`;
+const importedBillId = (jobId: string, row: number) => `${importedPrefix(jobId)}${row}`;
+/** The sub category a row without one is imported under. */
+const UNCLASSIFIED = 'UNCLASSIFIED';
+/** A row still to be imported: one imported, abandoned or rolled back meanwhile is left as it is. */
+const isWaiting = (row: Pick<StoredRow, 'state'>) => row.state === 'pending' || row.state === 'failed';
 
 function deductionsOf(row: StoredRow['parsed'], config: BillTrackingConfig): BillDeduction[] {
   return row.deductions.map((line, index) => {
@@ -476,9 +536,95 @@ function deductionsOf(row: StoredRow['parsed'], config: BillTrackingConfig): Bil
  * workflow, never the transaction type (SEL LIVE knows a debit note or an advance better than the
  * sheet does, and a certified invoice may not become a note). The GST parts follow the GST total.
  */
-const SOURCE_FIELDS = ['taxableAmount', 'retentionClaimed', 'gstAmount', 'gstType', 'cgstAmount', 'sgstAmount', 'igstAmount', 'deductions', 'gstInvoiceNumber', 'billSerialNumber', 'serialNumber', 'billDate', 'financialYear', 'description', 'billTypeId', 'billTypeName', 'billCategory', 'billCategoryName', 'isRetentionBill', 'legacyStatus', 'importedNetAmount', 'importedTotalDeduction', 'importedReceived', 'targetWeek', 'receivedWeek', 'currentStage', 'remarks', 'typeV2', 'taxableOrAdvance', 'netMismatch'] as const;
+const SHEET_FIELDS = ['taxableAmount', 'retentionClaimed', 'gstAmount', 'gstType', 'cgstAmount', 'sgstAmount', 'igstAmount', 'deductions', 'gstInvoiceNumber', 'billSerialNumber', 'serialNumber', 'billDate', 'financialYear', 'description', 'billTypeId', 'billTypeName', 'billCategory', 'billCategoryName', 'isRetentionBill', 'legacyStatus', 'importedNetAmount', 'importedTotalDeduction', 'importedReceived', 'targetWeek', 'receivedWeek', 'currentStage', 'remarks', 'typeV2', 'taxableOrAdvance', 'netMismatch', 'valueBasis', 'valueBase'] as const;
+/** With what follows from them or marks the import itself: put back with them, but no change of the bill to report. */
+const SOURCE_FIELDS = [...SHEET_FIELDS, 'workflowStatus', 'legacyTimestamp', 'searchTokens', 'importFingerprint', 'importJobId', 'importRowNumber'] as const;
 
-export async function processImport(context: BtContext, jobId: string, chunkSize: number, retryFailed = false): Promise<{ job: BillImportJob; processed: number }> {
+/** The values a row gives its bill (`processImport`). */
+type SheetValues = Pick<Bill, 'financialYear' | 'billDate' | 'billTypeName' | 'billCategory' | 'isRetentionBill' | 'taxableAmount' | 'gstAmount' | 'deductions'> & Partial<Bill>;
+
+/**
+ * What an "update existing" row changes on its bill. A sheet holds one figure per column, so what it
+ * cannot say stays as the bill has it:
+ *
+ * - a blank text cell, a column the sheet does not have, a formula with no saved result;
+ * - a retention bill's claim, when the row gives neither a claim nor a value billed in its place;
+ * - the deduction lines of a column whose amount is the same (`updatedLines`);
+ * - the GST split while its total is the same; another total is split the same way (`gstPartsFor`);
+ * - the value basis: another taxable is the same share of another value, so its terms still hold.
+ *
+ * A sheet exported from SEL LIVE carries a certified bill's certified lines and claim. Those are the
+ * certification's, which is kept: they must not overwrite the ones as raised, which the
+ * raised-vs-certified comparison still needs.
+ *
+ * A key that comes back `undefined` is to be removed from the bill.
+ */
+function changesFromRow(bill: StoredBill, values: SheetValues, says: (key: ImportFieldKey) => boolean, config: BillTrackingConfig): Partial<Bill> {
+  const { taxableAmount: _taxable, gstAmount: _gst, deductions: sheetLines, retentionClaimed: readClaim, financialYear, billTypeId, billTypeName, billCategory, billCategoryName, isRetentionBill, ...plain } = values;
+  const taxableAmount = says('taxableAmount') ? values.taxableAmount : bill.taxableAmount;
+  const gstAmount = says('gstAmount') ? values.gstAmount : bill.gstAmount;
+  const billsValue = toPaise(taxableAmount) !== 0 || toPaise(gstAmount) !== 0;
+  const typeGiven = billTypeName !== UNCLASSIFIED;
+  // A row billing value under an ordinary sub category is no retention bill, whatever the bill was entered as.
+  const isRetention = isRetentionBillOf(bill.transactionType, typeGiven ? { isRetentionBill } : bill) && !(typeGiven && !isRetentionBill && billsValue);
+
+  const codes = new Map(config.deductionTypes.map((type) => [type.id, type.code]));
+  const comparison: LineComparison = {
+    codeOf: (line) => legacyDeductionCode(line.deductionTypeId, codes),
+    says: (code) => DEDUCTION_IMPORT_COLUMNS.some((column) => column.deductionCode === code && says(column.key)),
+  };
+  const inRetentionColumn = (line: BillDeduction) => comparison.codeOf(line).startsWith('RET_');
+  // A bill entered as a retention bill under an ordinary sub category: the row was not read for a claim.
+  const split = isRetention && readClaim === undefined ? splitLegacyClaim(sheetLines, inRetentionColumn) : { claim: readClaim ?? 0, lines: sheetLines };
+  const sheetClaim = split.claim > 0 ? split.claim : undefined;
+  const isCertifiedCopy =
+    Boolean(bill.certification) &&
+    sameDeductionAmounts(split.lines, bill.certification?.deductions ?? [], comparison) &&
+    (sheetClaim === undefined || toPaise(sheetClaim) === toPaise(effectiveRetentionClaim(bill)));
+  // An old retention bill keeps its claim as a negative line; once it is read as the claim, the line goes.
+  const storedLines = sheetClaim === undefined ? (bill.deductions ?? []) : (bill.deductions ?? []).filter((line) => !inRetentionColumn(line));
+  const deductions = isCertifiedCopy ? (bill.deductions ?? []) : updatedLines(split.lines, storedLines, comparison);
+  const claim = isCertifiedCopy ? bill.retentionClaimed : (sheetClaim ?? (isRetention && !billsValue ? bill.retentionClaimed : undefined));
+
+  let basis: Pick<Partial<Bill>, 'valueBasis' | 'valueBase'> = {};
+  if (bill.valueBasis && (isRetention || toPaise(taxableAmount) !== toPaise(bill.taxableAmount))) {
+    const valueBasis = { ...bill.valueBasis, executedValue: valueFromTaxable(taxableAmount, bill.valueBasis) };
+    // No value stands behind a taxable of zero or less, and a retention bill bills none.
+    basis = isRetention || valueBasisProblem(valueBasis, taxableAmount) ? { valueBasis: undefined, valueBase: undefined } : { valueBasis, valueBase: billValueBase({ taxableAmount, valueBasis }) };
+  }
+
+  return {
+    ...clean(plain),
+    ...(typeGiven ? clean({ billTypeId, billTypeName, billCategory, billCategoryName }) : {}),
+    isRetentionBill: isRetention,
+    // The year follows the date; an approver may have filed the bill under another, so it moves only with the date.
+    ...(values.billDate === bill.billDate ? {} : { financialYear }),
+    taxableAmount,
+    gstAmount,
+    ...gstPartsFor(bill, gstAmount),
+    deductions,
+    ...(claim === bill.retentionClaimed ? {} : { retentionClaimed: claim }),
+    ...basis,
+  };
+}
+
+export interface ProcessResult {
+  job: ImportJobRecord;
+  processed: number;
+  /** What became of the rows of this call. */
+  outcome: { imported: number; updated: number; skipped: number; failed: number };
+  /** The last row tried, to go on after (`afterRow`). */
+  lastRow: number;
+  /** Rows of the same kind are left beyond it. */
+  hasMore: boolean;
+}
+
+/**
+ * Imports the next rows of a job: the pending ones, or — `retryFailed` — the failed ones, whose cause may
+ * since be fixed (a reopened month, a project granted). A row that fails again stays failed, so a retry
+ * goes on after the last row it tried (`afterRow`) and each failed row is tried once per press.
+ */
+export async function processImport(context: BtContext, jobId: string, chunkSize: number, retryFailed = false, afterRow = 0): Promise<ProcessResult> {
   context.require('Import', 'Import');
   const firestore = db();
   const jobRef = firestore.collection(BT_COLLECTIONS.importJobs).doc(jobId);
@@ -493,30 +639,19 @@ export async function processImport(context: BtContext, jobId: string, chunkSize
   const projectById = new Map(projects.map((project) => [project.id, project]));
   const options = calculationOptions(config);
 
-  // Legacy credit/debit notes name their invoice in the description ("Against Inv No -OD-168/…");
-  // when that invoice is in SEL LIVE for the same project, the note is linked to it. One read per
-  // project per run.
-  const invoicesByProject = new Map<string, StoredBill[]>();
-  const findInvoice = async (projectId: string, reference: string | undefined): Promise<StoredBill | undefined> => {
-    if (!reference) return undefined;
-    if (!invoicesByProject.has(projectId)) {
-      const found = await firestore.collection(BT_COLLECTIONS.bills).where('organizationId', '==', context.organizationId).where('projectId', '==', projectId).where('isDeleted', '==', false).get();
-      invoicesByProject.set(projectId, found.docs.map((doc) => ({ ...(doc.data() as StoredBill), id: doc.id })));
-    }
-    const key = reference.toLowerCase().replace(/[^a-z0-9]/g, '');
-    return invoicesByProject.get(projectId)?.find((bill) => bill.transactionType !== 'credit_note' && bill.transactionType !== 'debit_note' && (bill.gstInvoiceNumber ?? '').toLowerCase().replace(/[^a-z0-9]/g, '') === key);
-  };
+  const live = liveBillsReader(context);
 
-  // "Retry failed rows" re-queues rows whose cause may since be fixed (a reopened month, a project
-  // granted). Sorted here rather than with orderBy so the rows subcollection needs no composite index.
-  const candidates = await jobRef.collection(BT_COLLECTIONS.importRows).where('state', 'in', retryFailed ? ['pending', 'failed'] : ['pending']).get();
-  const pending = candidates.docs.sort((a, b) => Number(a.data().row) - Number(b.data().row)).slice(0, chunkSize);
-  let processed = 0;
+  // Sorted here rather than with orderBy so the rows subcollection needs no composite index.
+  const candidates = await jobRef.collection(BT_COLLECTIONS.importRows).where('state', '==', retryFailed ? 'failed' : 'pending').get();
+  const waiting = candidates.docs.filter((doc) => Number(doc.data().row) > afterRow).sort((a, b) => Number(a.data().row) - Number(b.data().row));
+  const pending = waiting.slice(0, chunkSize);
+  const outcome: ProcessResult['outcome'] = { imported: 0, updated: 0, skipped: 0, failed: 0 };
+  let lastRow = afterRow;
 
   for (const rowDoc of pending) {
     const stored = rowDoc.data() as StoredRow;
     const row = stored.parsed;
-    processed += 1;
+    lastRow = stored.row;
     try {
       const project = row.projectId ? projectById.get(row.projectId) : undefined;
       if (!project) throw new BtError(`Project for "${row.projectExcelName}" is not available to you.`);
@@ -535,7 +670,7 @@ export async function processImport(context: BtContext, jobId: string, chunkSize
         billDate: row.billDate,
         description: row.description,
         billTypeId: billType?.id,
-        billTypeName: billType?.name ?? row.billTypeName ?? 'UNCLASSIFIED',
+        billTypeName: billType?.name ?? row.billTypeName ?? UNCLASSIFIED,
         billCategory: billType?.categoryId ?? row.billCategory,
         billCategoryName: category?.name,
         isRetentionBill: billType?.isRetentionBill ?? row.isRetentionBill,
@@ -563,9 +698,9 @@ export async function processImport(context: BtContext, jobId: string, chunkSize
       if (stored.action === 'update') {
         const billId = stored.duplicate.existingBillId as string;
         const billRef = firestore.collection(BT_COLLECTIONS.bills).doc(billId);
-        await firestore.runTransaction(async (transaction) => {
+        const updated = await firestore.runTransaction(async (transaction): Promise<StoredBill | undefined> => {
           const [billSnapshot, rowSnapshot] = await transaction.getAll(billRef, rowDoc.ref);
-          if ((rowSnapshot.data() as StoredRow).state === 'updated') return;
+          if (!isWaiting(rowSnapshot.data() as StoredRow)) return undefined;
           const bill = { ...(billSnapshot.data() as StoredBill), id: billId };
           if (!billSnapshot.exists || bill.organizationId !== context.organizationId || bill.isDeleted) throw new BtError('The bill to update no longer exists.');
           context.require('Bills', 'Edit', bill.projectId);
@@ -574,15 +709,9 @@ export async function processImport(context: BtContext, jobId: string, chunkSize
             throw new BtError(`This bill is dated in ${monthKeyOf(bill.billDate)}, which is closed.`, 423);
           }
           const previous = Object.fromEntries(SOURCE_FIELDS.map((key) => [key, bill[key] ?? null]));
-          const { transactionType: _sheetType, ...sheetValues } = sourceValues;
-          // The stored bill's certification is kept, and with it its certified deductions. A sheet
-          // exported from SEL LIVE carries those certified lines: they must not overwrite the lines
-          // as raised, which the raised-vs-certified comparison still needs.
-          const lines = bill.certification && sameDeductionAmounts(sheetValues.deductions, bill.certification.deductions ?? []) ? { ...sheetValues, deductions: bill.deductions } : sheetValues;
-          const update = { ...lines, ...gstPartsFor(bill, sheetValues.gstAmount) };
-          // The sheet carries no value basis: one whose taxable the sheet changes no longer holds, so it goes.
-          const dropsBasis = Boolean(bill.valueBasis) && toPaise(update.taxableAmount ?? bill.taxableAmount) !== toPaise(bill.taxableAmount);
-          const merged = { ...bill, ...update, ...(dropsBasis ? { valueBasis: undefined, valueBase: undefined } : {}) };
+          const { transactionType: _sheetType, netMismatch: sheetMismatch, ...sheetValues } = sourceValues;
+          const fromRow = changesFromRow(bill, sheetValues, (key) => sheetSays(job.columnMap, stored.cells, key), config);
+          const merged: StoredBill = { ...bill, ...fromRow };
           // The same lock as the bill form's: a bill past its amount-lock step changes its figures only
           // with Edit After Approval. Without it the row is left, failed, for someone who holds it.
           const changes = protectedChanges(bill, merged);
@@ -591,15 +720,17 @@ export async function processImport(context: BtContext, jobId: string, chunkSize
             throw new BtError(`This bill is at “${stepLabel(config.settings, at)}”: changing ${changes.join(', ')} needs Edit After Approval, so the row was left for someone who holds it.`, 403);
           }
           const totals = deriveBillTotals(merged, options);
+          // What the sheet could not say was kept, so its net may be the bill's though its own columns do not add up to it.
+          const agrees = sheetMismatch && [totals.raisedNetReceivable, totals.netReceivable].some((net) => compareNet(net, sheetMismatch.imported, options.tolerance).matches);
+          merged.netMismatch = agrees ? undefined : sheetMismatch;
+          const releases = await readReleases(transaction, [merged]);
+          // Money owed again on a closed bill puts it back to work, as an edit does.
+          const reopened = reopenedStep(bill, totals, config.settings);
           const version = (bill.version ?? 1) + 1;
-          transaction.update(billRef, clean({
-            ...update,
-            // A "No GST" bill the sheet gives GST becomes one unsplit figure (`gstPartsFor`).
-            ...('gstType' in update && update.gstType === undefined ? { gstType: FieldValue.delete() } : {}),
-            ...(dropsBasis ? { valueBasis: FieldValue.delete(), valueBase: FieldValue.delete() } : {}),
-            netMismatch: sourceValues.netMismatch ?? FieldValue.delete(),
-            retentionClaimed: sourceValues.retentionClaimed ?? FieldValue.delete(),
+          transaction.update(billRef, {
+            ...Object.fromEntries(Object.entries({ ...fromRow, netMismatch: merged.netMismatch }).map(([key, value]) => [key, value === undefined ? FieldValue.delete() : clean(value)])),
             ...derivedFields(totals),
+            ...(reopened ? { workflowStatus: reopened } : {}),
             searchTokens: buildSearchTokens(merged),
             importJobId: jobId,
             importRowNumber: row.row,
@@ -608,32 +739,46 @@ export async function processImport(context: BtContext, jobId: string, chunkSize
             updatedAt: nowIso(),
             updatedBy: context.userId,
             updatedByName: context.userName,
-          }));
+          });
           transaction.update(rowDoc.ref, { state: 'updated', billId, importVersion: version, previous: clean(previous), error: FieldValue.delete() });
+          syncReleases(transaction, context, { ...merged, netReceivable: totals.netReceivable }, releases.get(billId), config);
+          logReopened(transaction, context, bill, reopened, config.settings, 'the workbook changed its amounts');
           logActivityTx(transaction, context, {
             entityType: 'bill', entityId: billId, billId, projectId: bill.projectId, action: 'bill_updated_by_import', recordRef: billRecordRef(merged),
-            summary: `Updated from ${job.fileName} row ${row.row} (${job.jobNumber})`, previous, next: { taxableAmount: row.taxableAmount, gstAmount: row.gstAmount, netReceivable: totals.netReceivable },
+            summary: `Updated from ${job.fileName} row ${row.row} (${job.jobNumber})`,
+            ...diffFields({ ...bill }, { ...merged, netReceivable: totals.netReceivable }, [...SHEET_FIELDS, 'netReceivable']),
           });
+          return { ...merged, ...derivedFields(totals), importJobId: jobId, importFingerprint: row.fingerprint };
         });
+        if (updated) {
+          live.keep(updated);
+          outcome.updated += 1;
+        }
         continue;
       }
 
       // import / import_new
       const billId = importedBillId(jobId, row.row);
       const billRef = firestore.collection(BT_COLLECTIONS.bills).doc(billId);
-      const isNote = row.transactionType === 'credit_note' || row.transactionType === 'debit_note';
-      const againstInvoice = isNote ? await findInvoice(project.id, againstInvoiceFromDescription(row.description)) : undefined;
+      const repeated = duplicateSinceStart(await live.of(project.id), stored, job, jobId, billId);
+      if (repeated) {
+        await rowDoc.ref.update({ state: 'skipped', duplicate: clean(repeated.duplicate), skipReason: repeated.reason, error: FieldValue.delete() });
+        outcome.skipped += 1;
+        continue;
+      }
+      const againstInvoice = isNoteType(row.transactionType) ? invoiceNamed(await live.of(project.id), row.description) : undefined;
       const hasReceipt = toPaise(row.calculated.received) !== 0;
       // The receipt is checked against its own date, as a receipt recorded by hand is.
       const receiptMonth = hasReceipt ? monthKeyOf(row.receiptDate ?? (row.billDate as string)) : null;
       if (receiptMonth && config.settings.closedMonths.includes(receiptMonth) && !context.can('Settings', 'Close Month')) throw new BtError(`The receipt is dated in ${receiptMonth}, which is closed.`, 423);
       const collectionRef = firestore.collection(BT_COLLECTIONS.collections).doc(`${billId}-c`);
-      await firestore.runTransaction(async (transaction) => {
+      const imported = await firestore.runTransaction(async (transaction): Promise<LiveBill | undefined> => {
         const [existing, rowSnapshot] = await transaction.getAll(billRef, rowDoc.ref);
+        if (!isWaiting(rowSnapshot.data() as StoredRow)) return undefined;
         if (existing.exists) {
           // A previous attempt committed the bill but not the row state: record it, don't duplicate.
-          if ((rowSnapshot.data() as StoredRow).state !== 'imported') transaction.update(rowDoc.ref, { state: 'imported', billId, importVersion: Number(existing.data()?.version ?? 1), error: FieldValue.delete() });
-          return;
+          transaction.update(rowDoc.ref, { state: 'imported', billId, importVersion: Number(existing.data()?.version ?? 1), error: FieldValue.delete() });
+          return { ...(existing.data() as StoredBill), id: billId };
         }
         context.require('Bills', 'Add', project.id);
         const receiptDate = row.receiptDate ?? row.billDate as string;
@@ -711,20 +856,169 @@ export async function processImport(context: BtContext, jobId: string, chunkSize
           entityType: 'bill', entityId: billId, billId, projectId: project.id, action: 'bill_imported', recordRef: billRecordRef(row),
           summary: `Imported from ${job.fileName} row ${row.row} (${job.jobNumber})`, next: { netReceivable: totals.netReceivable, received: totals.totalReceived },
         });
+        return { ...bill, id: billId };
       });
+      if (imported) {
+        live.keep(imported);
+        outcome.imported += 1;
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Import failed';
       console.error(`[bill-tracking:import] job ${jobId} row ${stored.row}: ${error instanceof BtError ? message : (error as Error)?.name ?? 'error'}`);
       await rowDoc.ref.update({ state: 'failed', error: message.slice(0, 500) });
+      outcome.failed += 1;
     }
   }
 
   const refreshed = await refreshJobCounts(jobRef);
-  return { job: refreshed, processed };
+  if (refreshed.rowsPending === 0) await linkLeftoverNotes(context, jobId, refreshed, live);
+  return { job: refreshed, processed: pending.length, outcome, lastRow, hasMore: waiting.length > pending.length };
 }
 
-async function refreshJobCounts(jobRef: DocumentReference): Promise<BillImportJob> {
-  const rows = await jobRef.collection(BT_COLLECTIONS.importRows).select('state').get();
+/**
+ * The live bills of a project, read once per run and kept up to date with what the run itself writes:
+ * a row may repeat one of them, and a note names one of them. Only the fields those two need.
+ */
+interface LiveBills {
+  of: (projectId: string) => Promise<LiveBill[]>;
+  /** A bill the run has just created or updated. */
+  keep: (bill: LiveBill) => void;
+}
+
+function liveBillsReader(context: BtContext): LiveBills {
+  const byProject = new Map<string, LiveBill[]>();
+  return {
+    of: async (projectId) => {
+      const known = byProject.get(projectId);
+      if (known) return known;
+      const found = await db().collection(BT_COLLECTIONS.bills).where('organizationId', '==', context.organizationId).where('projectId', '==', projectId).where('isDeleted', '==', false).select(...LIVE_BILL_FIELDS).get();
+      const bills = found.docs.map((doc) => ({ ...(doc.data() as Omit<LiveBill, 'id'>), id: doc.id }));
+      byProject.set(projectId, bills);
+      return bills;
+    },
+    keep: (bill) => {
+      const known = byProject.get(bill.projectId);
+      if (!known) return;
+      const index = known.findIndex((entry) => entry.id === bill.id);
+      if (index >= 0) known[index] = bill;
+      else known.push(bill);
+    },
+  };
+}
+
+/**
+ * The invoice a legacy credit/debit note names in its description ("Against Inv No -OD-168/…"), when it
+ * is in SEL LIVE for the same project.
+ */
+function invoiceNamed(bills: readonly LiveBill[], description: string | undefined): LiveBill | undefined {
+  const key = projectKey(againstInvoiceFromDescription(description) ?? '');
+  return key ? bills.find((bill) => !isNoteType(bill.transactionType) && projectKey(bill.gstInvoiceNumber ?? '') === key) : undefined;
+}
+
+/**
+ * The bill a row about to be created would repeat, when it came after the import started — duplicates are
+ * decided on the preview, and a paused job may be resumed days later. The same rules as the preview's
+ * (`classifyDuplicate`). Left out: this import's own bills, since repeats within the file were shown on
+ * the preview; and, for a row the user chose to import although it was a duplicate, the bills there then.
+ */
+function duplicateSinceStart(bills: readonly LiveBill[], stored: StoredRow, job: Pick<StoredJob, 'uploadedAt'>, jobId: string, billId: string): { duplicate: StoredRow['duplicate']; reason: string } | undefined {
+  // Created by an earlier attempt that did not get to mark the row: it is this row, not a repeat of it.
+  if (bills.some((bill) => bill.id === billId)) return undefined;
+  const isDecided = stored.duplicate.kind !== 'new';
+  const since = bills.filter((bill) => bill.importJobId !== jobId && !bill.id.startsWith(importedPrefix(jobId)) && (!isDecided || bill.createdAt >= job.uploadedAt));
+  const duplicate = classifyDuplicate(stored.parsed as ParsedImportRow, existingKeys(since), []);
+  if (duplicate.kind === 'new') return undefined;
+  const found = since.find((bill) => bill.id === duplicate.existingBillId);
+  const reference = (found && billRecordRef(found)) || 'no number';
+  const reason =
+    duplicate.kind === 'exact'
+      ? `Left out: this bill (${reference}) was added to SEL LIVE after this import started.`
+      : `Left out: a bill with the same project, type and invoice/bill number (${reference}) was added or changed after this import started, with another date or amount. Import the workbook again to update that bill or add this row as a new one.`;
+  return { duplicate, reason };
+}
+
+/**
+ * Links the notes an import brought in before the invoice they name: one listed above its invoice, or
+ * whose invoice failed and was retried. Run when no row is left to import. A note changed since is left
+ * to whoever changed it. The link is the import's own work, so the row's version moves with the bill's
+ * and a rollback still sees a bill nobody has touched.
+ */
+async function linkLeftoverNotes(context: BtContext, jobId: string, job: ImportJobRecord, live: LiveBills): Promise<void> {
+  const firestore = db();
+  const jobRef = firestore.collection(BT_COLLECTIONS.importJobs).doc(jobId);
+  const rows = await jobRef.collection(BT_COLLECTIONS.importRows).where('state', '==', 'imported').select('row', 'billId', 'importVersion', 'parsed.transactionType', 'parsed.description').get();
+  const named = rows.docs.filter((doc) => {
+    const { parsed } = doc.data() as StoredRow;
+    return isNoteType(parsed.transactionType) && againstInvoiceFromDescription(parsed.description);
+  });
+  for (const rowDoc of named) {
+    const row = rowDoc.data() as StoredRow;
+    const billRef = firestore.collection(BT_COLLECTIONS.bills).doc(row.billId as string);
+    try {
+      const isUnlinked = (bill: StoredBill | undefined): bill is StoredBill => Boolean(bill && !bill.isDeleted && !bill.againstBillId && (bill.version ?? 1) === (row.importVersion ?? 1));
+      const note = (await billRef.get()).data() as StoredBill | undefined;
+      if (!isUnlinked(note)) continue;
+      const invoice = invoiceNamed(await live.of(note.projectId), row.parsed.description);
+      if (!invoice) continue;
+      const reference = invoice.gstInvoiceNumber || invoice.billSerialNumber;
+      await firestore.runTransaction(async (transaction) => {
+        const bill = (await transaction.get(billRef)).data() as StoredBill | undefined;
+        if (!isUnlinked(bill)) return;
+        const version = (bill.version ?? 1) + 1;
+        transaction.update(billRef, clean({ againstBillId: invoice.id, againstBillRef: reference, againstBillDate: invoice.billDate, version, updatedAt: nowIso(), updatedBy: context.userId, updatedByName: context.userName }));
+        transaction.update(rowDoc.ref, { importVersion: version });
+        logActivityTx(transaction, context, {
+          entityType: 'bill', entityId: billRef.id, billId: billRef.id, projectId: bill.projectId, action: 'note_linked_by_import', recordRef: billRecordRef(bill),
+          summary: `Linked to invoice ${reference}, named in its description (${job.jobNumber} row ${row.row})`,
+        });
+      });
+    } catch (error) {
+      // The rows are in; a note left unlinked can be linked by hand, so the import is not failed for it.
+      console.error(`[bill-tracking:import] job ${jobId} row ${row.row}: note not linked: ${(error as Error)?.name ?? 'error'}`);
+    }
+  }
+}
+
+/* ── abandon ─────────────────────────────────────────────────────────────── */
+
+/**
+ * Ends an import with rows still pending: they are left out, and what was imported stays. The job then
+ * counts as partly imported, so it can be rolled back — which a running one cannot.
+ */
+export async function abandonImport(context: BtContext, jobId: string): Promise<{ job: ImportJobRecord; skipped: number }> {
+  context.require('Import', 'Import');
+  const firestore = db();
+  const jobRef = firestore.collection(BT_COLLECTIONS.importJobs).doc(jobId);
+  const job = (await jobRef.get()).data() as StoredJob | undefined;
+  if (!job || job.organizationId !== context.organizationId) throw new BtError('Import job not found.', 404);
+  if (job.status !== 'importing') throw new BtError('This import has already finished, so there is nothing to abandon.', 409);
+
+  const pending = await jobRef.collection(BT_COLLECTIONS.importRows).where('state', '==', 'pending').select('state').get();
+  let skipped = 0;
+  for (const group of chunked(pending.docs, 200)) {
+    // Read again with the write: the import may be running in another tab, and a row it has just imported stays imported.
+    skipped += await firestore.runTransaction(async (transaction) => {
+      const rows = (await transaction.getAll(...group.map((doc) => doc.ref))).filter((row) => (row.data() as StoredRow | undefined)?.state === 'pending');
+      for (const row of rows) transaction.update(row.ref, { state: 'skipped', skipReason: 'Left out: the import was abandoned before it reached this row.' });
+      return rows.length;
+    });
+  }
+  await jobRef.update({ abandonedAt: nowIso(), abandonedBy: context.userId, abandonedByName: context.userName });
+  const refreshed = await refreshJobCounts(jobRef);
+  await linkLeftoverNotes(context, jobId, refreshed, liveBillsReader(context));
+  await logActivity(context, {
+    entityType: 'import',
+    entityId: jobId,
+    action: 'import_abandoned',
+    recordRef: job.jobNumber,
+    summary: `Import ${job.jobNumber} abandoned: ${skipped} row(s) left out, ${refreshed.rowsImported} imported and ${refreshed.rowsUpdated} updated before that`,
+  });
+  return { job: refreshed, skipped };
+}
+
+async function refreshJobCounts(jobRef: DocumentReference): Promise<ImportJobRecord> {
+  const [current, rows] = await Promise.all([jobRef.get(), jobRef.collection(BT_COLLECTIONS.importRows).select('state', 'duplicate.kind').get()]);
+  const job = { ...(current.data() as ImportJobRecord), id: current.id };
   const count = (state: ImportRowState) => rows.docs.filter((doc) => doc.data().state === state).length;
   const pending = count('pending');
   const failed = count('failed');
@@ -734,17 +1028,18 @@ async function refreshJobCounts(jobRef: DocumentReference): Promise<BillImportJo
     rowsSkipped: count('skipped'),
     rowsFailed: failed,
     rowsPending: pending,
-    status: pending > 0 ? 'importing' : failed > 0 ? 'partial' : 'completed',
+    // A row may be found a duplicate only when its turn comes (`duplicateSinceStart`).
+    rowsDuplicate: rows.docs.filter((doc) => ['exact', 'possible'].includes((doc.data() as StoredRow).duplicate?.kind)).length,
+    status: (pending > 0 ? 'importing' : failed > 0 || job.abandonedAt ? 'partial' : 'completed') as BillImportJob['status'],
     ...(pending === 0 ? { completedAt: nowIso() } : {}),
   };
   await jobRef.update(update);
-  const snapshot = await jobRef.get();
-  return { ...(snapshot.data() as BillImportJob), id: snapshot.id };
+  return { ...job, ...update };
 }
 
 /* ── history, rows, rollback ─────────────────────────────────────────────── */
 
-export async function listImportJobs(context: BtContext): Promise<BillImportJob[]> {
+export async function listImportJobs(context: BtContext): Promise<ImportJobRecord[]> {
   context.require('Import', 'View');
   const snapshot = await db().collection(BT_COLLECTIONS.importJobs).where('organizationId', '==', context.organizationId).get();
   return snapshot.docs
@@ -755,7 +1050,7 @@ export async function listImportJobs(context: BtContext): Promise<BillImportJob[
     .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
 }
 
-export async function loadImportJob(context: BtContext, jobId: string): Promise<{ job: BillImportJob; rows: StoredRow[] }> {
+export async function loadImportJob(context: BtContext, jobId: string): Promise<{ job: ImportJobRecord; rows: StoredRow[] }> {
   context.require('Import', 'View');
   const jobRef = db().collection(BT_COLLECTIONS.importJobs).doc(jobId);
   const snapshot = await jobRef.get();
@@ -778,6 +1073,7 @@ export async function rollbackImport(context: BtContext, jobId: string, reason: 
   // receipts before the import — its version alone says whether anything happened since.
   const changed: string[] = [];
   const closed = new Set<string>();
+  const created: StoredBill[] = [];
   const isClosed = (dateKey: unknown) => typeof dateKey === 'string' && config.settings.closedMonths.includes(monthKeyOf(dateKey));
   for (const group of chunked(touched, 100)) {
     const snapshots = await firestore.getAll(...group.map((row) => firestore.collection(BT_COLLECTIONS.bills).doc(row.billId as string)));
@@ -786,7 +1082,8 @@ export async function rollbackImport(context: BtContext, jobId: string, reason: 
       const bill = snapshot.data() as StoredBill | undefined;
       if (!bill) return;
       context.requireProject(bill.projectId);
-      if ((bill.version ?? 1) !== (row.importVersion ?? 1) || (row.state === 'imported' && bill.collections.some((entry) => !entry.collectionId.startsWith(`imp-${jobId}`)))) {
+      if (row.state === 'imported') created.push({ ...bill, id: snapshot.id });
+      if ((bill.version ?? 1) !== (row.importVersion ?? 1) || (row.state === 'imported' && bill.collections.some((entry) => !entry.collectionId.startsWith(importedPrefix(jobId))))) {
         changed.push(`row ${row.row} (${bill.gstInvoiceNumber || bill.billSerialNumber || snapshot.id})`);
       }
       // Rolling back deletes or rewrites records dated in these months: a month closed since is respected.
@@ -797,45 +1094,100 @@ export async function rollbackImport(context: BtContext, jobId: string, reason: 
   if (changed.length) {
     throw new BtError(`${changed.length} bill(s) from this import have been changed since (${changed.slice(0, 8).join(', ')}${changed.length > 8 ? '…' : ''}). Roll back is refused so that later work is not lost.`, 409, { changed });
   }
+  const { inTheWay, ownReleases } = await restingOn(context, jobId, created);
+  if (inTheWay.length) {
+    throw new BtError(`${inTheWay.length} bill(s) from this import have records added since (${inTheWay.slice(0, 8).join('; ')}${inTheWay.length > 8 ? '…' : ''}). Delete or re-link the notes, and cancel the receipts and releases, before rolling back.`, 409, { inTheWay });
+  }
   if (closed.size && !context.can('Settings', 'Close Month')) {
     throw new BtError(`Rolling back would change bills or receipts dated in closed months (${[...closed].sort().join(', ')}). Reopen those months first.`, 423);
   }
 
   let deleted = 0;
   let restored = 0;
-  for (const group of chunked(touched, 120)) {
+  const billRefOf = (row: StoredRow) => firestore.collection(BT_COLLECTIONS.bills).doc(row.billId as string);
+  const rowRefOf = (row: StoredRow) => firestore.collection(BT_COLLECTIONS.importJobs).doc(jobId).collection(BT_COLLECTIONS.importRows).doc(String(row.row).padStart(5, '0'));
+  for (const group of chunked(touched.filter((row) => row.state === 'imported'), 120)) {
     const batch = firestore.batch();
     for (const row of group) {
-      const billRef = firestore.collection(BT_COLLECTIONS.bills).doc(row.billId as string);
-      if (row.state === 'imported') {
-        batch.update(billRef, { isDeleted: true, deletedAt: nowIso(), deletedBy: context.userId, deleteReason: `Import ${job.jobNumber} rolled back: ${reason}`, paymentStatus: 'cancelled', outstandingAmount: 0, updatedAt: nowIso() });
-        if (row.collectionId) {
-          batch.update(firestore.collection(BT_COLLECTIONS.collections).doc(row.collectionId), { status: 'cancelled', cancelledBy: context.userId, cancelledAt: nowIso(), cancelReason: `Import rolled back: ${reason}`, updatedAt: nowIso() });
-          const releaseRef = firestore.collection(BT_COLLECTIONS.retention).doc(`${row.billId}-r`);
-          batch.set(releaseRef, { status: 'cancelled', cancelledBy: context.userId, cancelledAt: nowIso(), cancelReason: 'Import rolled back' }, { merge: true });
-        }
-        deleted += 1;
-      } else if (row.previous) {
-        const snapshot = await billRef.get();
-        const bill = { ...(snapshot.data() as StoredBill), id: snapshot.id };
-        const merged = { ...bill, ...(row.previous as Partial<Bill>) };
-        const totals = deriveBillTotals(merged as Bill, calculationOptions(config));
-        batch.update(billRef, clean({
-          ...Object.fromEntries(Object.entries(row.previous).map(([key, value]) => [key, value === null ? FieldValue.delete() : value])),
+      batch.update(billRefOf(row), { isDeleted: true, deletedAt: nowIso(), deletedBy: context.userId, deleteReason: `Import ${job.jobNumber} rolled back: ${reason}`, paymentStatus: 'cancelled', outstandingAmount: 0, updatedAt: nowIso() });
+      if (row.collectionId) {
+        batch.update(firestore.collection(BT_COLLECTIONS.collections).doc(row.collectionId), { status: 'cancelled', cancelledBy: context.userId, cancelledAt: nowIso(), cancelReason: `Import rolled back: ${reason}`, updatedAt: nowIso() });
+      }
+      const releaseId = `${row.billId}-r`;
+      if (ownReleases.has(releaseId)) {
+        batch.update(firestore.collection(BT_COLLECTIONS.retention).doc(releaseId), { status: 'cancelled', cancelledBy: context.userId, cancelledAt: nowIso(), cancelReason: 'Import rolled back' });
+      }
+      batch.update(rowRefOf(row), { state: 'rolled_back' });
+      deleted += 1;
+    }
+    await batch.commit();
+  }
+  // A bill put back takes its totals, and the releases its receipts made, with it.
+  for (const group of chunked(touched.filter((row) => row.state === 'updated'), 40)) {
+    restored += await firestore.runTransaction(async (transaction) => {
+      const snapshots = await transaction.getAll(...group.map(billRefOf));
+      const bills = group.flatMap((row, index) => {
+        if (!row.previous || !snapshots[index].exists) return [];
+        const bill = { ...(snapshots[index].data() as StoredBill), id: snapshots[index].id };
+        const merged: StoredBill = { ...bill, ...row.previous };
+        const totals = deriveBillTotals(merged, calculationOptions(config));
+        return [{ row, previous: row.previous, version: (bill.version ?? 1) + 1, merged: { ...merged, netReceivable: totals.netReceivable }, totals }];
+      });
+      const releases = await readReleases(transaction, bills.map((entry) => entry.merged));
+      for (const { row, previous, version, merged, totals } of bills) {
+        transaction.update(billRefOf(row), clean({
+          ...Object.fromEntries(Object.entries(previous).map(([key, value]) => [key, value === null ? FieldValue.delete() : value])),
+          // An import made before the tokens were kept: worked out again from the values put back.
+          ...(previous.searchTokens ? {} : { searchTokens: buildSearchTokens(merged) }),
           ...derivedFields(totals),
-          version: (bill.version ?? 1) + 1,
+          version,
           updatedAt: nowIso(),
           updatedBy: context.userId,
         }));
-        restored += 1;
+        syncReleases(transaction, context, merged, releases.get(merged.id), config);
       }
-      batch.update(firestore.collection(BT_COLLECTIONS.importJobs).doc(jobId).collection(BT_COLLECTIONS.importRows).doc(String(row.row).padStart(5, '0')), { state: 'rolled_back' });
-    }
-    await batch.commit();
+      for (const row of group) transaction.update(rowRefOf(row), { state: 'rolled_back' });
+      return bills.length;
+    });
   }
   await firestore.collection(BT_COLLECTIONS.importJobs).doc(jobId).update({ status: 'rolled_back', rolledBackAt: nowIso(), rolledBackBy: context.userId, rollbackReason: reason });
   await logActivity(context, { entityType: 'import', entityId: jobId, action: 'import_rolled_back', recordRef: job.jobNumber, summary: `Import ${job.jobNumber} rolled back: ${deleted} bill(s) removed, ${restored} restored`, reason });
   return { deleted, restored };
+}
+
+/**
+ * What has come to rest, since the import, on the bills it created: credit and debit notes, receipts and
+ * retention releases. The things a bill cannot be deleted under (`dependentsOf`), read for all of them
+ * together — an import is hundreds of bills — and leaving out what this import brought in itself, which
+ * goes with them (`ownReleases`: its releases still active).
+ */
+async function restingOn(context: BtContext, jobId: string, bills: readonly StoredBill[]): Promise<{ inTheWay: string[]; ownReleases: Set<string> }> {
+  const isOwn = (id: string) => id.startsWith(importedPrefix(jobId));
+  const pointingAt = async (collection: string, field: string) => {
+    const snapshots = await Promise.all(chunked(bills.map((bill) => bill.id), 30).map((ids) => db().collection(collection).where(field, 'in', ids).get()));
+    return snapshots.flatMap((snapshot) => snapshot.docs.map((doc) => ({ ...doc.data(), id: doc.id }) as Record<string, unknown> & { id: string })).filter((entry) => entry.organizationId === context.organizationId);
+  };
+  const [notesAgainst, notesSettling, releasedBy, releasedAgainst] = await Promise.all([
+    pointingAt(BT_COLLECTIONS.bills, 'againstBillId'),
+    pointingAt(BT_COLLECTIONS.bills, 'adjustsNoteId'),
+    pointingAt(BT_COLLECTIONS.retention, 'retentionBillId'),
+    pointingAt(BT_COLLECTIONS.retention, 'againstBillId'),
+  ]);
+  const notes = [...notesAgainst, ...notesSettling].filter((note) => !note.isDeleted && !isOwn(note.id));
+  const releases = [...releasedBy, ...releasedAgainst].filter((release) => release.status === 'active');
+  const count = (ids: string[], one: string, many: string) => {
+    const size = new Set(ids).size;
+    return size ? `${size} ${size === 1 ? one : many}` : '';
+  };
+  const inTheWay = bills.flatMap((bill) => {
+    const parts = [
+      count(notes.filter((note) => note.againstBillId === bill.id || note.adjustsNoteId === bill.id).map((note) => note.id), 'credit/debit note', 'credit/debit notes'),
+      count((bill.collections ?? []).filter((entry) => entry.status !== 'cancelled' && !isOwn(entry.collectionId)).map((entry) => entry.collectionId), 'receipt', 'receipts'),
+      count(releases.filter((release) => !isOwn(release.id) && (release.retentionBillId === bill.id || release.againstBillId === bill.id)).map((release) => release.id), 'retention release', 'retention releases'),
+    ].filter(Boolean);
+    return parts.length ? [`row ${bill.importRowNumber} (${billRecordRef(bill) ?? bill.id}): ${inWords(parts)}`] : [];
+  });
+  return { inTheWay, ownReleases: new Set(releases.filter((release) => isOwn(release.id)).map((release) => release.id)) };
 }
 
 const chunked = <T>(items: readonly T[], size: number): T[][] => {
@@ -870,7 +1222,7 @@ export interface ReconciliationRow {
 }
 
 export interface Reconciliation {
-  job: BillImportJob;
+  job: ImportJobRecord;
   totals: ReconciliationLine;
   byProject: ReconciliationLine[];
   byBillType: ReconciliationLine[];
@@ -934,8 +1286,10 @@ export async function reconcileImport(context: BtContext, jobId: string): Promis
     if (toPaise(excelNet) === toPaise(liveNet) && toPaise(excelReceived) === toPaise(liveReceived) && toPaise(excelOutstanding) === toPaise(liveOutstanding)) continue;
     const explanation: string[] = [];
     if (!bill || bill.isDeleted) explanation.push('Bill no longer exists in SEL LIVE.');
-    if (parsed.netMismatch) explanation.push(`Sheet net was typed over the formula: ${excelNet} vs calculated ${parsed.calculated.net}.`);
+    if (parsed.netMismatch) explanation.push(`Sheet net was typed over the formula: ${formatINR(excelNet)}, calculated ${formatINR(parsed.calculated.net)}.`);
     else if (toPaise(excelNet) !== toPaise(liveNet) && Math.abs(excelNet - liveNet) <= 1) explanation.push('Rounding within the ₹1 tolerance.');
+    // An export of a certified bill, brought back: the bill keeps its raised figures beside the certified ones (`changesFromRow`).
+    else if (bill?.certification && toPaise(excelNet) !== toPaise(liveNet) && toPaise(excelNet) === toPaise(bill.netReceivable)) explanation.push('The sheet carries the deductions the client certified; the figures here are the bill as raised.');
     if (bill && bill.version !== row.importVersion) explanation.push('Bill has been edited or received against since the import.');
     if (toPaise(excelReceived) !== toPaise(liveReceived) && bill?.version === row.importVersion) explanation.push('Receipt total differs from the sheet.');
     if (!explanation.length) explanation.push('Unexplained — review this row.');

@@ -9,15 +9,17 @@ import 'server-only';
  * real query total, not the sum of the 25 rows on screen.
  */
 
-import { billLedger, combinedLedger, effectiveDeductions, financialYearOf, financialYearRange, isoWeekOf } from '../calculations.ts';
+import { addDays, billLedger, effectiveDeductions, financialYearOf, financialYearRange, isoWeekOf, ledgerBetween, monthKeyOf } from '../calculations.ts';
 import { isEnabledForProject } from '../categories.ts';
 import { canBeCertified, certificationSummary, certificationTotals, compareCertification, isNoteType, notesByInvoice, receiptBlockReason, type CertificationSummary } from '../certification.ts';
-import { isInvolved, isMyTask, isNamedInWorkflow } from '../workflow.ts';
-import { sumBy } from '../money.ts';
+import { isInvolved, isMyTask, isNamedInWorkflow, markUnraised } from '../workflow.ts';
+import { sumBy, sumMoney } from '../money.ts';
 import {
   ageingReport,
   billAgeingBucket,
   billAgeingDays,
+  billAsOf,
+  billedOnly,
   billTotals,
   collectionLines,
   dashboardKpis,
@@ -30,11 +32,16 @@ import {
   forecastWindows,
   groupBills,
   isOpen,
+  isProforma,
   monthlyFlow,
+  monthsBetween,
+  monthsOfEveryYear,
+  releasesInView,
   monthlySummary,
   OUTSTANDING_CHIPS,
   paginate,
   retentionReport,
+  retentionStillHeld,
   sortBills,
   sumMonthlyRows,
   targetPerformance,
@@ -43,6 +50,7 @@ import {
   type BillFilters,
   type BillSortKey,
   type GroupDimension,
+  type GroupRow,
   type OutstandingChip,
   type ReportContext,
 } from '../reports.ts';
@@ -65,7 +73,7 @@ import {
 } from '../types.ts';
 import { deductionTypesByProject, projectDeductionTypes } from '../deduction-types.ts';
 import { certificationRuleBase } from './certification';
-import { BtError, db, type BtContext } from './context';
+import { BtError, db, type BtContext, type BtResource } from './context';
 import { BT_COLLECTIONS, loadBill, loadBillsById, loadClients, loadConfig, loadGstSetup, loadProjects, loadScopedBills, loadScopedDocs, loadScopedNotes, loadUsers } from './store';
 
 /* ── filters from the URL ────────────────────────────────────────────────── */
@@ -76,6 +84,9 @@ const list = (params: URLSearchParams, key: string) =>
     .flatMap((value) => value.split(','))
     .map((value) => value.trim())
     .filter(Boolean);
+
+/** Values that may hold a comma themselves (a DGM office, a sub category): one per parameter, never split. */
+const whole = (params: URLSearchParams, key: string) => params.getAll(key).map((value) => value.trim()).filter(Boolean);
 
 const oneOf = <T extends string>(values: readonly T[], candidates: string[]): T[] => candidates.filter((value): value is T => (values as readonly string[]).includes(value));
 const dateParam = (params: URLSearchParams, key: string) => {
@@ -97,8 +108,8 @@ export function parseFilters(params: URLSearchParams, today: string): BillFilter
     to: dateParam(params, 'to'),
     projectIds: list(params, 'project'),
     clientIds: list(params, 'client'),
-    dgmOffices: list(params, 'dgm'),
-    billTypeNames: list(params, 'billType'),
+    dgmOffices: whole(params, 'dgm'),
+    billTypeNames: whole(params, 'billType'),
     categories: list(params, 'category'),
     transactionTypes: oneOf(TRANSACTION_TYPES, list(params, 'txn')),
     paymentStatuses: oneOf(PAYMENT_STATUSES, list(params, 'payment')),
@@ -114,6 +125,7 @@ export function parseFilters(params: URLSearchParams, today: string): BillFilter
     outstandingOnly: params.get('open') === '1',
     chips: oneOf(OUTSTANDING_CHIPS, list(params, 'chip')) as OutstandingChip[],
     taxableOrAdvance: params.get('marker') || undefined,
+    raised: params.get('raised') === '1' ? true : params.get('raised') === '0' ? false : undefined,
     billIds: list(params, 'ids'),
     asOf: dateParam(params, 'asOf') ?? today,
   };
@@ -125,18 +137,54 @@ interface Loaded {
   config: BillTrackingConfig;
   filters: ReturnType<typeof parseFilters>;
   context: ReportContext;
+  /** Every bill the caller may see for this, whatever year it is of. */
+  every: Bill[];
+  /** The chosen financial year's. */
   all: Bill[];
+  /** Those the filters match. */
   bills: Bill[];
+  /** Those the filters match in any year: a receipt, or the money owed today, has no regard for the bill's year. */
+  anyYear: Bill[];
+  /**
+   * The raised bills what is owed is read over: `anyYear`, or the chosen year's where Settings has the
+   * balances follow the year.
+   */
+  position: Bill[];
 }
 
-/** Loads the FY's in-scope bills once and applies the URL filters. */
-async function load(btContext: BtContext, params: URLSearchParams): Promise<Loaded> {
+/** The bills as the reports read them: as on the date asked for, those not yet raised marked so. */
+function asRead(stored: readonly Bill[], config: BillTrackingConfig, asOf: string, today: string): Bill[] {
+  const marked = markUnraised(stored, config.settings);
+  return asOf < today ? marked.flatMap((bill) => billAsOf(bill, asOf, config.settings.tolerance) ?? []) : marked;
+}
+
+function arrange(config: BillTrackingConfig, filters: ReturnType<typeof parseFilters>, every: Bill[], params: URLSearchParams): Loaded {
+  const context = reportContext(config, filters.asOf);
+  if (params.get('pi') === '1') filters.piMarker = config.settings.piMarker;
+  const flaw = params.get('check');
+  const suspects = flaw ? new Set(dataQualityIds(every, config, flaw)) : null;
+  const all = filters.financialYear ? every.filter((bill) => bill.financialYear === filters.financialYear) : every;
+  const pick = (bills: Bill[], by: BillFilters) => filterBills(suspects ? bills.filter((bill) => suspects.has(bill.id)) : bills, by, context);
+  const bills = pick(all, filters);
+  const anyYear = pick(every, { ...filters, financialYear: undefined, from: undefined, to: undefined });
+  return { config, filters, context, every, all, bills, anyYear, position: billedOnly(config.settings.balancesAllYears === false ? bills : anyYear) };
+}
+
+/**
+ * Loads the bills the caller may see under this permission and applies the URL filters. Every year is
+ * read once: a year of bills is a few hundred documents, and what is owed, what came in this month and
+ * the retention still held all reach back past the year chosen.
+ */
+async function load(btContext: BtContext, params: URLSearchParams, permission: [BtResource, string]): Promise<Loaded> {
   const filters = parseFilters(params, btContext.today);
   // Settings and bills do not depend on each other: one round trip, not two.
-  const [config, all] = await Promise.all([loadConfig(btContext.organizationId), loadScopedBills(btContext, filters.financialYear)]);
-  const context = reportContext(config, filters.asOf);
-  return { config, filters, context, all, bills: filterBills(all, filters, context) };
+  const [config, stored] = await Promise.all([loadConfig(btContext.organizationId), loadScopedBills({ organizationId: btContext.organizationId, scope: btContext.scopeFor(...permission) })]);
+  return arrange(config, filters, asRead(stored, config, filters.asOf, btContext.today), params);
 }
+
+/** The releases recorded by the date asked for, on the projects this permission covers. */
+const loadReleases = async (btContext: BtContext, permission: [BtResource, string], asOf: string): Promise<RetentionRelease[]> =>
+  (await loadScopedDocs<RetentionRelease>(BT_COLLECTIONS.retention, { organizationId: btContext.organizationId, scope: btContext.scopeFor(...permission) })).filter((release) => release.status === 'active' && release.releaseDate <= asOf);
 
 /* ── lookups ─────────────────────────────────────────────────────────────── */
 
@@ -147,7 +195,15 @@ export async function lookups(context: BtContext) {
   const resources = ['Dashboard', 'Bills', 'Collections', 'Retention', 'Follow-ups', 'Targets', 'Import', 'Reports', 'Settings'] as const;
   const actions = ['View', 'Add', 'Edit', 'Submit', 'Delete', 'Verify', 'Approve', 'Raise', 'Override Status', 'Edit After Approval', 'Certify', 'Cancel', 'Hold Unallocated', 'Manage', 'Import', 'Rollback', 'Export', 'Close Month'];
   const permissions: Record<string, string[]> = {};
-  for (const resource of resources) permissions[resource] = actions.filter((action) => context.can(resource, action));
+  // Rights held on some projects only: the screens offer an action on a bill just where it is allowed.
+  const onProjects: Record<string, Record<string, string[]>> = {};
+  for (const resource of resources) {
+    permissions[resource] = actions.filter((action) => context.can(resource, action));
+    for (const action of permissions[resource]) {
+      const allowed = context.scopeFor(resource, action);
+      if (allowed && (context.scope === null || allowed.length < context.scope.length)) (onProjects[resource] ??= {})[action] = allowed;
+    }
+  }
   return {
     config,
     projects,
@@ -156,6 +212,7 @@ export async function lookups(context: BtContext) {
     gstSetup: { ...gstSetup, registrations: gstSetup.registrations.filter((registration) => registration.active) },
     dgmOffices: [...new Set(config.projectProfiles.map((profile) => profile.dgmOffice).filter((value): value is string => Boolean(value)))].sort(),
     permissions,
+    onProjects,
     allProjects: context.scope === null,
     today: context.today,
     currentFy: financialYearOf(context.today),
@@ -218,7 +275,7 @@ async function withCertification(context: BtContext, bills: readonly Bill[], set
 
 async function listCertification(context: BtContext, params: URLSearchParams, loaded: Loaded) {
   const { bills, context: rc, filters, config } = loaded;
-  const rows = (await withCertification(context, bills, config.settings)).filter(({ summary }) => certificationFilter(summary, params.get('cert')));
+  const rows = (await withCertification(context, billedOnly(bills), config.settings)).filter(({ summary }) => certificationFilter(summary, params.get('cert')));
   const direction = params.get('dir') === 'asc' ? 1 : -1;
   const requested = params.get('sort') ?? '';
   let sorted: typeof rows;
@@ -260,17 +317,15 @@ async function listCertification(context: BtContext, params: URLSearchParams, lo
 async function loadMine(btContext: BtContext, params: URLSearchParams): Promise<Loaded> {
   const config = await loadConfig(btContext.organizationId);
   const filters = parseFilters(params, btContext.today);
-  const everything = await loadScopedBills({ organizationId: btContext.organizationId, scope: null }, filters.financialYear);
+  const everything = await loadScopedBills({ organizationId: btContext.organizationId, scope: null });
   const actor = { userId: btContext.userId, can: (resource: string, action: string, projectId?: string) => btContext.can(resource as Parameters<BtContext['can']>[0], action, projectId) };
-  const all = everything.filter((bill) => isMyTask(bill, config.settings, actor));
-  const context = reportContext(config, filters.asOf);
-  return { config, filters, context, all, bills: filterBills(all, filters, context) };
+  return arrange(config, filters, asRead(everything, config, filters.asOf, btContext.today).filter((bill) => isMyTask(bill, config.settings, actor)), params);
 }
 
 export async function listBills(context: BtContext, params: URLSearchParams) {
   const mine = params.get('mine') === '1' || context.workflowOnly;
   if (!mine) context.require('Bills', 'View');
-  const loaded = mine ? await loadMine(context, params) : await load(context, params);
+  const loaded = mine ? await loadMine(context, params) : await load(context, params, ['Bills', 'View']);
   const view = params.get('view');
   if (view === 'certified' || view === 'compare') return listCertification(context, params, loaded);
   const { bills, context: rc, filters } = loaded;
@@ -290,8 +345,7 @@ export async function listBills(context: BtContext, params: URLSearchParams) {
 /** Open bills for a receipt allocation picker: search across the FY-independent book. */
 export async function openBillsForAllocation(context: BtContext, params: URLSearchParams) {
   context.require('Collections', 'Add');
-  const config = await loadConfig(context.organizationId);
-  const all = await loadScopedBills(context);
+  const [config, all] = await Promise.all([loadConfig(context.organizationId), loadScopedBills({ organizationId: context.organizationId, scope: context.scopeFor('Collections', 'Add') })]);
   const rc = reportContext(config, context.today);
   const filters: BillFilters = { search: params.get('q') || undefined, projectIds: list(params, 'project'), clientIds: list(params, 'client'), billIds: list(params, 'ids') };
   // `against`: the open credit notes raised against these invoices (a negative balance) — the receipt
@@ -311,10 +365,9 @@ export async function openBillsForAllocation(context: BtContext, params: URLSear
  * (fully paid invoices get credit notes too), never another note.
  */
 export async function invoicesForNote(context: BtContext, params: URLSearchParams) {
-  context.require('Bills', 'View');
   const projectId = params.get('project');
   if (!projectId) return [];
-  context.requireProject(projectId);
+  context.require('Bills', 'View', projectId);
   const snapshot = await db().collection(BT_COLLECTIONS.bills).where('organizationId', '==', context.organizationId).where('projectId', '==', projectId).where('isDeleted', '==', false).get();
   const search = params.get('q')?.trim().toLowerCase();
   const bills = snapshot.docs.map((doc) => ({ ...(doc.data() as Bill), id: doc.id }));
@@ -380,8 +433,7 @@ export async function billDetail(context: BtContext, billId: string) {
   const [config, bill] = await Promise.all([loadConfig(context.organizationId), loadBill(context, billId, { includeDeleted: true, allow: () => true })]);
   // Anyone named on this bill's workflow may open it, whatever their project grants or Bills · View.
   if (!isInvolved(bill, config.settings, context.userId)) {
-    context.requireProject(bill.projectId);
-    context.require('Bills', 'View');
+    context.require('Bills', 'View', bill.projectId);
   }
   const rc = reportContext(config, context.today);
   // A note's retention lands in its invoice's slabs; the invoice is read alongside the records.
@@ -396,9 +448,9 @@ export async function billDetail(context: BtContext, billId: string) {
   // An invoice's notes are those against it; a debit note's, those settling its certification.
   const liveNotes = bill.transactionType === 'debit_note' ? live(settling) : live(notes);
   return {
-    bill: withAgeing(bill, rc),
+    bill: withAgeing(markUnraised([bill], config.settings)[0], rc),
     ledger: billLedger(bill),
-    collections: docs<BillCollection>(collections).sort((a, b) => b.receiptDate.localeCompare(a.receiptDate)),
+    collections: docs<BillCollection>(collections).map((entry) => withinView(entry, (allocation) => allocation.billId === billId || context.inScope(allocation.projectId))).sort((a, b) => b.receiptDate.localeCompare(a.receiptDate)),
     followUps: docs<BillFollowUp>(followUps).sort((a, b) => b.followUpDate.localeCompare(a.followUpDate) || b.createdAt.localeCompare(a.createdAt)),
     comments: docs<BillComment>(comments).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     documents: docs<BillDocument>(documents).filter((document) => !document.isDeleted).sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt)),
@@ -422,19 +474,35 @@ export async function billDetail(context: BtContext, billId: string) {
 
 /* ── collections register ────────────────────────────────────────────────── */
 
+/**
+ * A receipt as somebody may see it. One bank receipt can pay bills of several projects: only the
+ * allocations in view are returned, with `partOf` saying how many others there are — never their bills
+ * or amounts. `amount` is then what the shown bills got, so totals add up to what is on screen.
+ */
+function withinView(entry: BillCollection, sees: (allocation: BillCollection['allocations'][number]) => boolean): BillCollection & { partOf?: number } {
+  const allocations = entry.allocations.filter(sees);
+  if (allocations.length === entry.allocations.length) return entry;
+  const allocated = sumMoney(allocations.map((allocation) => allocation.amount));
+  return { ...entry, allocations, billIds: allocations.map((allocation) => allocation.billId), amount: allocated, allocatedAmount: allocated, unallocatedAmount: 0, partOf: entry.allocations.length - allocations.length };
+}
+
 export async function listCollections(context: BtContext, params: URLSearchParams) {
   context.require('Collections', 'View');
   const filters = parseFilters(params, context.today);
-  const docs = await loadScopedCollections(context);
+  const scope = context.scopeFor('Collections', 'View');
+  const docs = await loadScopedCollections({ organizationId: context.organizationId, scope });
   const status = params.get('status');
   const search = filters.search?.toLowerCase();
   const range = filters.financialYear ? financialYearRange(filters.financialYear) : null;
+  const chosen = filters.projectIds ?? [];
+  // What is shown, searched and totalled is the part of each receipt on the projects seen — and, with a
+  // project chosen, on that project.
   const matched = docs
-    .filter((entry) => entry.projectIds.some((id) => context.inScope(id)))
+    .map((entry) => withinView(entry, ({ projectId }) => (scope === null || scope.includes(projectId)) && (!chosen.length || chosen.includes(projectId))))
+    .filter((entry) => entry.allocations.length > 0)
     .filter((entry) => !range || (entry.receiptDate >= range.from && entry.receiptDate <= range.to))
     .filter((entry) => !filters.from || entry.receiptDate >= filters.from)
     .filter((entry) => !filters.to || entry.receiptDate <= filters.to)
-    .filter((entry) => !filters.projectIds?.length || entry.projectIds.some((id) => filters.projectIds?.includes(id)))
     .filter((entry) => !params.get('mode') || entry.paymentMode === params.get('mode'))
     .filter((entry) => !search || [entry.utrNumber, entry.bankReference, entry.remarks, entry.clientNameSnapshot, ...entry.allocations.flatMap((a) => [a.gstInvoiceNumber, a.billSerialNumber, a.projectNameSnapshot])].some((value) => value?.toLowerCase().includes(search)))
     .sort((a, b) => b.receiptDate.localeCompare(a.receiptDate) || b.createdAt.localeCompare(a.createdAt));
@@ -456,7 +524,7 @@ export async function listCollections(context: BtContext, params: URLSearchParam
 }
 
 /** Receipts touching any in-scope project. `projectIds` is an array, so scope uses array-contains-any. */
-async function loadScopedCollections(context: BtContext): Promise<(BillCollection & { projectIds: string[] })[]> {
+async function loadScopedCollections(context: Pick<BtContext, 'scope' | 'organizationId'>): Promise<(BillCollection & { projectIds: string[] })[]> {
   if (context.scope && context.scope.length === 0) return [];
   const base = db().collection(BT_COLLECTIONS.collections).where('organizationId', '==', context.organizationId);
   const groups: string[][] = [];
@@ -471,36 +539,45 @@ async function loadScopedCollections(context: BtContext): Promise<(BillCollectio
 
 export async function dashboard(context: BtContext, params: URLSearchParams) {
   context.require('Dashboard', 'View');
-  const { bills, context: rc, filters, config } = await load(context, params);
-  const releases = (await loadScopedDocs<RetentionRelease>(BT_COLLECTIONS.retention, context)).filter((release) => release.status === 'active' && (!filters.projectIds?.length || filters.projectIds.includes(release.projectId)));
-  const targets = await loadScopedTargets(context);
-  const fy = filters.financialYear ?? financialYearOf(rc.asOf);
-  const weeks = financialYearWeeks(fy).filter((week) => week <= isoWeekOf(rc.asOf)).slice(-12);
-  const open = bills.filter(isOpen);
+  const permission: [BtResource, string] = ['Dashboard', 'View'];
+  const [loaded, recorded, targets, noteBills] = await Promise.all([load(context, params, permission), loadReleases(context, permission, dateParam(params, 'asOf') ?? context.today), loadScopedTargets(context), loadScopedNotes(context)]);
+  const { bills, context: rc, filters, config, every, anyYear, position } = loaded;
+  // What was billed is the period's; what is owed is read over every year (`position`).
+  const billed = billedOnly(bills);
+  const waiting = bills.filter((bill) => bill.unraised);
+  const { releases } = releasesInView(recorded, anyYear, every);
+  const fy = filters.financialYear;
+  const thisMonth = monthKeyOf(rc.asOf);
+  const months = fy ?? monthsBetween(monthKeyOf(addDays(`${thisMonth}-01`, -330)), thisMonth);
+  const weeks = fy ? financialYearWeeks(fy).filter((week) => week <= isoWeekOf(rc.asOf)).slice(-12) : Array.from({ length: 12 }, (_, index) => isoWeekOf(addDays(rc.asOf, -7 * (11 - index))));
+  const open = position.filter(isOpen);
   const items = forecastItems(open);
-  const notes = notesByInvoice(await loadScopedNotes(context));
-  const exceptions = exceptionItems(bills, rc, notes);
-  const certifiable = bills.filter((bill) => canBeCertified(bill, config.settings) || (bill.certification && !bill.isDeleted));
+  const notes = notesByInvoice(noteBills);
+  const exceptions = exceptionItems(position, rc, notes, retentionStillHeld(billedOnly(every), recorded));
+  const certifiable = position.filter((bill) => canBeCertified(bill, config.settings) || (bill.certification && !bill.isDeleted));
   return {
     asOf: rc.asOf,
-    financialYear: fy,
-    kpis: dashboardKpis(bills, releases, rc),
-    monthly: monthlyFlow(bills, fy, rc),
-    projects: groupBills(bills, 'project', rc, releases).slice(0, 12),
-    clients: groupBills(bills, 'client', rc, releases).slice(0, 10),
-    billTypes: groupBills(bills, 'category', rc),
-    ageing: ageingReport(bills, rc, { basis: filters.ageingBasis }),
+    financialYear: fy ?? 'all',
+    /** What is owed is shown over every year, whatever year is chosen for the billing. */
+    positionYears: config.settings.balancesAllYears === false ? (fy ?? 'all') : 'all',
+    unraised: { count: waiting.length, net: sumBy(waiting, (bill) => bill.netReceivable) },
+    kpis: dashboardKpis(billed, releases, rc, { position, everyBill: anyYear }),
+    monthly: monthlyFlow(billed, months, rc, anyYear),
+    projects: groupBills(position, 'project', rc, releases).slice(0, 12),
+    clients: groupBills(position, 'client', rc, releases).slice(0, 10),
+    billTypes: groupBills(billed, 'category', rc),
+    ageing: ageingReport(position, rc, { basis: filters.ageingBasis }),
     // A company-wide target counts only when no project is chosen: one project's figures are measured
     // against that project's targets.
-    targets: targetPerformance(targets.filter((target) => !filters.projectIds?.length || (Boolean(target.projectId) && filters.projectIds.includes(target.projectId as string))), bills, weeks),
+    targets: targetPerformance(targets.filter((target) => !filters.projectIds?.length || (Boolean(target.projectId) && filters.projectIds.includes(target.projectId as string))), anyYear, weeks),
     forecast: forecastWindows(items, rc.asOf),
     oldest: sortBills(open, 'ageing', 'desc', rc, filters.ageingBasis).slice(0, 8).map((bill) => slim(withAgeing(bill, rc, filters.ageingBasis))),
-    recentCollections: collectionLines(bills).slice(0, 8),
+    recentCollections: collectionLines(anyYear).slice(0, 8),
     expectedThisWeek: items.filter((item) => isoWeekOf(item.date) === isoWeekOf(rc.asOf)).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 10),
     missedCommitments: open.filter((bill) => commitmentMissed(bill, rc.asOf)).slice(0, 10).map((bill) => slim(withAgeing(bill, rc))),
     needsFollowUp: exceptions.filter((item) => item.kind === 'no_follow_up').slice(0, 10),
     exceptions: exceptionSummary(exceptions),
-    retention: retentionReport(bills, releases, rc).totals,
+    retention: retentionReport(anyYear, releases, rc).totals,
     certification: certificationTotals(certifiable.map((bill) => certificationSummary(bill, notes.get(bill.id) ?? [], config.settings.tolerance))),
     settings: { ageingBuckets: config.settings.ageingBuckets },
   };
@@ -508,7 +585,9 @@ export async function dashboard(context: BtContext, params: URLSearchParams) {
 
 async function loadScopedTargets(context: BtContext): Promise<CollectionTarget[]> {
   const snapshot = await db().collection(BT_COLLECTIONS.targets).where('organizationId', '==', context.organizationId).get();
-  return snapshot.docs.map((doc) => ({ ...(doc.data() as CollectionTarget), id: doc.id })).filter((target) => (target.projectId ? context.inScope(target.projectId) : context.scope === null));
+  // Targets are read by the dashboard, the Targets page and the reports: any of the three on the project.
+  const seen = (projectId?: string) => (['Targets', 'Dashboard', 'Reports'] as const).some((resource) => (projectId ? context.can(resource, 'View', projectId) : context.scopeFor(resource, 'View') === null));
+  return snapshot.docs.map((doc) => ({ ...(doc.data() as CollectionTarget), id: doc.id })).filter((target) => seen(target.projectId));
 }
 
 /* ── reports ─────────────────────────────────────────────────────────────── */
@@ -540,32 +619,45 @@ export type ReportKind = (typeof REPORT_KINDS)[number];
 export async function report(context: BtContext, kind: ReportKind, params: URLSearchParams, permission: [Parameters<BtContext['require']>[0], string] = ['Reports', 'View']) {
   // The Retention and Targets pages reuse these reports under their own permission.
   context.require(permission[0], permission[1]);
-  const { bills, context: rc, filters, config, all } = await load(context, params);
-  const fy = filters.financialYear ?? financialYearOf(rc.asOf);
-  const releases = async () => (await loadScopedDocs<RetentionRelease>(BT_COLLECTIONS.retention, context)).filter((release) => release.status === 'active' && (!filters.projectIds?.length || filters.projectIds.includes(release.projectId)));
+  const loaded = await load(context, params, permission as [BtResource, string]);
+  const { context: rc, filters, config, every, all, anyYear, position } = loaded;
+  // Reports are of what was billed: a bill the client has not been sent is left out, and counted beside.
+  const bills = billedOnly(loaded.bills);
+  const waiting = loaded.bills.filter((bill) => bill.unraised);
+  const fy = filters.financialYear;
+  const inView = async () => releasesInView(await loadReleases(context, permission as [BtResource, string], rc.asOf), anyYear, every);
   const dimension = (params.get('by') as GroupDimension | null) ?? 'project';
-  const base = { kind, asOf: rc.asOf, financialYear: filters.financialYear ?? 'all' };
+  const base = { kind, asOf: rc.asOf, financialYear: fy ?? 'all', unraised: { count: waiting.length, net: sumBy(waiting, (bill) => bill.netReceivable) } };
+  /** Retention is a running balance: held, released and left are to date, whatever period is billed. */
+  const withRetentionToDate = async (rows: GroupRow[], by: GroupDimension) => {
+    const { releases, leftOut } = await inView();
+    const toDate = new Map(groupBills(billedOnly(anyYear), by, rc, releases).map((row) => [row.key, row]));
+    return { releasesLeftOut: leftOut, rows: rows.map((row) => ({ ...row, retentionToDate: toDate.get(row.key)?.retention ?? 0, retentionReleased: toDate.get(row.key)?.retentionReleased ?? 0, retentionBalance: toDate.get(row.key)?.retentionBalance ?? 0 })) };
+  };
 
   switch (kind) {
     case 'monthly':
     case 'pi': {
-      const subset = kind === 'pi' ? bills.filter((bill) => (bill.taxableOrAdvance ?? '').toUpperCase() === config.settings.piMarker.toUpperCase() || bill.transactionType === 'advance') : bills;
-      const rows = monthlySummary(subset, fy, config.billCategories);
-      return { ...base, financialYear: fy, rows, totals: sumMonthlyRows(rows), piMarker: config.settings.piMarker, billCount: subset.length };
+      const marker = config.settings.piMarker;
+      const of = (list: Bill[]) => (kind === 'pi' ? list.filter((bill) => isProforma(bill, marker)) : list);
+      const subset = of(bills);
+      const rows = monthlySummary(subset, fy ?? monthsOfEveryYear(subset, rc.asOf), config.billCategories, of(anyYear));
+      return { ...base, rows, totals: sumMonthlyRows(rows), piMarker: config.settings.piMarker, billCount: subset.length };
     }
     case 'project-wise':
-      return { ...base, rows: groupBills(bills, 'project', rc, await releases()), totals: billTotals(bills) };
+      return { ...base, ...(await withRetentionToDate(groupBills(bills, 'project', rc), 'project')), totals: billTotals(bills) };
     case 'client-wise':
-      return { ...base, rows: groupBills(bills, 'client', rc, await releases()), totals: billTotals(bills) };
+      return { ...base, ...(await withRetentionToDate(groupBills(bills, 'client', rc), 'client')), totals: billTotals(bills) };
     case 'dgm-office':
-      return { ...base, rows: groupBills(bills, 'dgmOffice', rc, await releases()), totals: billTotals(bills) };
+      return { ...base, ...(await withRetentionToDate(groupBills(bills, 'dgmOffice', rc), 'dgmOffice')), totals: billTotals(bills) };
     case 'bill-type':
       return { ...base, rows: groupBills(bills, params.get('by') === 'category' ? 'category' : 'billType', rc), totals: billTotals(bills) };
     case 'collections': {
-      const from = filters.from ?? financialYearRange(fy)?.from;
-      const to = filters.to ?? financialYearRange(fy)?.to;
+      const range = fy ? financialYearRange(fy) : null;
+      const from = filters.from ?? range?.from;
+      const to = filters.to ?? range?.to;
       // Receipts are dated independently of their bills: use every in-scope bill, filtered by receipt date.
-      const lines = collectionLines(filterBills(await loadScopedBills(context), { ...filters, financialYear: undefined, from: undefined, to: undefined }, rc), from, to);
+      const lines = collectionLines(anyYear, from, to);
       const byMonth = new Map<string, number>();
       lines.forEach((line) => byMonth.set(line.receiptDate.slice(0, 7), (byMonth.get(line.receiptDate.slice(0, 7)) ?? 0) + line.amount));
       return { ...base, from, to, rows: lines, total: sumBy(lines, (line) => line.amount), byMonth: [...byMonth.entries()].sort().map(([month, amount]) => ({ month, amount: Math.round(amount * 100) / 100 })) };
@@ -575,18 +667,20 @@ export async function report(context: BtContext, kind: ReportKind, params: URLSe
     case 'retention': {
       // One read of the releases: the report, the bifurcation by rate and the list share it. A note's
       // retention lands in its invoice's slabs, so invoices outside this year's slice are read too.
-      const loaded = new Set(all.map((bill) => bill.id));
-      const missing = bills.flatMap((bill) => (bill.againstBillId && !loaded.has(bill.againstBillId) ? [bill.againstBillId] : []));
-      const [ledger, earlier] = await Promise.all([releases(), missing.length ? loadBillsById(context, missing) : Promise.resolve([])]);
+      // Held less released only means something over every year, so the year chosen is not applied here.
+      const holding = billedOnly(anyYear);
+      const { releases: ledger, leftOut } = await inView();
       return {
         ...base,
-        ...retentionReport(bills, ledger, rc),
-        bifurcation: retentionBifurcation(bills, ledger, config.deductionTypes, [...all, ...earlier], deductionTypesByProject(config)),
+        financialYear: 'all',
+        ...retentionReport(holding, ledger, rc),
+        bifurcation: retentionBifurcation(holding, ledger, config.deductionTypes, every, deductionTypesByProject(config)),
         releases: [...ledger].sort((a, b) => b.releaseDate.localeCompare(a.releaseDate)),
+        releasesLeftOut: leftOut,
       };
     }
     case 'ageing':
-      return { ...base, ...ageingReport(filters.financialYear ? bills : bills, rc, { basis: filters.ageingBasis, dimension }) };
+      return { ...base, ...ageingReport(bills, rc, { basis: filters.ageingBasis, dimension }) };
     case 'not-received': {
       const rows = sortBills(bills.filter(isOpen), 'billDate', 'asc', rc).map((bill) => slim(withAgeing(bill, rc, filters.ageingBasis)));
       return { ...base, rows, totals: billTotals(rows) };
@@ -597,12 +691,13 @@ export async function report(context: BtContext, kind: ReportKind, params: URLSe
       return { ...base, rows, totals: billTotals(rows), deductionTypes: config.deductionTypes };
     }
     case 'exceptions': {
-      const items = exceptionItems(bills, rc, notesByInvoice(await loadScopedNotes(context)));
+      const [noteBills, recorded] = await Promise.all([loadScopedNotes(context), loadReleases(context, permission as [BtResource, string], rc.asOf)]);
+      const items = exceptionItems(bills, rc, notesByInvoice(noteBills), retentionStillHeld(billedOnly(every), recorded));
       return { ...base, summary: exceptionSummary(items), rows: params.get('type') ? items.filter((item) => item.kind === params.get('type')) : items };
     }
     case 'forecast': {
-      const items = forecastItems(bills.filter(isOpen)).sort((a, b) => a.date.localeCompare(b.date));
-      return { ...base, windows: forecastWindows(items, rc.asOf), rows: items.filter((item) => item.date >= rc.asOf) };
+      const items = forecastItems(position.filter(isOpen)).sort((a, b) => a.date.localeCompare(b.date));
+      return { ...base, windows: forecastWindows(items, rc.asOf), rows: items };
     }
     case 'targets':
     case 'performance': {
@@ -610,21 +705,27 @@ export async function report(context: BtContext, kind: ReportKind, params: URLSe
       // company-wide target counts only when no project is chosen.
       const chosen = filters.projectIds ?? [];
       const targets = (await loadScopedTargets(context)).filter((target) => !chosen.length || (Boolean(target.projectId) && chosen.includes(target.projectId as string)));
-      const counted = chosen.length ? all.filter((bill) => chosen.includes(bill.projectId)) : all;
-      const weeks = financialYearWeeks(fy);
+      // A receipt counts in the week it came, whatever year its bill is of.
+      const counted = chosen.length ? every.filter((bill) => chosen.includes(bill.projectId)) : every;
+      const weeks = fy ? financialYearWeeks(fy) : [...new Set([...targets.map((target) => target.week), ...collectionLines(counted).map((line) => isoWeekOf(line.receiptDate))])].sort();
       const performance = targetPerformance(targets, counted, weeks).filter((row) => row.target > 0 || row.actual > 0);
       const byDimension = kind === 'performance' ? performanceBy(counted, targets, (params.get('by') as 'owner' | 'project' | 'dgmOffice' | null) ?? 'project', fy) : [];
-      return { ...base, financialYear: fy, weeks: performance, targets: targets.filter((target) => target.financialYear === fy).sort((a, b) => b.week.localeCompare(a.week)), byDimension };
+      return { ...base, weeks: performance, targets: targets.filter((target) => !fy || target.financialYear === fy).sort((a, b) => b.week.localeCompare(a.week)), byDimension };
     }
     case 'project-ledger':
     case 'client-ledger': {
       const key = kind === 'project-ledger' ? params.get('project') : params.get('client');
       if (!key) return { ...base, lines: [], needsSelection: true };
-      const subset = all.filter((bill) => (kind === 'project-ledger' ? bill.projectId === key : bill.clientId === key));
-      return { ...base, lines: combinedLedger(subset), totals: billTotals(subset) };
+      // The dates choose the entries shown; what came before them is the opening balance, whatever its year.
+      const range = fy ? financialYearRange(fy) : null;
+      const from = filters.from ?? range?.from;
+      const to = filters.to ?? range?.to;
+      const subset = billedOnly(every).filter((bill) => (kind === 'project-ledger' ? bill.projectId === key : bill.clientId === key && (!filters.projectIds?.length || filters.projectIds.includes(bill.projectId))));
+      return { ...base, from, to, ...ledgerBetween(subset, from, to), totals: billTotals(subset.filter((bill) => (!from || bill.billDate >= from) && (!to || bill.billDate <= to))) };
     }
     case 'data-quality':
       return { ...base, ...dataQuality(all, config) };
+
     case 'certification': {
       // Raised vs certified, per project: what the client changed and what is still to adjust — the
       // projects with the largest notes to raise (taxable + GST) first.
@@ -644,8 +745,8 @@ export async function report(context: BtContext, kind: ReportKind, params: URLSe
   }
 }
 
-function performanceBy(bills: readonly Bill[], targets: readonly CollectionTarget[], dimension: 'owner' | 'project' | 'dgmOffice', fy: string) {
-  const range = financialYearRange(fy);
+function performanceBy(bills: readonly Bill[], targets: readonly CollectionTarget[], dimension: 'owner' | 'project' | 'dgmOffice', fy: string | undefined) {
+  const range = fy ? financialYearRange(fy) : null;
   const lines = collectionLines(bills, range?.from, range?.to);
   const keyOfLine = (line: ReturnType<typeof collectionLines>[number]) => (dimension === 'owner' ? line.ownerId ?? '—' : dimension === 'project' ? line.projectId : line.dgmOffice ?? '—');
   const groups = new Map<string, { label: string; target: number; actual: number }>();
@@ -660,7 +761,7 @@ function performanceBy(bills: readonly Bill[], targets: readonly CollectionTarge
     group.actual = Math.round((group.actual + line.amount) * 100) / 100;
     groups.set(key, group);
   }
-  for (const target of targets.filter((entry) => entry.financialYear === fy)) {
+  for (const target of targets.filter((entry) => !fy || entry.financialYear === fy)) {
     const key = dimension === 'owner' ? target.responsibleId ?? '—' : dimension === 'project' ? target.projectId ?? '—' : bills.find((bill) => bill.projectId === target.projectId)?.dgmOffice ?? '—';
     const group = groups.get(key) ?? { label: dimension === 'owner' ? target.responsibleName ?? 'Unassigned' : labelOf(key), target: 0, actual: 0 };
     group.target = Math.round((group.target + target.amount) * 100) / 100;
@@ -668,6 +769,9 @@ function performanceBy(bills: readonly Bill[], targets: readonly CollectionTarge
   }
   return [...groups.entries()].map(([key, group]) => ({ key, ...group, achievement: group.target > 0 ? Math.round((group.actual / group.target) * 1000) / 10 : null })).sort((a, b) => b.actual - a.actual);
 }
+
+/** The bills one of the data quality checks finds: what its link in Settings opens in the register. */
+const dataQualityIds = (bills: readonly Bill[], config: BillTrackingConfig, key: string): string[] => dataQuality(bills, config).checks.find((check) => check.key === key)?.billIds ?? [];
 
 /** The post-migration clean-up list (Settings · Data Quality). */
 function dataQuality(bills: readonly Bill[], config: BillTrackingConfig) {
@@ -703,9 +807,9 @@ function dataQuality(bills: readonly Bill[], config: BillTrackingConfig) {
   const duplicateIds = new Set([...duplicates.values()].filter((group) => group.length > 1).flat().map((bill) => bill.id));
   const results = checks.map((check) => {
     const hits = bills.filter(check.test);
-    return { key: check.key, label: check.label, count: hits.length, billIds: hits.map((bill) => bill.id).slice(0, 500) };
+    return { key: check.key, label: check.label, count: hits.length, billIds: hits.map((bill) => bill.id) };
   });
-  results.push({ key: 'duplicate_bills', label: 'Possible duplicate bills', count: duplicateIds.size, billIds: [...duplicateIds].slice(0, 500) });
+  results.push({ key: 'duplicate_bills', label: 'Possible duplicate bills', count: duplicateIds.size, billIds: [...duplicateIds] });
   return { checks: results, billCount: bills.length };
 }
 
@@ -713,12 +817,13 @@ function dataQuality(bills: readonly Bill[], config: BillTrackingConfig) {
 
 export async function activityFeed(context: BtContext, params: URLSearchParams) {
   context.require('Bills', 'View');
+  const scope = context.scopeFor('Bills', 'View');
   const limit = Math.min(Number(params.get('limit')) || 50, 200);
   // Newest first from the index; over-fetch so entries outside the caller's scope can be dropped.
   const snapshot = await db().collection(BT_COLLECTIONS.activity).where('organizationId', '==', context.organizationId).orderBy('at', 'desc').limit(limit * 4).get();
   return snapshot.docs
     .map((doc) => ({ ...(doc.data() as BillActivity & { projectId?: string }), id: doc.id }))
-    .filter((entry) => !entry.projectId || context.inScope(entry.projectId))
+    .filter((entry) => !entry.projectId || scope === null || scope.includes(entry.projectId))
     .filter((entry) => !params.get('entity') || entry.entityType === params.get('entity'))
     .sort((a, b) => b.at.localeCompare(a.at))
     .slice(0, limit);

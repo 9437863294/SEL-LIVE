@@ -4,21 +4,23 @@
  * Bill Register (`/bill-tracking/bills`) and Outstanding (`/bill-tracking/outstanding`).
  *
  * One component, two presets: the register lists every bill; Outstanding lists only bills with
- * something left to collect, with ageing, follow-up and commitment columns and the quick-filter
- * chips. Paging, sorting and filtering all happen on the server; the strip above the table shows
- * totals over everything the filters match, not just the page on screen.
+ * something left to collect, with ageing, follow-up and promise columns and the quick-filter chips,
+ * over every year unless one is chosen. Paging, sorting and filtering all happen on the server; the
+ * strip above the table shows totals over everything the filters match, not just the page on screen.
+ *
+ * The columns shown at first all fit a 1440px screen; the rest are in the Columns menu.
  */
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { CalendarClock, Clock, HandCoins, Plus, ReceiptIndianRupee, UserCheck } from 'lucide-react';
+import { AlertTriangle, CalendarClock, Clock, HandCoins, PhoneCall, Plus, ReceiptIndianRupee, UserCheck } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { ClampedText } from '@/components/shared/clamped-text';
+import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { PageHeader } from '@/components/shared/page-header';
 import { PM_DIALOG } from '@/components/project-management/pm-shell';
 import { useToast } from '@/hooks/use-toast';
@@ -26,17 +28,17 @@ import { categoryName } from '@/lib/bill-tracking/categories';
 import { receiptBlockReason } from '@/lib/bill-tracking/certification';
 import { certificationBlocked, stepLabel, stepPermissionText, waitingFor } from '@/lib/bill-tracking/workflow';
 import { LEGACY_EXPORT_HEADERS, legacyExportRows } from '@/lib/bill-tracking/legacy-export';
-import { formatINRCompact } from '@/lib/bill-tracking/money';
 import { exportWorkbook } from '@/lib/report-excel';
 import { isHeldAsRetention } from '@/lib/bill-tracking/calculations';
 import { GST_TYPE_LABELS, type Bill } from '@/lib/bill-tracking/types';
 import type { BillTotals } from '@/lib/bill-tracking/reports';
 
 import { btFetch, useBtQuery, useLookups, useBt, useWorkflowActor } from './bt-client';
-import { BillFilterBar, FilterChips, useUrlFilters } from './bt-filters';
+import { BillFilterBar, FilterChips, OUTSTANDING_CHIPS, useAppliedFilters, useBalanceYear, useUrlFilters, type FilterScope } from './bt-filters';
+import { PersonSelect, WeekSelect } from './bt-pickers';
 import { BtTable, Pager, type BtColumn } from './bt-table';
 import CertificationRegister, { RegisterViewTabs, type RegisterView } from './certification-register';
-import { AgeingBadge, Amount, BtEmpty, BtError, BtLoading, ExportMenu, PaymentStatusBadge, TransactionTypeBadge, WorkflowStatusBadge, dateText, paymentStatusText, percentText, type ExportColumn, StatStrip, TruncatedText } from './bt-ui';
+import { AgeingBadge, Amount, BtEmpty, BtError, BtLoading, ExportMenu, FormField, NotRaisedYet, PICKERS_SCROLL, PaymentStatusBadge, RunningNumber, ShortDate, StatStrip, TransactionTypeText, TruncatedText, WorkflowStatusBadge, dateText, paymentStatusText, percentText, type ExportColumn } from './bt-ui';
 
 export interface BillRow extends Bill {
   ageingDays: number;
@@ -55,23 +57,12 @@ interface ListResponse {
   asOf: string;
 }
 
-const OUTSTANDING_CHIPS = [
-  { value: 'not_received', label: 'Not received' },
-  { value: 'partially_received', label: 'Partially received' },
-  { value: 'overdue', label: 'Overdue' },
-  { value: 'gt30', label: '> 30 days' },
-  { value: 'gt60', label: '> 60 days' },
-  { value: 'gt90', label: '> 90 days' },
-  { value: 'gt180', label: '> 180 days' },
-  { value: 'gt365', label: '> 365 days' },
-  { value: 'commitment_missed', label: 'Commitment missed' },
-];
-
 export function billReference(bill: Pick<Bill, 'gstInvoiceNumber' | 'billSerialNumber' | 'id'>) {
   return bill.gstInvoiceNumber || bill.billSerialNumber || bill.id.slice(0, 8);
 }
 
-export function TotalsStrip({ totals }: { totals: BillTotals }) {
+/** The totals over every bill the filters match. `raisedHref` opens those of them not yet raised. */
+export function TotalsStrip({ totals, raisedHref }: { totals: BillTotals; raisedHref?: string }) {
   return (
     <StatStrip
       items={[
@@ -80,18 +71,30 @@ export function TotalsStrip({ totals }: { totals: BillTotals }) {
         { label: 'Net receivable', value: <Amount value={totals.net} compact /> },
         { label: 'Received', value: <Amount value={totals.received} compact />, tone: 'text-emerald-700' },
         { label: 'Outstanding', value: <Amount value={totals.outstanding} compact />, tone: 'text-rose-700' },
+        ...(totals.unraisedCount
+          ? [{ label: 'Not yet raised', value: <Amount value={totals.unraisedNet} compact />, tone: 'text-amber-700', hint: `${totals.unraisedCount.toLocaleString('en-IN')} bill${totals.unraisedCount === 1 ? '' : 's'}`, href: raisedHref, info: 'Bills still being prepared. They are in the net receivable, but not in the outstanding: the client has not been sent them.' }]
+          : []),
         { label: 'Collection %', value: percentText(totals.collectionPercent) },
       ]}
     />
   );
 }
 
+/** Which filters each page applies: the certification filter belongs to the certification views. */
+const REGISTER_SCOPE: FilterScope = { hide: ['cert'] };
+const OUTSTANDING_SCOPE: FilterScope = { hide: ['cert', 'raised', 'open'] };
+
+type BulkAction = 'assign_owner' | 'set_target_week' | 'set_next_follow_up' | 'set_expected_date';
+
 export default function BillRegister({ mode = 'all' }: { mode?: 'all' | 'outstanding' }) {
   const lookups = useLookups();
   const { can } = useBt();
   const { toast } = useToast();
-  const filters = useUrlFilters();
   const outstanding = mode === 'outstanding';
+  const balanceYear = useBalanceYear();
+  const filters = useUrlFilters({ defaultFy: outstanding ? balanceYear : undefined });
+  const scope = outstanding ? OUTSTANDING_SCOPE : REGISTER_SCOPE;
+  const applied = useAppliedFilters(filters, scope);
   const actor = useWorkflowActor();
   // "Waiting for me": bills whose next stage is this person's. Someone in only through Settings →
   // Workflow sees nothing else.
@@ -105,10 +108,52 @@ export default function BillRegister({ mode = 'all' }: { mode?: 'all' | 'outstan
   const pageSize = Number(filters.get('pageSize')) || 25;
   const query = filters.apiQuery({ sort, dir, page, pageSize, open: outstanding ? '1' : undefined, mine: mine ? '1' : undefined });
   const { data, loading, error, reload } = useBtQuery<ListResponse>(view === 'raised' ? `bills?${query}` : null);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [bulk, setBulk] = useState<null | 'assign_owner' | 'set_target_week' | 'set_next_follow_up' | 'set_expected_date'>(null);
-  const buckets = lookups.config.settings.ageingBuckets;
+  // The bills ticked belong to the list they were ticked in: they stay from page to page, and go as
+  // soon as a filter changes, so a bulk action never reaches bills no longer listed.
+  const list = new URLSearchParams(query);
+  for (const key of ['page', 'pageSize', 'sort', 'dir']) list.delete(key);
+  const listKey = list.toString();
+  const [selection, setSelection] = useState<{ list: string; ids: Set<string> }>({ list: listKey, ids: new Set() });
+  const selected = selection.list === listKey ? selection.ids : new Set<string>();
+  const setSelected = (ids: Set<string>) => setSelection({ list: listKey, ids });
+  const [bulk, setBulk] = useState<BulkAction | null>(null);
+  const settings = lookups.config.settings;
+  const buckets = settings.ageingBuckets;
 
+  const actionsOf = (bill: BillRow) => {
+    const owed = bill.outstandingAmount > 0 && !bill.unraised;
+    const blocked = receiptBlockReason(bill, settings);
+    const receive = owed && !blocked && can('Collections', 'Add', bill.projectId);
+    const certify = owed && blocked && certificationBlocked(bill, settings, actor) === null;
+    const followUp = outstanding && can('Follow-ups', 'Add', bill.projectId);
+    if (!receive && !certify && !followUp) return null;
+    return (
+      <div className="flex justify-end gap-1">
+        {receive ? (
+          <Button asChild size="sm" variant="outline" className="h-7 px-1.5 text-xs max-sm:h-9 max-sm:px-3">
+            <Link href={`/bill-tracking/collections/new?bill=${bill.id}`}>Receive</Link>
+          </Button>
+        ) : null}
+        {certify ? (
+          <Button asChild size="sm" variant="ghost" className="h-7 px-1.5 text-xs text-amber-800 max-sm:h-9 max-sm:px-3" title="Payment waits for the client's certification">
+            <Link href={`/bill-tracking/bills/${bill.id}/certify`}>Certify</Link>
+          </Button>
+        ) : null}
+        {followUp ? (
+          <Button asChild size="sm" variant="ghost" className="h-7 px-1.5 text-xs max-sm:h-9 max-sm:px-3" title="Add a follow-up">
+            <Link href={`/bill-tracking/bills/${bill.id}?tab=followup`}>
+              <PhoneCall className="h-3.5 w-3.5 max-sm:mr-1.5" aria-hidden="true" />
+              <span className="sm:sr-only">Follow-up</span>
+            </Link>
+          </Button>
+        ) : null}
+      </div>
+    );
+  };
+
+  const totals = data?.totals;
+  /** A phone card's six facts are not the same on the two pages. */
+  const fact = (on: 'register' | 'outstanding' | 'both') => (on === 'both' || (on === 'outstanding') === outstanding ? 'detail' : 'more');
   const columns: BtColumn<BillRow>[] = [
     {
       key: 'invoice',
@@ -117,101 +162,83 @@ export default function BillRegister({ mode = 'all' }: { mode?: 'all' | 'outstan
       mobile: 'title',
       sortKey: 'gstInvoiceNumber',
       cell: (bill) => (
-        <div className="min-w-0">
+        <span className="inline-flex flex-wrap items-baseline gap-x-2">
           <Link href={`/bill-tracking/bills/${bill.id}`} className={bill.gstInvoiceNumber ? 'whitespace-nowrap font-medium text-emerald-700 hover:underline' : 'font-medium text-slate-500 hover:underline'}>
             {bill.gstInvoiceNumber || 'NA'}
           </Link>
-          <div className="flex flex-wrap items-center gap-1">
-            <TransactionTypeBadge type={bill.transactionType} />
-            {bill.netMismatch && !bill.netMismatch.resolvedAt ? <span className="text-[10px] font-medium text-amber-700">net mismatch</span> : null}
-          </div>
-        </div>
+          <span className="sm:hidden">
+            <TransactionTypeText type={bill.transactionType} />
+          </span>
+        </span>
       ),
       total: 'Total',
     },
-    { key: 'bill', header: 'Bill no.', label: 'Bill no.', sortKey: 'billSerialNumber', cell: (bill) => <TruncatedText text={bill.billSerialNumber} className="max-w-[150px] text-xs text-slate-600" /> },
-    { key: 'date', header: 'Date', sortKey: 'billDate', cell: (bill) => <span className="whitespace-nowrap">{dateText(bill.billDate)}</span> },
-    { key: 'project', header: 'Project', sortKey: 'projectNameSnapshot', cell: (bill) => <TruncatedText text={bill.projectNameSnapshot} className="max-w-[180px]" /> },
-    { key: 'client', header: 'Client', defaultHidden: !outstanding, cell: (bill) => bill.clientNameSnapshot || '—' },
+    { key: 'txn', header: 'Type', mobile: 'omit', defaultHidden: outstanding, cell: (bill) => <TransactionTypeText type={bill.transactionType} /> },
+    { key: 'bill', header: 'Bill no.', sortKey: 'billSerialNumber', defaultHidden: true, mobile: 'more', cell: (bill) => <RunningNumber text={bill.billSerialNumber} className="text-xs text-slate-600" /> },
+    { key: 'date', header: 'Date', sortKey: 'billDate', sortType: 'date', defaultHidden: outstanding, mobile: fact('register'), cell: (bill) => <ShortDate value={bill.billDate} /> },
+    { key: 'project', header: 'Project', sortKey: 'projectNameSnapshot', mobile: fact('both'), className: 'sm:min-w-[7.5rem]', cell: (bill) => <ClampedText text={bill.projectNameSnapshot} lines={2} /> },
+    { key: 'client', header: 'Client', defaultHidden: !outstanding, mobile: fact('outstanding'), className: 'sm:min-w-[6.5rem]', cell: (bill) => <ClampedText text={bill.clientNameSnapshot} lines={2} /> },
+    { key: 'type', header: 'Sub category', defaultHidden: outstanding, mobile: fact('register'), cell: (bill) => <ClampedText text={bill.billTypeName} lines={2} className="text-[11px]" /> },
+    { key: 'category', header: 'Main category', defaultHidden: true, mobile: 'more', cell: (bill) => <ClampedText text={categoryName(bill.billCategory, lookups.config.billCategories, bill.billCategoryName)} lines={2} className="text-[11px]" /> },
+    { key: 'taxable', header: 'Taxable', align: 'right', sortKey: 'taxableAmount', defaultHidden: true, mobile: 'more', cell: (bill) => <Amount value={bill.taxableAmount} whole signed />, total: <Amount value={totals?.taxable} whole /> },
+    { key: 'gst', header: 'GST', align: 'right', defaultHidden: true, mobile: 'more', cell: (bill) => <Amount value={bill.gstAmount} whole signed />, total: <Amount value={totals?.gst} whole /> },
+    { key: 'gstType', header: 'GST type', defaultHidden: true, mobile: 'more', cell: (bill) => (bill.gstType ? `${GST_TYPE_LABELS[bill.gstType]}${bill.gstPercent ? ` @ ${bill.gstPercent}%` : ''}` : bill.gstAmount ? 'Not split' : '—') },
+    { key: 'cgst', header: 'CGST', align: 'right', defaultHidden: true, mobile: 'more', cell: (bill) => <Amount value={bill.cgstAmount ?? 0} whole muted signed /> },
+    { key: 'sgst', header: 'SGST', align: 'right', defaultHidden: true, mobile: 'more', cell: (bill) => <Amount value={bill.sgstAmount ?? 0} whole muted signed /> },
+    { key: 'igst', header: 'IGST', align: 'right', defaultHidden: true, mobile: 'more', cell: (bill) => <Amount value={bill.igstAmount ?? 0} whole muted signed /> },
+    { key: 'gross', header: 'Gross', align: 'right', defaultHidden: true, mobile: 'more', cell: (bill) => <Amount value={bill.grossAmount} whole signed />, total: <Amount value={totals?.gross} whole /> },
+    { key: 'deduction', header: 'Deduction', align: 'right', defaultHidden: true, mobile: 'more', cell: (bill) => <Amount value={bill.totalDeduction} whole muted />, total: <Amount value={totals?.deduction} whole /> },
     {
-      key: 'type',
-      header: 'Category',
+      key: 'net',
+      header: 'Net',
+      align: 'right',
+      sortKey: 'netReceivable',
+      defaultHidden: outstanding,
+      mobile: fact('register'),
       cell: (bill) => (
-        <div className="whitespace-nowrap text-xs">
-          <div>{bill.billTypeName}</div>
-          <div className="text-[10px] text-muted-foreground">{categoryName(bill.billCategory, lookups.config.billCategories, bill.billCategoryName)}</div>
-        </div>
+        <span className="inline-flex items-center gap-1">
+          {bill.netMismatch && !bill.netMismatch.resolvedAt ? (
+            <span title="The net in the workbook was not the net worked out here. Open the bill to settle it.">
+              <AlertTriangle className="h-3 w-3 text-amber-600" aria-label="Net differs from the workbook" />
+            </span>
+          ) : null}
+          <Amount value={bill.netReceivable} whole signed />
+        </span>
       ),
+      total: <Amount value={totals?.net} whole />,
     },
-    { key: 'taxable', header: 'Taxable', align: 'right', sortKey: 'taxableAmount', defaultHidden: outstanding, cell: (bill) => <Amount value={bill.taxableAmount} signed />, total: <Amount value={data?.totals.taxable} /> },
-    { key: 'gst', header: 'GST', align: 'right', defaultHidden: outstanding, cell: (bill) => <Amount value={bill.gstAmount} signed />, total: <Amount value={data?.totals.gst} /> },
-    { key: 'gstType', header: 'GST type', defaultHidden: true, cell: (bill) => (bill.gstType ? `${GST_TYPE_LABELS[bill.gstType]}${bill.gstPercent ? ` @ ${bill.gstPercent}%` : ''}` : bill.gstAmount ? 'Not split' : '—') },
-    { key: 'cgst', header: 'CGST', align: 'right', defaultHidden: true, cell: (bill) => <Amount value={bill.cgstAmount ?? 0} muted signed /> },
-    { key: 'sgst', header: 'SGST', align: 'right', defaultHidden: true, cell: (bill) => <Amount value={bill.sgstAmount ?? 0} muted signed /> },
-    { key: 'igst', header: 'IGST', align: 'right', defaultHidden: true, cell: (bill) => <Amount value={bill.igstAmount ?? 0} muted signed /> },
-    { key: 'gross', header: 'Gross', align: 'right', cell: (bill) => <Amount value={bill.grossAmount} signed />, total: <Amount value={data?.totals.gross} /> },
-    { key: 'deduction', header: 'Deduction', align: 'right', defaultHidden: outstanding, cell: (bill) => <Amount value={bill.totalDeduction} muted />, total: <Amount value={data?.totals.deduction} /> },
-    { key: 'net', header: 'Net', align: 'right', sortKey: 'netReceivable', cell: (bill) => <Amount value={bill.netReceivable} signed />, total: <Amount value={data?.totals.net} /> },
-    { key: 'received', header: 'Received', align: 'right', sortKey: 'totalReceived', cell: (bill) => <Amount value={bill.totalReceived} muted />, total: <Amount value={data?.totals.received} /> },
-    { key: 'outstanding', header: 'Outstanding', align: 'right', sortKey: 'outstandingAmount', mobile: 'aside', cell: (bill) => <Amount value={bill.outstandingAmount} className={bill.outstandingAmount > 0 ? 'font-semibold text-rose-700' : undefined} muted />, total: <Amount value={data?.totals.outstanding} /> },
-    { key: 'ageing', header: 'Ageing', sortKey: 'ageing', cell: (bill) => <AgeingBadge label={bill.ageingBucket} days={bill.ageingBucket ? bill.ageingDays : undefined} buckets={buckets} /> },
-    { key: 'due', header: 'Due', defaultHidden: !outstanding, cell: (bill) => <span className={bill.overdue ? 'whitespace-nowrap font-medium text-rose-700' : 'whitespace-nowrap'}>{dateText(bill.dueDate)}</span> },
-    { key: 'lastFollowUp', header: 'Last follow-up', defaultHidden: !outstanding, cell: (bill) => dateText(bill.lastFollowUpDate) },
-    { key: 'nextFollowUp', header: 'Next follow-up', defaultHidden: !outstanding, cell: (bill) => dateText(bill.nextFollowUpDate) },
+    { key: 'received', header: 'Received', align: 'right', sortKey: 'totalReceived', defaultHidden: outstanding, mobile: fact('register'), cell: (bill) => <Amount value={bill.totalReceived} whole muted />, total: <Amount value={totals?.received} whole /> },
+    { key: 'due', header: 'Due', defaultHidden: !outstanding, mobile: fact('outstanding'), cell: (bill) => <ShortDate value={bill.dueDate} className={bill.overdue ? 'font-medium text-rose-700' : undefined} /> },
+    { key: 'ageing', header: 'Ageing', sortKey: 'ageing', sortType: 'number', defaultHidden: !outstanding, mobile: fact('outstanding'), cell: (bill) => (bill.unraised ? <NotRaisedYet /> : <AgeingBadge daysOnly label={bill.ageingBucket} days={bill.ageingBucket ? bill.ageingDays : undefined} buckets={buckets} />) },
     {
-      key: 'commitment',
-      header: 'Commitment',
-      defaultHidden: !outstanding,
-      cell: (bill) =>
-        bill.nextCommitmentDate ? (
-          <span className={bill.commitmentMissed ? 'whitespace-nowrap font-medium text-rose-700' : 'whitespace-nowrap'}>
-            {dateText(bill.nextCommitmentDate)} · {formatINRCompact(bill.nextCommitmentAmount ?? 0)}
-          </span>
-        ) : (
-          '—'
-        ),
+      key: 'outstanding',
+      header: 'Outstanding',
+      align: 'right',
+      sortKey: 'outstandingAmount',
+      mobile: 'aside',
+      cell: (bill) => (bill.unraised ? <NotRaisedYet /> : <Amount value={bill.outstandingAmount} whole signed className={bill.outstandingAmount > 0 ? 'font-semibold text-rose-700' : undefined} muted />),
+      total: <Amount value={totals?.outstanding} whole />,
     },
-    { key: 'owner', header: 'Owner', defaultHidden: !outstanding, cell: (bill) => bill.collectionOwnerName || '—' },
-    { key: 'payment', header: 'Payment', mobile: 'detail', cell: (bill) => <PaymentStatusBadge status={bill.paymentStatus} overridden={Boolean(bill.paymentStatusOverride)} heldAsRetention={isHeldAsRetention(bill)} /> },
-    { key: 'workflow', header: 'Workflow', defaultHidden: outstanding, cell: (bill) => <WorkflowStatusBadge status={bill.workflowStatus} /> },
+    { key: 'promise', header: 'Promise', label: 'Promise date', defaultHidden: !outstanding, mobile: fact('outstanding'), cell: (bill) => <ShortDate value={bill.nextCommitmentDate} className={bill.commitmentMissed ? 'font-medium text-rose-700' : undefined} /> },
+    { key: 'promised', header: 'Promised', label: 'Promised amount', align: 'right', defaultHidden: true, mobile: 'more', cell: (bill) => (bill.nextCommitmentDate ? <Amount value={bill.nextCommitmentAmount} whole /> : '—') },
+    { key: 'lastFollowUp', header: 'Last follow-up', defaultHidden: true, mobile: 'more', headerClassName: 'whitespace-normal', cell: (bill) => <ShortDate value={bill.lastFollowUpDate} /> },
+    { key: 'nextFollowUp', header: 'Next follow-up', defaultHidden: !outstanding, mobile: fact('outstanding'), headerClassName: 'whitespace-normal', cell: (bill) => <ShortDate value={bill.nextFollowUpDate} /> },
+    { key: 'owner', header: 'Owner', defaultHidden: !outstanding, mobile: 'more', cell: (bill) => <ClampedText text={bill.collectionOwnerName} lines={2} /> },
+    { key: 'payment', header: 'Payment', defaultHidden: outstanding, mobile: fact('register'), cell: (bill) => bill.unraised ? <span className="text-muted-foreground">—</span> : <PaymentStatusBadge short status={bill.paymentStatus} overridden={Boolean(bill.paymentStatusOverride)} heldAsRetention={isHeldAsRetention(bill)} /> },
+    { key: 'workflow', header: 'Workflow', defaultHidden: true, mobile: 'more', cell: (bill) => <WorkflowStatusBadge status={bill.workflowStatus} /> },
     {
       key: 'waiting',
       header: 'Waiting for',
-      label: 'Waiting for',
       defaultHidden: !mine,
+      mobile: mine ? 'detail' : 'more',
       cell: (bill) => {
-        const waiting = waitingFor(bill, lookups.config.settings);
+        const waiting = waitingFor(bill, settings);
         if (!waiting) return <span className="text-muted-foreground">—</span>;
         const names = waiting.userIds.map((id) => lookups.users.find((user) => user.id === id)?.name ?? 'Unknown').join(', ');
-        return <TruncatedText text={waiting.status === null ? `${names || 'Preparer'} · correction` : names ? `${names} · ${stepLabel(lookups.config.settings, waiting.status)}` : `${stepLabel(lookups.config.settings, waiting.status)} · ${stepPermissionText(lookups.config.settings, waiting.status)}`} className="max-w-[200px] text-xs" />;
+        return <TruncatedText text={waiting.status === null ? `${names || 'Preparer'} · correction` : names ? `${names} · ${stepLabel(settings, waiting.status)}` : `${stepLabel(settings, waiting.status)} · ${stepPermissionText(settings, waiting.status)}`} className="max-w-[200px] text-xs" />;
       },
     },
-    {
-      key: 'actions',
-      header: '',
-      label: 'Actions',
-      mobile: 'omit',
-      align: 'right',
-      cell: (bill) => (
-        <div className="flex justify-end gap-1">
-          {can('Collections', 'Add') && bill.outstandingAmount > 0 && !receiptBlockReason(bill, lookups.config.settings) ? (
-            <Button asChild size="sm" variant="outline" className="h-7 px-2 text-xs">
-              <Link href={`/bill-tracking/collections/new?bill=${bill.id}`}>Receive</Link>
-            </Button>
-          ) : null}
-          {bill.outstandingAmount > 0 && certificationBlocked(bill, lookups.config.settings, actor) === null && receiptBlockReason(bill, lookups.config.settings) ? (
-            <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs text-amber-800" title="Payment waits for the client's certification">
-              <Link href={`/bill-tracking/bills/${bill.id}/certify`}>Certify</Link>
-            </Button>
-          ) : null}
-          {outstanding && can('Follow-ups', 'Add') ? (
-            <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs">
-              <Link href={`/bill-tracking/bills/${bill.id}?tab=followup`}>Follow-up</Link>
-            </Button>
-          ) : null}
-        </div>
-      ),
-    },
+    { key: 'actions', header: '', label: 'Actions', pinned: true, mobile: 'actions', align: 'right', cell: actionsOf },
   ];
 
   // Every row the filters match — never just the page on screen — and a warning if any are missing.
@@ -241,32 +268,34 @@ export default function BillRegister({ mode = 'all' }: { mode?: 'all' | 'outstan
     { key: 'deduction', label: 'Deduction', value: (bill) => bill.totalDeduction, money: true },
     { key: 'net', label: 'Net', value: (bill) => bill.netReceivable, money: true },
     { key: 'received', label: 'Received', value: (bill) => bill.totalReceived, money: true },
-    { key: 'outstanding', label: 'Outstanding', value: (bill) => bill.outstandingAmount, money: true },
+    { key: 'raised', label: 'Raised To Client', value: (bill) => (bill.unraised ? 'Not yet' : 'Yes') },
+    { key: 'outstanding', label: 'Outstanding', value: (bill) => (bill.unraised ? undefined : bill.outstandingAmount), money: true },
     { key: 'ageingDays', label: 'Ageing Days', value: (bill) => (bill.ageingBucket ? bill.ageingDays : '') },
     { key: 'ageingBucket', label: 'Ageing Bucket', value: (bill) => bill.ageingBucket },
     { key: 'dueDate', label: 'Due Date', value: (bill) => bill.dueDate },
     { key: 'lastFollowUp', label: 'Last Follow-up', value: (bill) => bill.lastFollowUpDate },
     { key: 'nextFollowUp', label: 'Next Follow-up', value: (bill) => bill.nextFollowUpDate },
-    { key: 'commitment', label: 'Commitment Date', value: (bill) => bill.nextCommitmentDate },
+    { key: 'commitment', label: 'Promise Date', value: (bill) => bill.nextCommitmentDate },
     { key: 'owner', label: 'Owner', value: (bill) => bill.collectionOwnerName },
-    { key: 'payment', label: 'Payment Status', value: (bill) => paymentStatusText(bill) },
-    { key: 'workflow', label: 'Workflow', value: (bill) => stepLabel(lookups.config.settings, bill.workflowStatus) },
+    { key: 'payment', label: 'Payment Status', value: (bill) => (bill.unraised ? 'Not raised yet' : paymentStatusText(bill)) },
+    { key: 'workflow', label: 'Workflow', value: (bill) => stepLabel(settings, bill.workflowStatus) },
   ];
 
+  const yearInName = filters.fy === 'all' ? 'all-years' : filters.fy;
   const exportLegacy = async () => {
     const rows = await loadAll();
     const lines = legacyExportRows(rows, lookups.config.deductionTypes);
-    await exportWorkbook(`Bill Tracking ${filters.fy} (legacy format).xlsx`, [
+    await exportWorkbook(`Bill Tracking ${yearInName} (legacy format).xlsx`, [
       { name: 'Bill Tracking', columns: LEGACY_EXPORT_HEADERS.map((header, index) => ({ header, key: `c${index}`, width: Math.max(12, Math.min(header.length + 4, 40)) })), rows: lines.map((line) => Object.fromEntries(line.map((value, index) => [`c${index}`, value ?? '']))) },
     ]);
   };
 
-  const meta = () => [
-    { label: 'Financial year', value: filters.fy === 'all' ? 'All' : filters.fy },
-    { label: 'As on', value: dateText(data?.asOf) },
-    ...(filters.get('project') ? [{ label: 'Project', value: lookups.projects.find((project) => project.id === filters.get('project'))?.name ?? '' }] : []),
-    ...(filters.get('q') ? [{ label: 'Search', value: filters.get('q') }] : []),
-  ];
+  const meta = [...applied, ...(filters.get('asOf') ? [] : [{ label: 'As on', value: dateText(data?.asOf) }])];
+  // The same list, narrowed to the bills not yet raised to the client.
+  const notRaised = new URLSearchParams(filters.queryString);
+  notRaised.set('fy', filters.fy);
+  notRaised.set('raised', '0');
+  notRaised.delete('page');
 
   if (view !== 'raised') return <CertificationRegister view={view} />;
 
@@ -275,7 +304,6 @@ export default function BillRegister({ mode = 'all' }: { mode?: 'all' | 'outstan
       <PageHeader
         icon={outstanding ? Clock : ReceiptIndianRupee}
         title={outstanding ? 'Outstanding Bills' : 'Bill Register'}
-        description={outstanding ? 'Every bill with money still to collect, oldest first — with follow-ups, commitments and owners.' : 'All client bills, credit notes and retention bills with their deductions, receipts and status.'}
         actions={
           can('Bills', 'Add') ? (
             <Button asChild size="sm" className="gap-1.5">
@@ -292,24 +320,27 @@ export default function BillRegister({ mode = 'all' }: { mode?: 'all' | 'outstan
       <BillFilterBar
         filters={filters}
         page={outstanding ? 'outstanding' : 'bills'}
+        {...scope}
+        inline={outstanding ? ['mine', 'chip'] : ['mine']}
         extra={
           lookups.workflowOnly ? null : (
-            <Button type="button" size="sm" variant={mine ? 'default' : 'outline'} className="h-9 gap-1.5" aria-pressed={mine} onClick={() => filters.set({ mine: mine ? undefined : '1' })}>
+            <Button type="button" size="sm" variant={mine ? 'default' : 'outline'} className="h-9 w-full gap-1.5 sm:w-auto" aria-pressed={mine} onClick={() => filters.set({ mine: mine ? undefined : '1' })}>
               <UserCheck className="h-4 w-4" /> Waiting for me
             </Button>
           )
         }
         actions={
           <ExportMenu<BillRow>
+            compact
             loadAll
-            spec={async () => ({ title: outstanding ? 'Outstanding Bills' : 'Bill Register', fileName: `${outstanding ? 'outstanding' : 'bill-register'}-${filters.fy}`, columns: exportColumns, rows: await loadAll(), meta: meta(), generatedBy: lookups.user.name })}
+            spec={async () => ({ title: outstanding ? 'Outstanding Bills' : 'Bill Register', fileName: `${outstanding ? 'outstanding' : 'bill-register'}-${yearInName}`, columns: exportColumns, rows: await loadAll(), meta, generatedBy: lookups.user.name })}
             extra={[{ label: 'Legacy Bill Tracking format', onSelect: () => void exportLegacy().catch((caught) => toast({ title: 'Export failed', description: String(caught), variant: 'destructive' })) }]}
           />
         }
       />
 
       {outstanding ? <FilterChips filters={filters} chips={OUTSTANDING_CHIPS} /> : null}
-      {data ? <TotalsStrip totals={data.totals} /> : null}
+      {data ? <TotalsStrip totals={data.totals} raisedHref={`/bill-tracking/bills?${notRaised.toString()}`} /> : null}
       <BtError message={error} onRetry={reload} />
 
       {loading && !data ? (
@@ -318,7 +349,9 @@ export default function BillRegister({ mode = 'all' }: { mode?: 'all' | 'outstan
         <BtTable
           rows={data?.rows ?? []}
           columns={columns}
-          storageKey={outstanding ? 'outstanding' : 'bills'}
+          compact
+          // A new key with the new set of columns: a choice stored for the old, wide set is not brought back.
+          storageKey={outstanding ? 'outstanding-2' : 'bills-2'}
           sort={{ key: sort, dir }}
           onSort={(key, nextDir) => filters.set({ sort: key, dir: nextDir })}
           selectable={can('Bills', 'Edit')}
@@ -355,7 +388,6 @@ export default function BillRegister({ mode = 'all' }: { mode?: 'all' | 'outstan
                 <Button size="sm" variant="ghost" className="h-8" onClick={() => setSelected(new Set())}>
                   Clear
                 </Button>
-                <span className="hidden text-xs font-normal text-slate-500 md:inline">Amounts are never bulk-edited.</span>
               </div>
             ) : data ? (
               <span>
@@ -380,92 +412,98 @@ export default function BillRegister({ mode = 'all' }: { mode?: 'all' | 'outstan
         />
       )}
 
-      <BulkDialog
-        action={bulk}
-        billIds={[...selected]}
-        onClose={() => setBulk(null)}
-        onDone={(result) => {
-          setBulk(null);
-          setSelected(new Set());
-          reload();
-          toast({ title: 'Bulk update done', description: `${result.updated} updated${result.skipped ? `, ${result.skipped} skipped (no access)` : ''}.` });
-        }}
-      />
+      {/* Mounted only while open, so it starts empty every time, whatever was typed for another action. */}
+      {bulk ? (
+        <BulkDialog
+          action={bulk}
+          billIds={[...selected]}
+          onClose={() => setBulk(null)}
+          onDone={({ updated, skipped, failed }) => {
+            setBulk(null);
+            setSelected(new Set());
+            reload();
+            const count = (value: number, words: string) => (value ? [`${value.toLocaleString('en-IN')} ${words}`] : []);
+            toast({
+              title: failed ? 'Some bills were not updated' : 'Bills updated',
+              description: [...count(updated, 'updated'), ...count(skipped, 'left out (no access)'), ...count(failed, 'failed')].join(' · ') || 'Nothing to change.',
+              variant: failed ? 'destructive' : undefined,
+            });
+          }}
+        />
+      ) : null}
     </div>
   );
 }
 
-function BulkDialog({ action, billIds, onClose, onDone }: { action: null | string; billIds: string[]; onClose: () => void; onDone: (result: { updated: number; skipped: number }) => void }) {
-  const lookups = useLookups();
+const BULK_TITLES: Record<BulkAction, string> = {
+  assign_owner: 'Assign collection owner',
+  set_target_week: 'Set target week',
+  set_next_follow_up: 'Set next follow-up date',
+  set_expected_date: 'Set expected payment date',
+};
+const BULK_FIELDS: Record<BulkAction, string> = { assign_owner: 'Collection owner', set_target_week: 'Target week', set_next_follow_up: 'Next follow-up date', set_expected_date: 'Expected payment date' };
+
+/** The most bills the server changes in one go. */
+const BULK_LIMIT = 500;
+
+function BulkDialog({ action, billIds, onClose, onDone }: { action: BulkAction; billIds: string[]; onClose: () => void; onDone: (result: { updated: number; skipped: number; failed: number }) => void }) {
   const [value, setValue] = useState('');
+  const [clearing, setClearing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const titles: Record<string, string> = {
-    assign_owner: 'Assign collection owner',
-    set_target_week: 'Set target week',
-    set_next_follow_up: 'Set next follow-up date',
-    set_expected_date: 'Set expected payment date',
-  };
+  const bills = `${billIds.length.toLocaleString('en-IN')} bill${billIds.length === 1 ? '' : 's'}`;
   const submit = async () => {
     setBusy(true);
     setError(null);
     try {
-      const body = { billIds, action, ownerId: action === 'assign_owner' ? value || undefined : undefined, targetWeek: action === 'set_target_week' ? value || undefined : undefined, date: action === 'set_next_follow_up' || action === 'set_expected_date' ? value || undefined : undefined };
-      onDone(await btFetch<{ updated: number; skipped: number }>('bills/bulk', { body }));
-      setValue('');
+      const date = action === 'set_next_follow_up' || action === 'set_expected_date';
+      const body = { billIds, action, ownerId: action === 'assign_owner' ? value || undefined : undefined, targetWeek: action === 'set_target_week' ? value || undefined : undefined, date: date ? value || undefined : undefined };
+      const { updated, skipped, failed = 0 } = await btFetch<{ updated: number; skipped: number; failed?: number }>('bills/bulk', { body });
+      onDone({ updated, skipped, failed });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Update failed.');
-    } finally {
       setBusy(false);
     }
   };
   return (
-    <Dialog open={Boolean(action)} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className={PM_DIALOG.content}>
-        <DialogHeader className={PM_DIALOG.header}>
-          <DialogTitle>{action ? titles[action] : ''}</DialogTitle>
-          <DialogDescription>Applies to {billIds.length} selected bill(s). Leave blank to clear.</DialogDescription>
-        </DialogHeader>
-        <div className={PM_DIALOG.body}>
-          {action === 'assign_owner' ? (
-            <div className="space-y-1">
-              <Label>Collection owner</Label>
-              <Select value={value || 'none'} onValueChange={(next) => setValue(next === 'none' ? '' : next)}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className="max-h-72">
-                  <SelectItem value="none">Unassigned</SelectItem>
-                  {lookups.users.map((user) => (
-                    <SelectItem key={user.id} value={user.id}>
-                      {user.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          ) : action === 'set_target_week' ? (
-            <div className="space-y-1">
-              <Label>Target week (ISO)</Label>
-              <Input placeholder="2026-W41" value={value} onChange={(event) => setValue(event.target.value)} />
-            </div>
-          ) : (
-            <div className="space-y-1">
-              <Label>Date</Label>
-              <Input type="date" value={value} onChange={(event) => setValue(event.target.value)} />
-            </div>
-          )}
-          <BtError message={error} />
-        </div>
-        <DialogFooter className={PM_DIALOG.footer}>
-          <Button variant="outline" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button onClick={() => void submit()} disabled={busy}>
-            {busy ? 'Saving…' : 'Apply'}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <>
+      <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
+        <DialogContent className={PM_DIALOG.content}>
+          <DialogHeader className={PM_DIALOG.header}>
+            <DialogTitle>{BULK_TITLES[action]}</DialogTitle>
+            <DialogDescription>On the {bills} selected.</DialogDescription>
+          </DialogHeader>
+          <div className={PM_DIALOG.body} {...PICKERS_SCROLL}>
+            <FormField label={BULK_FIELDS[action]} htmlFor="bt-bulk-value" info="Leave it empty to clear what is set on these bills.">
+              {action === 'assign_owner' ? (
+                <PersonSelect id="bt-bulk-value" value={value} onChange={setValue} emptyLabel="Nobody" />
+              ) : action === 'set_target_week' ? (
+                <WeekSelect id="bt-bulk-value" value={value} onChange={setValue} emptyLabel="No week" />
+              ) : (
+                <Input id="bt-bulk-value" type="date" value={value} onChange={(event) => setValue(event.target.value)} />
+              )}
+            </FormField>
+            {billIds.length > BULK_LIMIT ? <BtError message={`Select ${BULK_LIMIT} bills or fewer at a time.`} /> : null}
+            <BtError message={error} />
+          </div>
+          <DialogFooter className={PM_DIALOG.footer}>
+            <Button variant="outline" onClick={onClose} disabled={busy}>
+              Cancel
+            </Button>
+            <Button onClick={() => (value ? void submit() : setClearing(true))} disabled={busy || billIds.length > BULK_LIMIT}>
+              {busy ? 'Saving…' : 'Apply'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <ConfirmDialog
+        open={clearing}
+        onOpenChange={setClearing}
+        title={`Clear it on ${bills}?`}
+        description={`Nothing is chosen, so the ${BULK_FIELDS[action].toLowerCase()} is removed from the ${bills} selected.`}
+        confirmLabel="Clear it"
+        onConfirm={submit}
+      />
+    </>
   );
 }

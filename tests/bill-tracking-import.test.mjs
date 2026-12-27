@@ -92,6 +92,23 @@ test('flattens exceljs values: UTC dates, cached formula results, rich text', ()
   assert.equal(flattenCellValue({ formula: 'X', result: { error: '#REF!' } }), '#REF!');
 });
 
+test('a date outside 2000 to 2100 is an error on its row, however it is written', () => {
+  for (const value of ['21/04/202', '21-04-1926', '2206-04-21', '21-Apr-1999', 'Apr 21, 2101', { date: '1926-04-21' }, { date: '2206-04-21' }, { date: '202-04-21' }, 30000]) assert.equal(parseDateCell(value), null, JSON.stringify(value));
+  for (const [value, key] of [['01/01/2000', '2000-01-01'], [{ date: '2100-12-31' }, '2100-12-31'], ['21/04/26', '2026-04-21']]) assert.equal(parseDateCell(value), key);
+
+  const cells = (values) => row({ 'Project Name': 'BAGWWADDI,VIJAPURA & TARAVI', 'Type of Bill Status': 'SUPPLY', 'Taxable Amount': 100, 'Net Amount Received': 100, ...values });
+  const sheet = grid(cells({ Date: '21/04/202', 'Date of Receipt of Payment': { date: '2026-05-01' } }), cells({ Date: { date: '2026-04-21' }, 'Date of Receipt of Payment': { date: '2206-05-01' } }), cells({ Date: { date: '2026-04-21' }, 'Date of Receipt of Payment': 'soon' }));
+  const errors = parseImportRows(sheet, readSheetLayout(sheet), masters).rows.map((parsed) => parsed.issues.filter((issue) => issue.level === 'error').map((issue) => [issue.field, issue.code, issue.message]));
+  assert.deepEqual(errors, [
+    [['billDate', 'invalid_date', 'Date is not a valid date ("21/04/202").']],
+    [['receiptDate', 'invalid_date', 'Date of Receipt of Payment is not a valid date ("2206-05-01").']],
+    [['receiptDate', 'invalid_date', 'Date of Receipt of Payment is not a valid date ("soon").']],
+  ]);
+  // A Time Stamp is only kept as it stands, so an odd one stops nothing.
+  const [stamped] = parseImportRows(grid(cells({ Date: { date: '2026-04-21' }, 'Time Stamp': '21/04/1926' })), readSheetLayout(sheet), masters).rows;
+  assert.deepEqual([stamped.legacyTimestamp, stamped.issues.some((issue) => issue.level === 'error')], ['21/04/1926', false]);
+});
+
 /* ── layout ──────────────────────────────────────────────────────────────── */
 
 test('finds the heading row below the title row and maps every legacy heading', () => {

@@ -33,6 +33,8 @@ export interface BtContext extends AccessRequestContext {
   /** `null` = every project. */
   scope: string[] | null;
   can: (resource: BtResource, action: string, projectId?: string) => boolean;
+  /** The projects the action is allowed on (`null` = every project): what a list for it reads. */
+  scopeFor: (resource: BtResource, action: string) => string[] | null;
   /** Throws 403 unless the caller holds the permission (on the project, when given). */
   require: (resource: BtResource, action: string, projectId?: string) => void;
   /** Throws 403 unless the project is inside the caller's scope. */
@@ -65,11 +67,12 @@ export async function btContext(request: Request): Promise<BtContext> {
     if (!isNamedInWorkflow(config.settings, base.userId)) throw new AccessDeniedError('Access to Bill Tracking is required.');
     workflowOnly = true;
   }
-  const { scope, inScope, can } = resolved;
+  const { scope, inScope, can, scopeFor } = resolved;
   return {
     ...base,
     scope,
     can,
+    scopeFor,
     inScope,
     require: (resource, action, projectId) => {
       if (projectId && !inScope(projectId)) throw new AccessDeniedError('This project is outside your Bill Tracking access.');

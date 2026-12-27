@@ -27,11 +27,15 @@ export interface Reminder {
   dedupeKey: string;
 }
 
-const isOpen = (bill: Bill) => !bill.isDeleted && toPaise(bill.outstandingAmount) > 0 && bill.paymentStatus !== 'received' && bill.paymentStatus !== 'adjusted';
+const isOpen = (bill: Bill) => !bill.isDeleted && !bill.unraised && toPaise(bill.outstandingAmount) > 0 && bill.paymentStatus !== 'received' && bill.paymentStatus !== 'adjusted';
 const reference = (bill: Bill) => bill.gstInvoiceNumber || bill.billSerialNumber || bill.id;
 const rupees = (value: number | undefined) => `₹${Math.round(value ?? 0).toLocaleString('en-IN')}`;
 
-export function dueReminders(bills: readonly (Bill & { organizationId?: string })[], today: string, highValueThreshold: number): Reminder[] {
+/**
+ * `bills` as the reports read them, those not yet raised marked (`markUnraised`): nothing is due on a bill
+ * the client has not been sent. `heldOn` is the retention still held on a bill after its releases.
+ */
+export function dueReminders(bills: readonly (Bill & { organizationId?: string })[], today: string, highValueThreshold: number, heldOn: (bill: Bill) => number = (bill) => bill.retentionDeducted): Reminder[] {
   const tomorrow = addDays(today, 1);
   const yesterday = addDays(today, -1);
   const inAWeek = addDays(today, 7);
@@ -53,8 +57,9 @@ export function dueReminders(bills: readonly (Bill & { organizationId?: string }
         push('payment_overdue', 'High-value bill now overdue', `${label} · ${rupees(bill.outstandingAmount)} outstanding, due ${yesterday}`, 'CRITICAL', [...new Set([...owners, bill.createdBy].filter(Boolean))]);
       }
     }
-    if (toPaise(bill.retentionDeducted) > 0 && (bill.retentionExpectedReleaseDate === inAWeek || bill.retentionExpectedReleaseDate === today)) {
-      push('retention_due', bill.retentionExpectedReleaseDate === today ? 'Retention release due today' : 'Retention release due in a week', `${label} · ${rupees(bill.retentionDeducted)} retention held`, 'INFO');
+    const held = bill.unraised ? 0 : heldOn(bill);
+    if (toPaise(held) > 0 && (bill.retentionExpectedReleaseDate === inAWeek || bill.retentionExpectedReleaseDate === today)) {
+      push('retention_due', bill.retentionExpectedReleaseDate === today ? 'Retention release due today' : 'Retention release due in a week', `${label} · ${rupees(held)} retention held`, 'INFO');
     }
   }
   return reminders;

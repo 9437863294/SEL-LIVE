@@ -142,7 +142,7 @@ written and served only by the API.
     `value-basis-ui.tsx`: the Settings card (rules laid out like Note rules, each with an example
     build-up of ₹10,00,000; *Add rule* starts from the three patterns), the bill form's panel, and
     `ValueBuildUp`, the invoice-style table all three share. A re-import that changes a
-    basis bill's taxable removes its basis (the sheet carries none).
+    basis bill's taxable works the basis out again on the same terms.
 - **Credit notes.**
   - **What needs one.** Only a change of the invoice value: the taxable and the GST on it. A change
     of deductions needs no note. Once the client certifies a bill, its certified deductions apply
@@ -413,9 +413,10 @@ billed — and taxed — on those bills, so a retention bill is not a new supply
   contract value, with GST — is an invoice: untick "retention bill" on its sub category.
 - **Totals.** Nothing in taxable or GST totals (dashboard, register, month-wise summary). The
   month-wise summary's net includes the claim, shown as *Retention raised*.
-- **Retention held.** Raising the bill releases nothing. A receipt on it releases its share of the
-  claim (`releasedByReceipt`), so a bill paid in full releases the whole claim even when the client
-  deducted something on it.
+- **Retention held.** Raising the bill releases nothing. Its receipts together release the claim in the
+  proportion the bill has been paid, never more than the claim (`releasesOfReceipts`), so a bill paid in
+  full releases the whole claim even when the client deducted something on it. The releases are worked
+  out again whenever the bill, its certification or its receipts change (`server/retention-releases.ts`).
 - **Certification.** The client certifies the claim (*Certified retention release*). Like deductions,
   the certified claim applies directly — no note — so a short release leaves the rest held.
 - **Before 2026-11-13** a retention bill was saved one of two ways, both wrong:
@@ -490,6 +491,79 @@ How it works:
   keeps its issued deductions, whatever rules were added or switched off since (see *Issued lines
   are kept*).
 
+### What counts as billed, and what is owed (2026-12-27)
+
+- **Not yet raised.** A bill counts as billed, outstanding and overdue only once the client has it
+  (`countsAsRaised` in `workflow.ts`): at *Bill raised* or later, returned from there, certified, or with
+  a verified receipt. A credit or debit note counts once it has its GST number, whatever its step.
+  - The others are shown apart as **Not yet raised**, on the dashboard, in the register's totals and as
+    a line on each report. The register still lists them (`raised=0` filters to them).
+  - They get no due, overdue or follow-up reminders and are not "awaiting certification".
+  - `unraised` is worked out when bills are read (`markUnraised`) and never stored.
+  - Settings → General → *Count bills not yet raised* counts them like any other.
+- **Years.** What was *billed* is of the financial year chosen. What is *owed* (outstanding, overdue,
+  promises, ageing) is over every year unless a year is chosen on the page, because an unpaid bill does not
+  lapse on 31 March. Settings → General can have those pages open on the current year instead.
+  - **Retention** is a running balance: held less released, always over every year. Releases that name no
+    bill cannot be placed when a view is narrowed to some of a project's bills; they are left out there
+    and the page says how much (`releasesInView`).
+  - **Receipts** count in the month and week they came, whatever year their bill is of: collected this
+    month, the monthly chart, target against actual.
+  - **Ledgers** open with what was owed before the period and close with what is owed at its end.
+- **As on.** A date before today shows bills, totals, lists and ageing alike as they stood then
+  (`billAsOf`): later bills are left out, later receipts and releases do not count.
+- **Forecast.** Each window starts today. Money already due with no new date is *Overdue, no new date*.
+
+### Checks (2026-12-27)
+
+Settings → Checks sets each to **Off**, **Warn** or **Stop** (`checks.ts`; `server/checks.ts` applies them).
+A stop refuses the save. A warning refuses it once, with `details.warnings`; the screen shows the messages
+and sends the save again with those checks in `acknowledged` (`useCheckedSave` in `bt-checks.tsx`).
+
+| Check | Starts at |
+| --- | --- |
+| GST invoice number already used on the project (capitals and spaces ignored) | Stop |
+| Bill number already used (typed by hand; generated numbers skip those in use) | Warn |
+| Submission, passed or certified date before the bill date | Warn |
+| Credit notes above their invoice, or a note dated before it | Warn |
+| A balance debit note depends on the bill being changed or deleted | Warn |
+| Amounts changed under a payment status set by hand | Warn |
+| UTR already recorded | Warn |
+| Receipt dated after today | Stop |
+| Month closed in Bank Balance, for the account the credit is in | Stop |
+| Release above what is still held | Warn |
+
+A date that is not a real day between 2000 and 2100 is refused outright.
+
+### Excel import: stopping, resuming, undoing (2026-12-27)
+
+- **Resume** checks each row again against the bills there now, by the same rules as the preview. One
+  entered or imported meanwhile is left out with the reason, not added twice.
+- **Abandon** ends a paused import: rows not reached are left out, what came in stays, and it can then be
+  rolled back.
+- **Roll back** is refused while notes, receipts or releases added later rest on the imported bills, and
+  names the rows. An updated bill gets back everything the import changed, value basis included.
+- **Update existing** keeps what the sheet cannot say: a deduction's % and GST where the amount is the
+  same, a retention bill's claim, the GST split.
+- **Notes** are linked to the invoice they name even when it comes later in the file.
+- The **legacy format export** writes a retention bill's claim as a negative retention cell, so exporting
+  and importing again gives the same bill.
+
+### Receipts: held money, set-offs, saving twice (2026-12-27)
+
+- **Held money.** The part of a receipt held unallocated is put to bills later from Collections
+  (*Allocate*, `allocateHeld`). The bank credit was posted for the whole receipt, so nothing moves there.
+- **Nothing to receive.** When credit notes cover their bills exactly, a receipt of ₹0 (mode Adjustment)
+  settles both. It posts nothing to Bank Balance.
+- **Saving twice.** The forms send a `requestId`, which becomes the document's id: a save repeated after a
+  lost reply finds the first one.
+- **Receipts over several projects** show each person only the part on projects they may see (`partOf`
+  says how many other bills there are).
+- **Closed bills.** A closed bill on which money is owed again (its receipt cancelled, its amounts or
+  certification changed) goes back to the step a reopened bill goes to.
+- **Promises.** A new client promise replaces those still open, which become *Revised*, unless the person
+  says both stand.
+
 ## Deployment checklist
 
 1. **Firestore rules (console).** Copy the "Bill Tracking & Collection Management" block from
@@ -502,7 +576,9 @@ How it works:
 4. **Permissions.** No role has Bill Tracking permissions until an admin grants them in Settings →
    Access Management → *Bill Tracking*.
    - `All Projects · View` is for HO finance.
-   - Site teams get project-scoped grants instead.
+   - Site teams get grants for their own project instead (Access Management → the project). Such a grant
+     opens the module for that project only. Settings, Import and All Projects need an app-wide grant.
+   - **Reports · Export** decides who is offered Export, on every page.
    - Keep `Collections · Add` and `Collections · Verify` on different people.
    - Grant `Bills · Certify` to whoever records the client's certification.
 5. **Reminders.** Run `scripts/setup-cloud-scheduler.sh` to add the `bill-tracking-reminders` job

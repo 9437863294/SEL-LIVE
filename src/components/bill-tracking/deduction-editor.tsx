@@ -6,19 +6,20 @@
  * A row is what the user types (strings, so "2." can be on its way to "2.5"); the figures shown are
  * computed from all rows together with `computeDeductions` — the same function the server runs — and
  * passed in as `lines`. A percentage row follows its configured base; typing an amount makes it fixed;
- * GST-applicable rows carry editable CGST + SGST (or IGST) parts and a total that can be typed to match
- * what the client actually recovered.
+ * GST-applicable rows carry editable CGST + SGST (or IGST) parts, on a line of their own under the row,
+ * and a total that can be typed to match what the client actually recovered.
  */
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { Trash2 } from 'lucide-react';
+import { MessageSquarePlus, Trash2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { isRetentionKind } from '@/lib/bill-tracking/calculations';
 import { deductionChangeWithDefault, projectDeductionChanges } from '@/lib/bill-tracking/deduction-types';
+import { groupAmount, typedAmount, usualDeductionTypes } from '@/lib/bill-tracking/form-helpers';
 import { splitInclusiveTotal, type DeductionLineInput } from '@/lib/bill-tracking/gst';
 import { formatINR, sumMoney, toPaise } from '@/lib/bill-tracking/money';
 import { formatRate, retentionLineRate } from '@/lib/bill-tracking/retention';
@@ -27,6 +28,7 @@ import { cn } from '@/lib/utils';
 
 import { useBt } from './bt-client';
 import { Amount, Notice } from './bt-ui';
+import { MoneyInput } from './form-kit';
 
 export interface DeductionRow {
   id: string;
@@ -49,10 +51,7 @@ export interface DeductionRow {
 export const newRowId = () => `d${Math.random().toString(36).slice(2, 9)}`;
 
 /** A typed amount as a number: commas, ₹ and spaces ignored; anything unreadable is 0. */
-export const num = (value: string) => {
-  const parsed = Number(String(value).replace(/[,₹\s]/g, ''));
-  return Number.isFinite(parsed) ? parsed : 0;
-};
+export const num = typedAmount;
 export const str = (value: number | undefined) => (value === undefined ? '' : String(value));
 
 export const emptyDeductionRow = (): DeductionRow => ({ id: newRowId(), deductionTypeId: '', percentage: '', baseAmount: '', gstRate: '', cgstAmount: '', sgstAmount: '', igstAmount: '', remarks: '' });
@@ -113,6 +112,15 @@ export function patchDeductionRow(row: DeductionRow, patch: Partial<DeductionRow
   }
   return next;
 }
+
+/**
+ * The rows "Same as last bill" adds: one for each head that bill carried and this one does not yet
+ * (`usualDeductionTypes`), at that bill's rate.
+ */
+export const usualDeductionRows = (types: readonly DeductionTypeMaster[], bill: Parameters<typeof usualDeductionTypes>[1], last: Parameters<typeof usualDeductionTypes>[2], defaultGstRate: number): DeductionRow[] => {
+  const usual = usualDeductionTypes(types, bill, last);
+  return usual.map((type) => patchDeductionRow(emptyDeductionRow(), { deductionTypeId: type.id }, usual, defaultGstRate));
+};
 
 /** What a head's % is taken of, in a word: "taxable", "gross", or "the value" (the taxable without a value basis). */
 const baseWordOf = (type: Pick<DeductionTypeMaster, 'percentBase'>, hasValueBasis: boolean) =>
@@ -181,13 +189,13 @@ export function DeductionEditor({
 }) {
   const lineById = new Map(lines.map((line) => [line.id, line]));
   const update = (id: string, patch: Partial<DeductionRow>) => setRows((current) => current.map((row) => (row.id === id ? patchDeductionRow(row, patch, activeTypes, defaultGstRate) : row)));
+  // Rows whose remark box was opened; one with a remark shows it anyway.
+  const [remarkRows, setRemarkRows] = useState<readonly string[]>([]);
+  const openRemark = (id: string) => setRemarkRows((current) => (current.includes(id) ? current : [...current, id]));
   const anyGst = rows.some((row) => activeTypes.find((entry) => entry.id === row.deductionTypeId)?.gstApplicable);
-  // Every row uses the same columns, so a GST row and a plain row line up under one header.
-  const grid = !anyGst
-    ? 'lg:grid-cols-[minmax(0,1.6fr)_88px_minmax(0,1fr)_minmax(0,1.4fr)_40px]'
-    : gstType === 'igst'
-      ? 'lg:grid-cols-[minmax(0,1.4fr)_72px_minmax(0,0.9fr)_minmax(0,1.3fr)_minmax(0,0.9fr)_minmax(0,1fr)_40px]'
-      : 'lg:grid-cols-[minmax(0,1.3fr)_64px_minmax(0,0.9fr)_minmax(0,1.25fr)_minmax(0,1.25fr)_minmax(0,0.9fr)_minmax(0,0.9fr)_40px]';
+  // Every row uses the same columns, so a GST row and a plain row line up under one header. With a total
+  // column there is no room left for remarks beside the side panel: they go under the row, on request.
+  const grid = anyGst ? 'lg:grid-cols-[minmax(0,1.7fr)_88px_minmax(0,1fr)_minmax(0,1fr)_40px]' : 'lg:grid-cols-[minmax(0,1.6fr)_88px_minmax(0,1fr)_minmax(0,1.4fr)_40px]';
 
   if (rows.length === 0) return <div className="rounded-lg border border-dashed border-slate-200 px-4 py-6 text-center text-sm text-slate-500">{emptyText}</div>;
 
@@ -196,19 +204,8 @@ export function DeductionEditor({
       <div className={cn('hidden items-center gap-2 border-b border-slate-200 bg-slate-50 px-2 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 lg:grid', grid)}>
         <span className="pl-1">Deduction</span>
         <span className="text-right">%</span>
-        <span className="text-right">{anyGst ? 'Base ₹' : 'Amount ₹'}</span>
-        {anyGst ? (
-          gstType === 'igst' ? (
-            <span>IGST % · ₹</span>
-          ) : (
-            <>
-              <span>CGST % · ₹</span>
-              <span>SGST % · ₹</span>
-            </>
-          )
-        ) : null}
-        {anyGst ? <span className="text-right">Total ₹</span> : null}
-        <span>Remarks</span>
+        <span className="text-right">{anyGst ? 'Before GST ₹' : 'Amount ₹'}</span>
+        {anyGst ? <span className="text-right">Total ₹</span> : <span>Remarks</span>}
         <span className="sr-only">Remove</span>
       </div>
       <div className="divide-y divide-slate-100">
@@ -233,10 +230,11 @@ export function DeductionEditor({
           const gstRate = row.gstRate !== '' ? num(row.gstRate) : (computed?.gstRate ?? 0);
           return (
             <div key={row.id} className="space-y-1.5 p-2">
-              <div className={cn('grid grid-cols-2 items-center gap-2', grid)}>
-                <div className="col-span-2 lg:col-span-1">
+              {/* On a phone: the head and Remove, then the % and the amount, then the total of a GST row. */}
+              <div className={cn('grid grid-cols-[5.5rem_minmax(0,1fr)_2.5rem] items-end gap-2 lg:items-center', grid)}>
+                <div className="col-span-2 min-w-0 lg:col-span-1">
                   <Select value={row.deductionTypeId} onValueChange={(value) => update(row.id, { deductionTypeId: value })}>
-                    <SelectTrigger aria-label="Deduction type">
+                    <SelectTrigger aria-label="Deduction type" className="[&>span]:truncate [&>span]:text-left">
                       <SelectValue placeholder="Deduction type" />
                     </SelectTrigger>
                     <SelectContent className="max-h-80">
@@ -248,32 +246,28 @@ export function DeductionEditor({
                     </SelectContent>
                   </Select>
                 </div>
-                <Input aria-label="Percent" inputMode="decimal" placeholder="%" className="text-right tabular-nums" value={row.percentage} onChange={(event) => update(row.id, { percentage: event.target.value })} />
-                <Input
-                  aria-label={gstApplicable ? 'Deduction before GST' : 'Deduction amount'}
-                  inputMode="decimal"
-                  placeholder={gstApplicable ? 'Base ₹' : 'Amount ₹'}
-                  value={percent ? String(baseValue) : row.baseAmount}
-                  className={cn('text-right tabular-nums', percent && 'bg-slate-50')}
-                  onChange={(event) => update(row.id, { baseAmount: event.target.value, percentage: '' })}
-                />
+                <div className="col-start-1 row-start-2 min-w-0 lg:col-start-auto lg:row-start-auto">
+                  <PhoneCaption>%</PhoneCaption>
+                  <Input aria-label="Percent" inputMode="decimal" placeholder="%" className="text-right tabular-nums" value={row.percentage} onChange={(event) => update(row.id, { percentage: event.target.value })} />
+                </div>
+                <div className="col-span-2 row-start-2 min-w-0 lg:col-span-1 lg:row-start-auto">
+                  <PhoneCaption>{gstApplicable ? 'Before GST' : 'Amount'}</PhoneCaption>
+                  <MoneyInput
+                    aria-label={gstApplicable ? 'Deduction before GST' : 'Deduction amount'}
+                    value={percent ? String(baseValue) : row.baseAmount}
+                    className={percent ? 'bg-slate-50' : undefined}
+                    onChange={(value) => update(row.id, { baseAmount: value, percentage: '' })}
+                  />
+                </div>
                 {gstApplicable ? (
-                  <>
-                    {gstType === 'igst' ? (
-                      <GstPart label="IGST" rate={gstRate} amount={computed?.igstAmount ?? 0} typed={row.igstAmount !== ''} onRate={(value) => update(row.id, { gstRate: value })} onAmount={(value) => update(row.id, { igstAmount: value })} />
-                    ) : (
-                      <>
-                        {/* CGST and SGST rates are always equal: either rate box sets both. */}
-                        <GstPart label="CGST" rate={gstRate / 2} amount={computed?.cgstAmount ?? 0} typed={row.cgstAmount !== ''} onRate={(value) => update(row.id, { gstRate: value === '' ? '' : String(num(value) * 2) })} onAmount={(value) => update(row.id, { cgstAmount: value, sgstAmount: row.sgstAmount === '' ? String(computed?.sgstAmount ?? 0) : row.sgstAmount })} />
-                        <GstPart label="SGST" rate={gstRate / 2} amount={computed?.sgstAmount ?? 0} typed={row.sgstAmount !== ''} onRate={(value) => update(row.id, { gstRate: value === '' ? '' : String(num(value) * 2) })} onAmount={(value) => update(row.id, { sgstAmount: value, cgstAmount: row.cgstAmount === '' ? String(computed?.cgstAmount ?? 0) : row.cgstAmount })} />
-                      </>
-                    )}
-                    <DraftInput
+                  <div className="col-span-3 min-w-0 lg:col-span-1">
+                    <PhoneCaption>Total with GST</PhoneCaption>
+                    <MoneyInput
                       aria-label="Deduction total (incl. GST)"
-                      title="Total incl. GST — type the amount the client recovered and the base and GST are worked out from it"
-                      className="col-span-2 text-right font-semibold tabular-nums lg:col-span-1"
+                      title="Total with GST. Type the amount the client recovered: the base and GST are worked out from it."
+                      className="font-semibold"
                       value={String(computed?.amount ?? 0)}
-                      onValue={(value) => {
+                      onChange={(value) => {
                         const parts = splitInclusiveTotal(num(value), gstRate, gstType);
                         update(row.id, {
                           percentage: '',
@@ -284,23 +278,39 @@ export function DeductionEditor({
                         });
                       }}
                     />
-                  </>
+                  </div>
                 ) : anyGst ? (
-                  <>
-                    {/* Keeps this row's columns under the same headings as the GST rows. */}
-                    <div className={cn('hidden h-10 items-center justify-center rounded-md border border-dashed border-slate-200 text-xs text-slate-400 lg:flex', gstType !== 'igst' && 'lg:col-span-2')}>No GST on this deduction</div>
-                    <div className="hidden h-10 items-center justify-end rounded-md bg-slate-50 px-3 text-sm font-semibold tabular-nums lg:flex">
-                      <Amount value={computed?.amount ?? 0} signed />
-                    </div>
-                  </>
+                  // Keeps this row's total under the same heading as the GST rows'.
+                  <div className="hidden h-10 items-center justify-end rounded-md bg-slate-50 px-3 text-sm font-semibold tabular-nums lg:flex">
+                    <Amount value={computed?.amount ?? 0} signed />
+                  </div>
                 ) : null}
-                <div className="col-span-2 flex items-center gap-2 lg:contents">
-                  <Input aria-label="Remarks" placeholder="Remarks" className="min-w-0 flex-1" value={row.remarks} onChange={(event) => update(row.id, { remarks: event.target.value })} />
-                  <Button type="button" variant="ghost" size="icon" className="shrink-0" aria-label="Remove deduction" onClick={() => setRows((current) => current.filter((entry) => entry.id !== row.id))}>
-                    <Trash2 className="h-4 w-4 text-rose-600" />
-                  </Button>
-                </div>
+                {anyGst ? null : <Input aria-label="Remarks" placeholder="Remarks" className="hidden min-w-0 lg:flex" value={row.remarks} onChange={(event) => update(row.id, { remarks: event.target.value })} />}
+                <Button type="button" variant="ghost" size="icon" className="col-start-3 row-start-1 shrink-0 lg:col-start-auto lg:row-start-auto" aria-label="Remove deduction" onClick={() => setRows((current) => current.filter((entry) => entry.id !== row.id))}>
+                  <Trash2 className="h-4 w-4 text-rose-600" />
+                </Button>
               </div>
+              {gstApplicable ? (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {gstType === 'igst' ? (
+                    <GstPart label="IGST" rate={gstRate} amount={computed?.igstAmount ?? 0} typed={row.igstAmount !== ''} onRate={(value) => update(row.id, { gstRate: value })} onAmount={(value) => update(row.id, { igstAmount: value })} />
+                  ) : (
+                    <>
+                      {/* CGST and SGST rates are always equal: either rate box sets both. */}
+                      <GstPart label="CGST" rate={gstRate / 2} amount={computed?.cgstAmount ?? 0} typed={row.cgstAmount !== ''} onRate={(value) => update(row.id, { gstRate: value === '' ? '' : String(num(value) * 2) })} onAmount={(value) => update(row.id, { cgstAmount: value, sgstAmount: row.sgstAmount === '' ? String(computed?.sgstAmount ?? 0) : row.sgstAmount })} />
+                      <GstPart label="SGST" rate={gstRate / 2} amount={computed?.sgstAmount ?? 0} typed={row.sgstAmount !== ''} onRate={(value) => update(row.id, { gstRate: value === '' ? '' : String(num(value) * 2) })} onAmount={(value) => update(row.id, { sgstAmount: value, cgstAmount: row.cgstAmount === '' ? String(computed?.cgstAmount ?? 0) : row.cgstAmount })} />
+                    </>
+                  )}
+                </div>
+              ) : null}
+              {row.remarks !== '' || remarkRows.includes(row.id) ? (
+                // Counted as opened while typed in, so emptying it does not take the box away.
+                <Input aria-label="Remarks" placeholder="Remarks" autoFocus={remarkRows.includes(row.id)} className={cn('h-9', !anyGst && 'lg:hidden')} value={row.remarks} onFocus={() => openRemark(row.id)} onChange={(event) => update(row.id, { remarks: event.target.value })} />
+              ) : (
+                <button type="button" className={cn('flex min-h-8 items-center gap-1 px-1 text-xs font-medium text-emerald-700 hover:underline lg:min-h-0', !anyGst && 'lg:hidden')} onClick={() => openRemark(row.id)}>
+                  <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" /> Add remark
+                </button>
+              )}
               {explain || slabNote || covered || referenceAmount !== undefined ? (
                 <p className="px-1 text-[11px] leading-snug text-slate-500">
                   {explain && percent
@@ -367,27 +377,8 @@ export function DeductionEditor({
   );
 }
 
-/**
- * A number box that shows exactly what is being typed ("2." on the way to "2.5") while focused, and
- * the derived value otherwise — so a box fed by a calculation can still be typed into.
- */
-export function DraftInput({ value, onValue, className, ...rest }: { value: string; onValue: (value: string) => void; className?: string } & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'>) {
-  const [draft, setDraft] = useState<string | null>(null);
-  return (
-    <Input
-      {...rest}
-      inputMode="decimal"
-      className={className}
-      value={draft ?? value}
-      onFocus={() => setDraft(value === '0' ? '' : value)}
-      onChange={(event) => {
-        setDraft(event.target.value);
-        onValue(event.target.value);
-      }}
-      onBlur={() => setDraft(null)}
-    />
-  );
-}
+/** What a box holds, above it on a phone; from a laptop the column headings say it. */
+const PhoneCaption = ({ children }: { children: React.ReactNode }) => <span className="mb-1 block text-[11px] font-medium text-slate-500 lg:hidden">{children}</span>;
 
 /** One GST component of a deduction: its rate and amount, both editable — e.g. "CGST 9 % ₹9". */
 export function GstPart({ label, rate, amount, typed, onRate, onAmount }: { label: string; rate: number; amount: number; typed: boolean; onRate: (value: string) => void; onAmount: (value: string) => void }) {
@@ -412,8 +403,7 @@ export function GstPart({ label, rate, amount, typed, onRate, onAmount }: { labe
       <input
         aria-label={`${label} amount on deduction`}
         inputMode="decimal"
-        value={amountDraft ?? String(amount)}
-        onFocus={() => setAmountDraft(String(amount))}
+        value={amountDraft ?? groupAmount(String(amount))}
         onChange={(event) => {
           setAmountDraft(event.target.value);
           onAmount(event.target.value);

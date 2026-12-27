@@ -10,8 +10,8 @@
  * here as well as by its API.
  */
 
-import { usePathname } from 'next/navigation';
-import { useMemo } from 'react';
+import { usePathname, useSearchParams } from 'next/navigation';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   Clock,
@@ -73,9 +73,25 @@ export function landingPage(can: (resource: string, action: string) => boolean, 
   return allowed[0]?.href ?? null;
 }
 
+/**
+ * Tells the frame whether the register is open on the person's own queue (`?mine=1`). A component of its
+ * own, inside a Suspense boundary: the frame reading the query itself would hold every page back.
+ */
+function QueueWatcher({ onChange }: { onChange: (isMine: boolean) => void }) {
+  const isMine = useSearchParams().get('mine') === '1';
+  useEffect(() => onChange(isMine), [isMine, onChange]);
+  return null;
+}
+
+const REGISTER = '/bill-tracking/bills';
+
 function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || '';
   const { lookups, loading, error, reload, can } = useBt();
+  const [isMine, setIsMine] = useState(false);
+  // The queue is the register with a filter, so one path has two entries: only the one in use is lit.
+  // Someone in only through a workflow step sees nothing but their queue, whatever the address says.
+  const onQueue = pathname === REGISTER && Boolean(lookups?.workflowAssigned) && (isMine || Boolean(lookups?.workflowOnly));
 
   const navItems = useMemo(
     () => {
@@ -102,12 +118,11 @@ function Shell({ children }: { children: React.ReactNode }) {
         href: item.href,
         icon: item.icon,
         tone: item.tone,
-        // The queue is the register with a filter: it never claims the register's highlight.
-        match: item === WAITING_ITEM ? () => false : (path: string) => matchesPath(path, item.href),
+        match: item === WAITING_ITEM ? () => onQueue : (path: string) => matchesPath(path, item.href) && !(onQueue && item.href === REGISTER),
       });
     }
     return list;
-  }, [navItems]);
+  }, [navItems, onQueue]);
 
   if (!lookups && !loading) {
     return (
@@ -131,7 +146,7 @@ function Shell({ children }: { children: React.ReactNode }) {
   const isVisible = (href: string) => navItems.some((item) => item.href === href);
   const bottomTabs: ModuleNavTab[] = [
     ...(isVisible('/bill-tracking/dashboard') ? [{ href: '/bill-tracking/dashboard', label: 'Home', icon: LayoutDashboard, match: (path: string) => matchesPath(path, '/bill-tracking/dashboard') }] : []),
-    ...(isVisible('/bill-tracking/bills') ? [{ href: '/bill-tracking/bills', label: 'Bills', icon: ReceiptIndianRupee, exact: true }] : []),
+    ...(isVisible('/bill-tracking/bills') ? [{ href: REGISTER, label: 'Bills', icon: ReceiptIndianRupee, match: (path: string) => path === REGISTER && !onQueue }] : []),
     ...(can('Collections', 'Add') ? [{ href: '/bill-tracking/collections/new', label: 'Receive', icon: Plus, emphasized: true, ariaLabel: 'Record a receipt' }] : []),
     ...(isVisible('/bill-tracking/outstanding') ? [{ href: '/bill-tracking/outstanding', label: 'Outstanding', icon: Clock }] : []),
     ...(isVisible('/bill-tracking/import') ? [{ href: '/bill-tracking/import', label: 'Import', icon: FileSpreadsheet }] : []),
@@ -156,6 +171,9 @@ function Shell({ children }: { children: React.ReactNode }) {
         pageDeniedMessage: 'You do not have permission to view this Bill Tracking page.',
       }}
     >
+      <Suspense fallback={null}>
+        <QueueWatcher onChange={setIsMine} />
+      </Suspense>
       <TooltipProvider delayDuration={200}>
         <div className="space-y-4">{children}</div>
       </TooltipProvider>

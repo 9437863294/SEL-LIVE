@@ -327,18 +327,22 @@ test('a certification stored with a figure missing reads as a difference, never 
   assert.deepEqual([taxable.pending, taxable.matched], [-1000000, false]);
 });
 
-test('a rate correction moving the taxable and the GST opposite ways: the note follows its gross', () => {
+test('a rate correction moving the taxable and the GST opposite ways takes two notes, the taxable first', () => {
   // Raised at 12% IGST: 10,00,000 + 1,20,000.
   const raised = bill('b1', { taxable: 1000000, gstType: 'igst', rate: 12 });
-  // Certified lower at 18%: −1,00,000 taxable, +42,000 IGST. The receivable goes down — a credit note.
+  // Certified lower at 18%: −1,00,000 taxable, +42,000 IGST. A credit note is negative throughout and a
+  // debit note positive, so neither can carry both: the taxable first, the GST named as still to follow.
   const down = compareCertification(certify(raised, { taxable: 900000, rate: 18 }), [], 1).suggestedNote;
-  assert.deepEqual([down.transactionType, down.taxableAmount, down.igstAmount, down.netAmount], ['credit_note', -100000, 42000, -58000]);
-  // −50,000 taxable, +51,000 IGST. The receivable goes up — a debit note, so a credit note never carries a positive net.
+  assert.deepEqual([down.transactionType, down.taxableAmount, down.igstAmount, down.netAmount, down.gstToFollow], ['credit_note', -100000, 0, -100000, 42000]);
+  // With that note raised, what is left is the GST: a debit note of its own.
+  const invoice = certify(raised, { taxable: 900000, rate: 18 });
+  const then = compareCertification(invoice, [noteFrom(invoice, down)], 1).suggestedNote;
+  assert.deepEqual([then.transactionType, then.taxableAmount, then.igstAmount, then.netAmount, then.gstToFollow], ['debit_note', 0, 42000, 42000, undefined]);
+  // The same whichever of the two is larger.
   const up = compareCertification(certify(raised, { taxable: 950000, rate: 18 }), [], 1).suggestedNote;
-  assert.deepEqual([up.transactionType, up.taxableAmount, up.igstAmount, up.netAmount], ['debit_note', -50000, 51000, 1000]);
-  // A nil gross follows the taxable.
+  assert.deepEqual([up.transactionType, up.taxableAmount, up.igstAmount, up.netAmount], ['credit_note', -50000, 0, -50000]);
   const even = compareCertification(certify(raised, { taxable: 960000, gst: { gstAmount: 160000, cgstAmount: 0, sgstAmount: 0, igstAmount: 160000 } }), [], 1).suggestedNote;
-  assert.deepEqual([even.transactionType, even.taxableAmount, even.igstAmount, even.netAmount], ['credit_note', -40000, 40000, 0]);
+  assert.deepEqual([even.transactionType, even.taxableAmount, even.igstAmount, even.netAmount], ['credit_note', -40000, 0, -40000]);
 });
 
 test('certified at nil: the whole invoice value takes a credit note; the deductions go with the certification', () => {

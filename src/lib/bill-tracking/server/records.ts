@@ -20,27 +20,38 @@ import { getFirebaseAdminBucket } from '@/lib/firebase-admin';
 import { dispatchNotificationServer } from '@/lib/notifications-server';
 
 import { financialYearOf, isoWeekRange } from '../calculations.ts';
-import { subtractMoney } from '../money.ts';
-import { followUpRollup } from '../reports.ts';
-import type { Bill, BillComment, BillDocument, BillDocumentCategory, BillFollowUp, CollectionTarget, RetentionRelease } from '../types';
-import { isInvolved } from '../workflow.ts';
+import { subtractMoney, sumBy, toPaise } from '../money.ts';
+import { billedOnly, followUpRollup } from '../reports.ts';
+import type { BtFinding } from '../checks.ts';
+import type { Bill, BillComment, BillDocument, BillDocumentCategory, BillFollowUp, BillTrackingConfig, CollectionTarget, RetentionRelease } from '../types';
+import { isInvolved, markUnraised } from '../workflow.ts';
 import type { z } from 'zod';
 import type { commitmentUpdateSchema, followUpInputSchema, retentionReleaseSchema, targetInputSchema } from '../schemas';
 import { assertMonthOpen, retentionHead, roundSlabRate } from './bills';
+import { enforceChecks } from './checks';
 import { BtError, db, type BtContext } from './context';
 import { billRecordRef, BT_COLLECTIONS, clean, loadBill, loadProject, loadConfig, logActivity, logActivityTx, nowIso, userName } from './store';
 
 /* ── follow-ups ──────────────────────────────────────────────────────────── */
 
-async function writeRollup(context: BtContext, billId: string, extra: { followUp?: Omit<BillFollowUp, 'id'> & { organizationId: string }; followUpId?: string; patch?: Record<string, unknown> }): Promise<string> {
+async function writeRollup(context: BtContext, billId: string, extra: { followUp?: Omit<BillFollowUp, 'id'> & { organizationId: string }; /** The new promise takes the place of those still open. */ replacesEarlier?: boolean; followUpId?: string; patch?: Record<string, unknown> }): Promise<string> {
   const firestore = db();
   const billRef = firestore.collection(BT_COLLECTIONS.bills).doc(billId);
   const newRef = extra.followUp ? firestore.collection(BT_COLLECTIONS.followUps).doc() : undefined;
   await firestore.runTransaction(async (transaction) => {
     const existing = await transaction.get(firestore.collection(BT_COLLECTIONS.followUps).where('billId', '==', billId));
     const billSnapshot = await transaction.get(billRef);
+    // A promise given again replaces the one before it: left open, the earlier would stay the bill's next
+    // commitment, and the new date would be neither reminded nor forecast.
+    const replaced = new Set(
+      extra.replacesEarlier && extra.followUp?.commitment
+        ? existing.docs.filter((doc) => ['pending', 'partially_fulfilled'].includes((doc.data() as BillFollowUp).commitment?.status ?? '')).map((doc) => doc.id)
+        : [],
+    );
+    for (const doc of existing.docs) if (replaced.has(doc.id)) transaction.update(doc.ref, { 'commitment.status': 'revised' });
     const followUps = existing.docs
       .map((doc) => ({ ...(doc.data() as BillFollowUp), id: doc.id }))
+      .map((entry) => (replaced.has(entry.id) && entry.commitment ? { ...entry, commitment: { ...entry.commitment, status: 'revised' as const } } : entry))
       .map((entry) => (extra.followUpId === entry.id && extra.patch ? ({ ...entry, ...extra.patch } as BillFollowUp) : entry));
     if (extra.followUp && newRef) {
       transaction.set(newRef, clean(extra.followUp));
@@ -50,7 +61,9 @@ async function writeRollup(context: BtContext, billId: string, extra: { followUp
     const rollup = followUpRollup(followUps, context.today);
     transaction.update(billRef, {
       lastFollowUpDate: rollup.lastFollowUpDate ?? FieldValue.delete(),
-      nextFollowUpDate: rollup.nextFollowUpDate ?? FieldValue.delete(),
+      // A new follow-up sets the next date; marking a promise met does not touch the one planned (it may
+      // have been set for many bills at once, and is on no follow-up).
+      ...(extra.followUp ? { nextFollowUpDate: rollup.nextFollowUpDate ?? FieldValue.delete() } : {}),
       nextCommitmentDate: rollup.nextCommitmentDate ?? FieldValue.delete(),
       nextCommitmentAmount: rollup.nextCommitmentAmount ?? FieldValue.delete(),
       version: (Number(billSnapshot.data()?.version) || 1) + 1,
@@ -64,7 +77,7 @@ async function writeRollup(context: BtContext, billId: string, extra: { followUp
       recordRef: billRecordRef({ gstInvoiceNumber: billSnapshot.data()?.gstInvoiceNumber, billSerialNumber: billSnapshot.data()?.billSerialNumber }),
       action: extra.followUp ? (extra.followUp.commitment ? 'commitment_added' : 'followup_added') : 'commitment_updated',
       summary: extra.followUp
-        ? `${extra.followUp.method} follow-up${extra.followUp.commitment ? ` · client committed ₹${extra.followUp.commitment.amount.toLocaleString('en-IN')} by ${extra.followUp.commitment.date}` : ''}`
+        ? `${extra.followUp.method} follow-up${extra.followUp.commitment ? ` · client committed ₹${extra.followUp.commitment.amount.toLocaleString('en-IN')} by ${extra.followUp.commitment.date}${replaced.size ? ', in place of an earlier promise' : ''}` : ''}`
         : `Commitment marked ${String((extra.patch?.commitment as { status?: string } | undefined)?.status ?? '').replace(/_/g, ' ')}`,
       next: extra.followUp ? { discussion: extra.followUp.discussion.slice(0, 200) } : extra.patch,
     });
@@ -93,7 +106,7 @@ export async function addFollowUp(context: BtContext, billId: string, input: z.i
     createdByName: context.userName,
     createdAt: nowIso(),
   });
-  const id = await writeRollup(context, billId, { followUp });
+  const id = await writeRollup(context, billId, { followUp, replacesEarlier: input.replacesEarlier !== false });
   return { id };
 }
 
@@ -246,6 +259,25 @@ export async function removeDocument(context: BtContext, documentId: string): Pr
 
 /* ── retention releases ──────────────────────────────────────────────────── */
 
+/** A release above what is still held: on the bill it names, else on the project (Settings → Checks). */
+async function releaseFindings(context: BtContext, config: BillTrackingConfig, input: z.infer<typeof retentionReleaseSchema>, against: Bill | undefined): Promise<BtFinding[]> {
+  const firestore = db();
+  const ours = (doc: FirebaseFirestore.QueryDocumentSnapshot) => doc.data().organizationId === context.organizationId;
+  const [releases, bills] = await Promise.all([
+    firestore.collection(BT_COLLECTIONS.retention).where('projectId', '==', input.projectId).get(),
+    firestore.collection(BT_COLLECTIONS.bills).where('organizationId', '==', context.organizationId).where('projectId', '==', input.projectId).where('isDeleted', '==', false).get(),
+  ]);
+  const active = releases.docs.filter(ours).map((doc) => doc.data() as RetentionRelease).filter((release) => release.status === 'active');
+  const holding = billedOnly(markUnraised(bills.docs.map((doc) => ({ ...(doc.data() as Bill), id: doc.id })), config.settings));
+  const rupees = (value: number) => `₹${value.toLocaleString('en-IN')}`;
+  const onProject = subtractMoney(sumBy(holding, (bill) => bill.retentionDeducted), sumBy(active, (release) => release.amount));
+  if (against) {
+    const onBill = subtractMoney(against.retentionDeducted ?? 0, sumBy(active.filter((release) => release.againstBillId === against.id), (release) => release.amount));
+    if (toPaise(input.amount) > toPaise(onBill)) return [{ check: 'releaseOverBalance', message: `${rupees(input.amount)} is more than the ${rupees(Math.max(0, onBill))} still held on ${against.gstInvoiceNumber || against.billSerialNumber || 'this bill'}.` }];
+  }
+  return toPaise(input.amount) > toPaise(onProject) ? [{ check: 'releaseOverBalance', message: `${rupees(input.amount)} is more than the ${rupees(Math.max(0, onProject))} still held on this project.` }] : [];
+}
+
 export async function addRetentionRelease(context: BtContext, input: z.infer<typeof retentionReleaseSchema>): Promise<{ id: string }> {
   context.require('Retention', 'Manage', input.projectId);
   const config = await loadConfig(context.organizationId);
@@ -263,6 +295,7 @@ export async function addRetentionRelease(context: BtContext, input: z.infer<typ
   // that rate under a head of that kind). Neither = a project-level release, as before.
   const head = input.deductionTypeId ? retentionHead(config, input.deductionTypeId) : undefined;
   if (head && input.rate === undefined) throw new BtError(`Choose the rate of ${head.name} being released, or its fixed amounts.`);
+  enforceChecks(config, await releaseFindings(context, config, input, against), input.acknowledged);
   const ref = db().collection(BT_COLLECTIONS.retention).doc();
   const release: Omit<RetentionRelease, 'id'> & { organizationId: string } = clean({
     organizationId: context.organizationId,
@@ -308,7 +341,7 @@ function requireTargetManage(context: BtContext, projectId: string | undefined):
   if (projectId) context.require('Targets', 'Manage', projectId);
   else {
     context.require('Targets', 'Manage');
-    if (context.scope !== null) throw new BtError('A company-wide target needs All Projects access; choose a project.', 403);
+    if (context.scopeFor('Targets', 'Manage') !== null) throw new BtError('A company-wide target needs All Projects access; choose a project.', 403);
   }
 }
 

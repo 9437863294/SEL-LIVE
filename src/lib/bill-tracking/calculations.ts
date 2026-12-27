@@ -272,7 +272,7 @@ export function billLedger(bill: Pick<Bill, 'id' | 'billDate' | 'netReceivable' 
       date: bill.billDate,
       kind: bill.transactionType === 'credit_note' ? 'credit' : bill.transactionType === 'debit_note' ? 'debit' : 'bill',
       reference: bill.gstInvoiceNumber || bill.billSerialNumber || bill.id,
-      description: bill.description || 'Bill raised',
+      description: bill.description || (bill.transactionType === 'credit_note' ? 'Credit note' : bill.transactionType === 'debit_note' ? 'Debit note' : 'Bill raised'),
       billId: bill.id,
       debit: net >= 0 ? net : 0,
       credit: net < 0 ? -net : 0,
@@ -301,6 +301,18 @@ export function combinedLedger(bills: Parameters<typeof billLedger>[0][]): Ledge
   return withRunningBalance(lines);
 }
 
+/**
+ * The same ledger for part of its time: what was owed when it starts, the entries in it, and what is
+ * owed when it ends. The opening balance carries every earlier entry, whatever year it is of, so the
+ * closing one is what the client owes on that day.
+ */
+export function ledgerBetween(bills: Parameters<typeof billLedger>[0][], from?: string, to?: string): { opening: number; lines: LedgerLine[]; debit: number; credit: number; closing: number } {
+  const every = combinedLedger(bills);
+  const opening = from ? (every.filter((line) => line.date < from).at(-1)?.balance ?? 0) : 0;
+  const lines = every.filter((line) => (!from || line.date >= from) && (!to || line.date <= to));
+  return { opening, lines, debit: sumMoney(lines.map((line) => line.debit)), credit: sumMoney(lines.map((line) => line.credit)), closing: lines.at(-1)?.balance ?? opening };
+}
+
 const withRunningBalance = (lines: Omit<LedgerLine, 'balance'>[]): LedgerLine[] => {
   let paise = 0;
   return lines.map((line) => {
@@ -322,6 +334,13 @@ export function parseDateKey(key: string | undefined | null): Date | null {
 }
 
 export const toDateKey = (date: Date): string => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** "20 Jun 2026", for a message: a date as people write it, not as it is stored. */
+export const dateInWords = (key: string | undefined | null): string => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(key ?? '');
+  return match ? `${match[3]} ${MONTHS[Number(match[2]) - 1] ?? match[2]} ${match[1]}` : (key ?? '');
+};
 
 export const todayKey = (now: Date = new Date()): string => toDateKey(now);
 

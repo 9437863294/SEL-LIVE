@@ -11,6 +11,9 @@
  * The fit is measured, not guessed: an invisible copy of every button is laid out once, each
  * button's width is read from it, and the row is recomputed whenever its own width changes
  * (`ResizeObserver`) — a sidebar collapsing, a phone turning, a window narrowing.
+ *
+ * The first action never folds away. Where it does not fit beside the menu (a phone), it gives up its
+ * icon; where that is still too wide, the two take a line each. Its words are never cut.
  */
 
 import Link from 'next/link';
@@ -46,8 +49,8 @@ export interface OverflowAction {
 
 const DANGER = 'border-rose-200 text-rose-700 hover:bg-rose-50 hover:text-rose-800';
 
-function ActionButton({ action, tabIndex }: { action: OverflowAction; tabIndex?: number }) {
-  const Icon = action.icon;
+function ActionButton({ action, tabIndex, hideIcon = false, className }: { action: OverflowAction; tabIndex?: number; hideIcon?: boolean; className?: string }) {
+  const Icon = hideIcon ? undefined : action.icon;
   const content = (
     <>
       {Icon ? <Icon className="h-4 w-4" aria-hidden="true" /> : null}
@@ -56,7 +59,7 @@ function ActionButton({ action, tabIndex }: { action: OverflowAction; tabIndex?:
   );
   const props = {
     variant: action.variant === 'primary' ? ('default' as const) : ('outline' as const),
-    className: cn('shrink-0 gap-2', action.variant === 'danger' && DANGER),
+    className: cn('shrink-0 gap-2', action.variant === 'danger' && DANGER, className),
     disabled: action.disabled,
     tabIndex,
   };
@@ -76,11 +79,17 @@ function ActionButton({ action, tabIndex }: { action: OverflowAction; tabIndex?:
   );
 }
 
+/**
+ * How many of the ranked actions stand on the row beside the menu — or, where not even the first does,
+ * how it is shown: `bare` (without its icon, filling the row up to the menu) or `stacked` (a line each).
+ */
+type Fit = number | 'bare' | 'stacked';
+
 export function OverflowActions({ actions, moreLabel = 'More', className }: { actions: OverflowAction[]; moreLabel?: string; className?: string }) {
   const rowRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
-  /** How many of `ranked` fit on the row; `null` until measured (everything shows meanwhile). */
-  const [fit, setFit] = useState<number | null>(null);
+  /** `null` until measured (everything shows meanwhile). */
+  const [fit, setFit] = useState<Fit | null>(null);
 
   const ranked = useMemo(
     () =>
@@ -113,7 +122,14 @@ export function OverflowActions({ actions, moreLabel = 'More', className }: { ac
       }
       let count = 0;
       while (count < ranked.length && span(count + 1) + gap + moreWidth <= available) count += 1;
-      setFit(count);
+      if (count > 0 || !ranked.length) {
+        setFit(count);
+        return;
+      }
+      // Not even the first fits with the menu: without its icon it may.
+      const icon = children[0].querySelector('svg');
+      const iconWidth = icon ? icon.getBoundingClientRect().width + (parseFloat(getComputedStyle(children[0]).columnGap) || 0) : 0;
+      setFit(widths[0] - iconWidth + gap + moreWidth <= available ? 'bare' : 'stacked');
     };
     compute();
     const observer = new ResizeObserver(compute);
@@ -123,7 +139,7 @@ export function OverflowActions({ actions, moreLabel = 'More', className }: { ac
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature, hasMenuOnly]);
 
-  const shown = fit === null ? ranked : ranked.slice(0, fit);
+  const shown = fit === null ? ranked : ranked.slice(0, typeof fit === 'number' ? fit : 1);
   const shownKeys = new Set(shown.map((action) => action.key));
   // The menu keeps the given order: whatever did not fit, then the menu-only actions where they fall.
   const folded = actions.filter((action) => action.menuOnly || !shownKeys.has(action.key));
@@ -132,14 +148,15 @@ export function OverflowActions({ actions, moreLabel = 'More', className }: { ac
     // Full width, always: the space measured must be the space there is. Sized to its content it
     // would shrink as actions fold away, and fold more on the next measure.
     <div className={cn('relative w-full min-w-0', className)}>
-      <div ref={rowRef} className="flex min-w-0 flex-nowrap items-center gap-2.5 overflow-hidden">
+      {/* Clipped only until it is measured: after that everything fits, and clipping would cut the focus rings. */}
+      <div ref={rowRef} className={cn('flex min-w-0 items-center gap-2.5', fit === 'stacked' ? 'flex-wrap' : 'flex-nowrap', fit === null && 'overflow-hidden')}>
         {shown.map((action) => (
-          <ActionButton key={action.key} action={action} />
+          <ActionButton key={action.key} action={action} hideIcon={fit === 'bare'} className={fit === 'bare' ? 'flex-1' : fit === 'stacked' ? 'h-auto min-h-10 w-full whitespace-normal' : undefined} />
         ))}
         {folded.length ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" className="shrink-0 gap-2" aria-label={`${moreLabel} actions`}>
+              <Button variant="outline" className={cn('shrink-0 gap-2', fit === 'stacked' && 'w-full')} aria-label={moreLabel.toLowerCase().includes('action') ? moreLabel : `${moreLabel} actions`}>
                 <MoreHorizontal className="h-4 w-4" aria-hidden="true" /> {moreLabel}
               </Button>
             </DropdownMenuTrigger>
@@ -175,14 +192,18 @@ export function OverflowActions({ actions, moreLabel = 'More', className }: { ac
           </DropdownMenu>
         ) : null}
       </div>
-      {/* The measuring copy: every button at its natural width, never seen or reached. */}
-      <div ref={measureRef} aria-hidden="true" className="pointer-events-none invisible absolute left-0 top-0 flex w-max items-center gap-2.5">
-        {ranked.map((action) => (
-          <ActionButton key={action.key} action={action} tabIndex={-1} />
-        ))}
-        <Button variant="outline" className="shrink-0 gap-2" tabIndex={-1}>
-          <MoreHorizontal className="h-4 w-4" /> {moreLabel}
-        </Button>
+      {/* The measuring copy: every button at its natural width, never seen or reached. The box around it
+          is as wide as the row and clips it: hidden or not, a wider copy would make the whole page
+          scroll sideways (1,171 px of it on a desktop, a page 1,560 px wide on a phone). */}
+      <div aria-hidden="true" className="pointer-events-none invisible absolute inset-x-0 top-0 h-0 overflow-hidden">
+        <div ref={measureRef} className="flex w-max items-center gap-2.5">
+          {ranked.map((action) => (
+            <ActionButton key={action.key} action={action} tabIndex={-1} />
+          ))}
+          <Button variant="outline" className="shrink-0 gap-2" tabIndex={-1}>
+            <MoreHorizontal className="h-4 w-4" /> {moreLabel}
+          </Button>
+        </div>
       </div>
     </div>
   );

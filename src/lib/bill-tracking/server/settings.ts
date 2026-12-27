@@ -7,6 +7,7 @@ import 'server-only';
 
 import { validateAgeingBuckets } from '../calculations.ts';
 import { validateCategoryConfig } from '../categories.ts';
+import { btCheckLevels } from '../checks.ts';
 import { DEFAULT_CONFIG, withConfigDefaults } from '../defaults.ts';
 import { normaliseDeductionOverrides } from '../deduction-types.ts';
 import { normaliseNoteRules, noteRulesProblem } from '../note-rules.ts';
@@ -86,7 +87,7 @@ export async function saveConfig(context: BtContext, input: ConfigInput): Promis
       throw new BtError('Settings were changed by someone else (or an import) since you opened them — reload and redo your change.', 409);
     }
     next = clean({
-      settings: { ...stored.settings, ...input.settings, workflowSteps: normaliseWorkflowSteps(input.settings.workflowSteps ?? stored.settings.workflowSteps), noteRules, valueBasisRules, closedMonths: stored.settings.closedMonths, updatedAt: nowIso(), updatedBy: context.userId },
+      settings: { ...stored.settings, ...input.settings, checks: btCheckLevels(input.settings.checks ?? stored.settings.checks), workflowSteps: normaliseWorkflowSteps(input.settings.workflowSteps ?? stored.settings.workflowSteps), noteRules, valueBasisRules, closedMonths: stored.settings.closedMonths, updatedAt: nowIso(), updatedBy: context.userId },
       billCategories,
       billTypes,
       deductionTypes,

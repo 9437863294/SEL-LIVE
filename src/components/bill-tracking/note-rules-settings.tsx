@@ -70,17 +70,16 @@ export function NoteRulesSettings({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
-        <div className="flex min-w-0 items-start gap-3">
-          <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-emerald-700" aria-hidden="true">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-emerald-700" aria-hidden="true">
             <Percent className="h-4 w-4" />
           </span>
-          <div className="min-w-0">
-            <h3 className="text-sm font-semibold text-slate-900">Note rules</h3>
-            <p className="max-w-3xl text-xs leading-relaxed text-slate-500">
-              When an invoice bills part of the value (SUPPLY-60%, SUPPLY-70%) and a debit note bills the balance, the client deducts the retention for the whole on the note. A rule takes the deductions you choose of the invoice plus its notes, not of the note alone: a ₹600 invoice and a ₹300 debit note hold 20% of ₹900 = ₹180 and 10% = ₹90. Every other deduction stays on the note’s own value.
-            </p>
-          </div>
+          <h3 className="text-sm font-semibold text-slate-900">Note rules</h3>
+          <InfoTip label="About note rules">
+            <span className="block">When an invoice bills part of the value (SUPPLY-60%, SUPPLY-70%) and a debit note bills the balance, the client deducts the retention for the whole on the note. A rule takes the deductions you choose of the invoice plus its notes, not of the note alone: a ₹600 invoice and a ₹300 debit note hold 20% of ₹900 = ₹180 and 10% = ₹90. Every other deduction stays on the note’s own value.</span>
+            <span className="mt-2 block">A rule applies when a debit note is saved. Notes saved before it keep their deductions until they are next edited.</span>
+          </InfoTip>
         </div>
         <Button type="button" variant="outline" size="sm" className="gap-1.5" disabled={disabled} onClick={addRule}>
           <Plus className="h-4 w-4" /> Add rule
@@ -138,7 +137,6 @@ export function NoteRulesSettings({
           </div>
         </section>
       ))}
-      {rules.length ? <p className="text-xs text-muted-foreground">A rule applies when a debit note is saved. Notes saved before it keep their deductions until they are next edited.</p> : null}
     </div>
   );
 }
@@ -185,7 +183,7 @@ export function SubCategoryPicker({ value, onChange, billCategories, billTypes, 
           <ChevronDown className="h-4 w-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 p-2">
+      <PopoverContent align="start" className="w-[min(20rem,calc(100vw-2rem))] p-2">
         <Input className="h-8" placeholder="Find a sub category" value={query} onChange={(event) => setQuery(event.target.value)} />
         {emptyLabel ? <p className="px-2 pt-2 text-[11px] text-slate-500">None ticked: {emptyLabel.charAt(0).toLowerCase() + emptyLabel.slice(1)}.</p> : null}
         <div className="mt-2 max-h-72 overflow-y-auto">
@@ -246,7 +244,7 @@ function HeadPicker({ value, onChange, deductionTypes, disabled }: { value: stri
           <ChevronDown className="h-4 w-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 p-2">
+      <PopoverContent align="start" className="w-[min(20rem,calc(100vw-2rem))] p-2">
         <p className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Deduction types</p>
         <ul className="max-h-72 overflow-y-auto">
           {offered.map((type) => (

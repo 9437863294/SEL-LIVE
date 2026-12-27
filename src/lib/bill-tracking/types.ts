@@ -31,6 +31,7 @@
  */
 
 import type { GstType } from '../statutory';
+import type { BtCheckLevels } from './checks';
 
 export type { GstType };
 
@@ -418,6 +419,18 @@ export interface BillTrackingSettings {
   valueBasisRules?: ValueBasisRule[];
   /** Per-stage workflow settings, one per stage after Draft. */
   workflowSteps: WorkflowStepSetting[];
+  /** What is looked at before a save, and how firmly (Settings → Checks; `checks.ts`). Absent = the standard levels. */
+  checks?: Partial<BtCheckLevels>;
+  /**
+   * Bills not yet raised to the client count as billed and outstanding. Off by default: they are shown
+   * as "Not yet raised", apart from what the client owes (`countsAsRaised` in workflow.ts).
+   */
+  countUnraised?: boolean;
+  /**
+   * Outstanding, ageing and retention are read over every year unless a year is chosen — what is owed
+   * does not lapse on 31 March. False = they open on the current year. On by default.
+   */
+  balancesAllYears?: boolean;
   /** Month keys (`yyyy-MM`) closed for normal editing. */
   closedMonths: string[];
   /** Legacy `TAXABLE / ADVANCE` value that marks a proforma invoice row (the PI report filter). */
@@ -805,6 +818,11 @@ export interface Bill {
 
   /** Lower-cased tokens for the register's search box. */
   searchTokens: string[];
+  /**
+   * Not yet raised to the client, so left out of what is billed and owed. Worked out when bills are read
+   * (`markUnraised`); never stored.
+   */
+  unraised?: boolean;
   /** Bumped on every write; the import rollback refuses a bill whose version moved past the import. */
   version: number;
 
@@ -858,6 +876,8 @@ export interface BillCollection {
   createdBy: string;
   createdByName?: string;
   createdAt: string;
+  /** Set by the form, so a save sent twice (a lost reply, a double click) records one receipt. */
+  requestId?: string;
   verifiedBy?: string;
   verifiedByName?: string;
   verifiedAt?: string;
