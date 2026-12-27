@@ -23,7 +23,7 @@ import {
   personalNextDue,
   toDate,
 } from '@/lib/insurance';
-import { completeTasksForDue, findDuplicatePolicy, PERSONAL_POLICIES, uploadInsuranceFiles } from '@/lib/insurance-service';
+import { completeTasksForDue, findDuplicatePolicy, logInsurance, PERSONAL_POLICIES, uploadInsuranceFiles } from '@/lib/insurance-service';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -249,15 +249,21 @@ function RenewalForm({ policy, renewal, onOpenChange, onSuccess, isSaving, setIs
           .catch((e) => console.warn('Renewal saved, but its task could not be closed:', e));
       }
 
+      await logInsurance(user, 'Renew Personal Policy', { id: policy.id, ref: newNo }, {
+        insuredPerson: policy.insured_person, category: policy.policy_category, coverFrom: formatDay(from), coverUntil: formatDay(until), premium: paid,
+      });
       toast({ title: 'Policy renewed', description: `Covered until ${formatDay(until)}. The next renewal is due then.` });
       onSuccess();
       onOpenChange(false);
     } catch (error) {
       const already = error instanceof Error && error.message === 'ALREADY_RECORDED';
+      const refused = (error as { code?: string })?.code === 'permission-denied';
       console.error('Error renewing policy:', error);
       toast({
-        title: already ? 'Already renewed' : 'Error',
-        description: already ? 'Someone has already renewed this policy. Refresh to see the latest.' : 'Failed to record the renewal.',
+        title: already ? 'Already renewed' : refused ? 'Not allowed' : 'Error',
+        description: already ? 'Someone has already renewed this policy. Refresh to see the latest.'
+          : refused ? 'Your role may not change this policy\'s cover period. Ask somebody who may edit personal policies to renew it.'
+          : 'Failed to record the renewal.',
         variant: 'destructive',
       });
     } finally {

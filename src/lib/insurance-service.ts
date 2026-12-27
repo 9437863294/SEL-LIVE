@@ -1,32 +1,29 @@
 import {
-  addDoc,
   arrayUnion,
   collection,
   doc,
   getDoc,
   getDocs,
   query,
+  setDoc,
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { addDays, startOfDay, subDays } from 'date-fns';
+import { subDays } from 'date-fns';
 import { db } from './firebase';
 import { storage } from './firebase-storage';
 import { calculateDeadline, getAssigneeForStep } from './workflow-utils';
-import type { ActionLog, InsurancePolicy, InsuranceTask, InsuredAsset, ProjectInsurancePolicy, WorkflowStep } from './types';
-import {
-  DUE_SOON_DAYS,
-  isPersonalInForce,
-  normalisePolicyNo,
-  personalNextDue,
-  personalPolicyState,
-  policyCoverType,
-  projectPolicyState,
-  taskCheckId,
-  toDate,
-} from './insurance';
+import { logUserActivity } from './activity-logger';
+import { ACTIVITY_MODULES } from './activity-modules';
+import type {
+  ActionLog, InsuranceLicence, InsuranceLicenceType, InsurancePolicy, InsuranceTask, InsuredAsset, ProjectInsurancePolicy, WorkflowStep,
+} from './types';
+import { DUE_SOON_DAYS, normalisePolicyNo, taskCheckId, type TaskReason } from './insurance';
+import { licenceTypeRules, STANDARD_LICENCE_TYPES, type LicenceTypeRules } from './insurance-licences';
+import { staleTaskReason, taskCandidates, type TaskRecords } from './insurance-tasks';
 
 /**
  * Firestore side of the insurance module: the task sync, closing tasks when a premium is paid, and
@@ -41,98 +38,66 @@ import {
 export const PERSONAL_POLICIES = 'insurance_policies';
 export const PROJECT_POLICIES = 'project_insurance_policies';
 export const INSURANCE_TASKS = 'insuranceTasks';
+export const LICENCES = 'insuranceLicences';
+export const LICENCE_TYPES = 'insuranceLicenceTypes';
+/** One document, `reminders`: who is reminded and how far ahead (insurance-reminders.ts). */
+export const INSURANCE_SETTINGS = 'insuranceSettings';
 const WORKFLOW_DOC = doc(db, 'workflows', 'insurance-workflow');
 
 export const OPEN_TASK_STATUSES: InsuranceTask['status'][] = ['Pending', 'In Progress', 'Needs Review'];
 
-/** Maturity tasks are raised this many days ahead, and not for maturities older than this. */
-const MATURITY_TASK_WINDOW = 30;
-
 export interface SyncResult {
   created: number;
   existing: number;
+  /** Open tasks closed because their policy or licence was paid, closed, moved or deleted. */
+  closed: number;
   unassigned: string[];
 }
 
-interface Candidate {
-  checkId: string;
-  policyId: string;
-  policyNo: string;
-  insuredPerson: string;
-  dueDate: Date;
-  taskType: InsuranceTask['taskType'];
-  policyKind: 'personal' | 'project';
-  amount: number;
-  projectId: string;
-}
-
 /**
- * Raise a workflow task for every premium or renewal due within 30 days (or already overdue) and
- * every maturity within 30 days either side of today, unless one was raised for that date before.
+ * Raise a workflow task for everything that is due (`taskCandidates`), unless one was raised for that
+ * date before, and close the open ones that have nothing left to do.
  */
-export async function syncInsuranceTasks(): Promise<SyncResult> {
+export async function syncInsuranceTasks(actor: { id: string; name?: string | null }): Promise<SyncResult> {
   const workflowSnap = await getDoc(WORKFLOW_DOC);
   const steps = (workflowSnap.exists() ? workflowSnap.data()?.steps : null) as WorkflowStep[] | null;
   const firstStep = steps?.[0];
   if (!firstStep) throw new Error('The insurance workflow is not configured. Set it up under Insurance → Settings → Workflow.');
 
-  const [personalSnap, projectSnap, assetsSnap, tasksSnap] = await Promise.all([
+  const [personalSnap, projectSnap, licenceSnap, assetsSnap, tasksSnap] = await Promise.all([
     getDocs(collection(db, PERSONAL_POLICIES)),
     getDocs(collection(db, PROJECT_POLICIES)),
+    // Somebody whose rights do not reach the licences still gets the policy tasks.
+    getDocs(collection(db, LICENCES)).catch(() => null),
     getDocs(collection(db, 'insuredAssets')),
     getDocs(collection(db, INSURANCE_TASKS)),
   ]);
-  const existing = new Set(tasksSnap.docs.map((d) => (d.data() as InsuranceTask).uniqueCheckId));
+  const personal = personalSnap.docs.map((d) => ({ id: d.id, ...d.data() } as InsurancePolicy));
+  const project = projectSnap.docs.map((d) => ({ id: d.id, ...d.data() } as ProjectInsurancePolicy));
+  const licences = licenceSnap ? licenceSnap.docs.map((d) => ({ id: d.id, ...d.data() } as InsuranceLicence)) : null;
+  const tasks = tasksSnap.docs.map((d) => ({ id: d.id, ...d.data() } as InsuranceTask));
+  const existing = new Set(tasks.map((t) => t.uniqueCheckId));
   const assets = new Map(assetsSnap.docs.map((d) => [d.id, { id: d.id, ...d.data() } as InsuredAsset]));
 
   const now = new Date();
-  const soonLimit = addDays(startOfDay(now), DUE_SOON_DAYS);
-  const candidates: Candidate[] = [];
-
-  for (const d of personalSnap.docs) {
-    const p = { id: d.id, ...d.data() } as InsurancePolicy;
-    if (!isPersonalInForce(p)) continue;
-    const state = personalPolicyState(p, now);
-    const due = personalNextDue(p);
-    if (due && state !== 'matured' && startOfDay(due) <= soonLimit) {
-      candidates.push({
-        checkId: taskCheckId(p.id, due), policyId: p.id, policyNo: p.policy_no, insuredPerson: p.insured_person,
-        dueDate: due, taskType: 'Premium Due', policyKind: 'personal', amount: p.premium || 0, projectId: '',
-      });
-    }
-    // Renewable cover (health) is renewed, never matured: its renewal premium is the task above.
-    if (policyCoverType(p) === 'renewal') continue;
-    const maturity = toDate(p.date_of_maturity);
-    if (maturity && Math.abs((startOfDay(maturity).getTime() - startOfDay(now).getTime()) / 86_400_000) <= MATURITY_TASK_WINDOW) {
-      candidates.push({
-        checkId: taskCheckId(p.id, maturity, 'maturity'), policyId: p.id, policyNo: p.policy_no, insuredPerson: p.insured_person,
-        dueDate: maturity, taskType: 'Maturity Due', policyKind: 'personal', amount: p.sum_insured || 0, projectId: '',
-      });
-    }
-  }
-
-  for (const d of projectSnap.docs) {
-    const p = { id: d.id, ...d.data() } as ProjectInsurancePolicy;
-    if (p.status !== 'Active') continue;
-    const state = projectPolicyState(p, now);
-    const end = toDate(p.insured_until);
-    if (!end || (state !== 'expiring' && state !== 'expired')) continue;
-    const asset = assets.get(p.assetId);
-    candidates.push({
-      checkId: taskCheckId(p.id, end), policyId: p.id, policyNo: p.policy_no, insuredPerson: p.assetName,
-      dueDate: end, taskType: 'Premium Due', policyKind: 'project', amount: p.premium || 0,
-      projectId: asset?.type === 'Project' ? asset.projectId || '' : '',
-    });
-  }
+  const candidates = taskCandidates({
+    personal, project, licences: licences ?? [],
+    projectOfAsset: (id) => { const asset = assets.get(id); return asset?.type === 'Project' ? asset.projectId || '' : ''; },
+  }, now);
 
   let created = 0;
   let already = 0;
   const unassigned: string[] = [];
   const deadline = Timestamp.fromDate(await calculateDeadline(now, firstStep.tat));
 
+  // Asked of the server once per project and amount, not once per policy.
+  const assigneesFor = new Map<string, string[]>();
   for (const c of candidates) {
     if (existing.has(c.checkId)) { already++; continue; }
-    const assignees = await getAssigneeForStep(firstStep, { projectId: c.projectId, departmentId: '', amount: c.amount });
+    const key = `${c.projectId}|${c.amount}`;
+    const assignees = assigneesFor.get(key)
+      ?? await getAssigneeForStep(firstStep, { projectId: c.projectId, departmentId: '', amount: c.amount });
+    assigneesFor.set(key, assignees);
     if (assignees.length === 0) { unassigned.push(c.policyNo); continue; }
 
     // Back-date creation to 09:30 thirty days before the due date, so the task's age reads from
@@ -141,7 +106,9 @@ export async function syncInsuranceTasks(): Promise<SyncResult> {
     becameDue.setHours(9, 30, 0, 0);
     const createdAt = becameDue > now ? now : becameDue;
 
-    await addDoc(collection(db, INSURANCE_TASKS), {
+    // The key is also the document's id: two people opening My Tasks at once used to raise it twice.
+    const taskRef = doc(db, INSURANCE_TASKS, c.checkId);
+    const task = {
       uniqueCheckId: c.checkId,
       policyId: c.policyId,
       policyNo: c.policyNo,
@@ -150,6 +117,8 @@ export async function syncInsuranceTasks(): Promise<SyncResult> {
       status: 'Pending',
       assignees,
       createdAt: Timestamp.fromDate(createdAt),
+      // When the task really appeared; the escalation job times the first step from here.
+      raisedAt: Timestamp.now(),
       taskType: c.taskType,
       currentStepId: firstStep.id,
       currentStage: firstStep.name,
@@ -158,12 +127,52 @@ export async function syncInsuranceTasks(): Promise<SyncResult> {
       policyKind: c.policyKind,
       amount: c.amount,
       history: [],
-    });
+    };
+    try {
+      await setDoc(taskRef, task);
+      created++;
+    } catch (error) {
+      // Refused because somebody else has just raised it; anything else is a real failure.
+      if (!(await getDoc(taskRef).then((d) => d.exists(), () => false))) throw error;
+      already++;
+    }
     existing.add(c.checkId);
-    created++;
   }
 
-  return { created, existing: already, unassigned };
+  // Only the caller's own: the rules let an assignee close a task, and each person's list is tidied
+  // when they open it (the daily job does the rest).
+  const byId = <T extends { id: string }>(rows: T[]) => new Map(rows.map((r) => [r.id, r]));
+  const records: TaskRecords = { personal: byId(personal), project: byId(project), ...(licences ? { licence: byId(licences) } : {}) };
+  let closed = 0;
+  for (const t of tasks) {
+    if (!OPEN_TASK_STATUSES.includes(t.status) || !t.assignees?.includes(actor.id)) continue;
+    const reason = staleTaskReason(t, records);
+    if (!reason) continue;
+    await closeTask(t, actor, `Closed automatically. ${reason}`)
+      .then(() => { closed++; }, (e) => console.warn('Could not close a finished insurance task:', e));
+  }
+
+  return { created, existing: already, closed, unassigned };
+}
+
+/** Mark one task completed, with a line in its history saying who closed it and why. */
+function closeTask(task: Pick<InsuranceTask, 'id' | 'currentStage'>, actor: { id: string; name?: string | null }, note: string): Promise<void> {
+  const log: ActionLog = {
+    action: 'Complete',
+    comment: note,
+    userId: actor.id,
+    userName: actor.name || '',
+    timestamp: Timestamp.now(),
+    stepName: task.currentStage || 'Completed',
+  };
+  return updateDoc(doc(db, INSURANCE_TASKS, task.id), {
+    status: 'Completed',
+    currentStage: 'Completed',
+    currentStepId: null,
+    assignees: [],
+    deadline: null,
+    history: arrayUnion(log),
+  });
 }
 
 /**
@@ -175,31 +184,52 @@ export async function completeTasksForDue(
   dueDate: Date,
   actor: { id: string; name?: string | null },
   note: string,
-  kind: 'premium' | 'maturity' = 'premium',
+  kind: TaskReason = 'premium',
 ): Promise<number> {
-  const snap = await getDocs(query(collection(db, INSURANCE_TASKS), where('uniqueCheckId', '==', taskCheckId(policyId, dueDate, kind))));
-  const open = snap.docs.filter((d) => OPEN_TASK_STATUSES.includes((d.data() as InsuranceTask).status));
-  const log: ActionLog = {
-    action: 'Complete',
-    comment: note,
-    userId: actor.id,
-    userName: actor.name || '',
-    timestamp: Timestamp.now(),
-    stepName: (open[0]?.data() as InsuranceTask | undefined)?.currentStage || 'Completed',
-  };
-  await Promise.all(
-    open.map((d) =>
-      updateDoc(d.ref, {
-        status: 'Completed',
-        currentStage: 'Completed',
-        currentStepId: null,
-        assignees: [],
-        deadline: null,
-        history: arrayUnion(log),
-      }),
-    ),
-  );
+  return closeOpenTasks(where('uniqueCheckId', '==', taskCheckId(policyId, dueDate, kind)), actor, note);
+}
+
+/** Close every open task of a policy or licence that is deleted, closed or marked not required. */
+export function completeAllTasks(policyId: string, actor: { id: string; name?: string | null }, note: string): Promise<number> {
+  return closeOpenTasks(where('policyId', '==', policyId), actor, note);
+}
+
+async function closeOpenTasks(which: ReturnType<typeof where>, actor: { id: string; name?: string | null }, note: string): Promise<number> {
+  const snap = await getDocs(query(collection(db, INSURANCE_TASKS), which));
+  const open = snap.docs.map((d) => ({ id: d.id, ...d.data() } as InsuranceTask)).filter((t) => OPEN_TASK_STATUSES.includes(t.status));
+  await Promise.all(open.map((t) => closeTask(t, actor, note)));
   return open.length;
+}
+
+/**
+ * Record what was done in the application's audit trail. Never throws: a premium that was saved must
+ * not be reported as failed because its log line was not.
+ */
+export async function logInsurance(
+  user: { id: string; name?: string | null; email?: string | null },
+  action: string,
+  record: { id: string; ref: string },
+  details: Record<string, unknown> = {},
+): Promise<void> {
+  try {
+    await logUserActivity({
+      userId: user.id, userName: user.name ?? undefined, userEmail: user.email ?? undefined,
+      module: ACTIVITY_MODULES.INSURANCE, action, recordId: record.id, recordRef: record.ref, details,
+    });
+  } catch (error) {
+    console.warn('Insurance activity was not logged:', error);
+  }
+}
+
+/** The company's licence types, or the standard ones while it has none of its own. */
+export async function loadLicenceTypes(): Promise<{ types: (LicenceTypeRules & { id: string | null; status: InsuranceLicenceType['status'] })[]; standard: boolean }> {
+  const snap = await getDocs(collection(db, LICENCE_TYPES));
+  if (snap.empty) return { types: STANDARD_LICENCE_TYPES.map((t) => ({ ...t, id: null, status: 'Active' as const })), standard: true };
+  const types = snap.docs.map((d) => {
+    const row = d.data() as InsuranceLicenceType;
+    return { ...licenceTypeRules(row), id: d.id, status: row.status === 'Inactive' ? 'Inactive' as const : 'Active' as const };
+  });
+  return { types: types.sort((a, b) => a.name.localeCompare(b.name)), standard: false };
 }
 
 /**
@@ -237,6 +267,43 @@ export async function uploadInsuranceFiles(folder: string, files: File[]): Promi
     out.push({ name: file.name, url: await getDownloadURL(storageRef) });
   }
   return out;
+}
+
+/**
+ * Carry a master's new name onto the policies that use it: they hold the name, not an id. Returns how
+ * many were renamed. Each book is its own batch run, so a book the person may not change is reported
+ * by name instead of undoing the other.
+ */
+export async function renameOnPolicies(
+  field: 'insurance_company' | 'policy_category' | 'assetId',
+  match: string,
+  changes: Record<string, string>,
+): Promise<{ renamed: number; refused: string[] }> {
+  const books: { book: string; name: string; by: string; set: Record<string, string> }[] = field === 'assetId'
+    ? [
+        { book: 'project', name: PROJECT_POLICIES, by: field, set: changes },
+        // A property's licences carry its name too; a project's take theirs from the project list.
+        ...(changes.assetType === 'Property' ? [{ book: 'licence', name: LICENCES, by: 'scope_id', set: { scope_name: changes.assetName } }] : []),
+      ]
+    : [{ book: 'personal', name: PERSONAL_POLICIES, by: field, set: changes }, { book: 'project', name: PROJECT_POLICIES, by: field, set: changes }];
+  let renamed = 0;
+  const refused: string[] = [];
+  for (const { book, name, by, set } of books) {
+    try {
+      const linked = await getDocs(query(collection(db, name), where(by, '==', match)));
+      for (let i = 0; i < linked.docs.length; i += 400) {
+        const batch = writeBatch(db);
+        const part = linked.docs.slice(i, i + 400);
+        part.forEach((d) => batch.update(d.ref, set));
+        await batch.commit();
+        renamed += part.length;
+      }
+    } catch (error) {
+      console.warn(`Could not rename on ${book} records:`, error);
+      refused.push(book);
+    }
+  }
+  return { renamed, refused };
 }
 
 /**

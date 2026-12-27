@@ -51,6 +51,17 @@ before(async () => {
     'project_insurance_policies/jp1/history/h1': { renewedBy: 'uJ', premium: 4 },
     'insuranceTasks/t1': { uniqueCheckId: 'pp1_2026-10-20', policyId: 'pp1', status: 'Pending', assignees: ['uA'], currentStepId: '1', currentStage: 'Check', history: [], policyKind: 'personal' },
     'insuranceTasks/t2': { uniqueCheckId: 'jp1_2026-10-20', policyId: 'jp1', status: 'Pending', assignees: ['uOther'], currentStepId: '1', currentStage: 'Check', history: [], policyKind: 'project' },
+    'userPermissions/lAll': perms('uL', { [I('Licences')]: ['Add', 'Delete', 'Edit', 'Renew', 'View', 'View History'] }),
+    'userPermissions/lRenew': perms('uLR', { [I('Licences')]: ['Renew', 'View'] }),
+    'userPermissions/lView': perms('uLV', { [I('Licences')]: ['View'] }),
+    'userPermissions/lTypes': perms('uLT', { [I('Settings.Licence Types')]: ['Add', 'Delete', 'Edit', 'View'] }),
+    'userPermissions/settings': perms('uSe', { [I('Settings')]: ['Edit', 'View'] }),
+    'insuranceLicences/li1': { licence_type: 'Labour Licence', licence_no: 'CLRA/1', status: 'Active', valid_until: Timestamp.fromDate(new Date('2026-12-31')), workers_permitted: 50, application: null },
+    'insuranceLicences/li1/renewals/x1': { renewedBy: 'uL' },
+    'insuranceLicences/li2': { licence_type: 'Labour Licence', licence_no: 'CLRA/2', status: 'Surrendered' },
+    'insuranceLicenceTypes/ty1': { name: 'Labour Licence', status: 'Active' },
+    'insuranceSettings/reminders': { enabled: true },
+    'insuranceTasks/tl1': { uniqueCheckId: 'li1-licence-2026-12-31', policyId: 'li1', status: 'Pending', assignees: ['uOther'], currentStepId: '1', currentStage: 'Check', history: [], policyKind: 'licence' },
     'insuranceCompanies/c1': { name: 'LIC', status: 'Active' },
     'policyCategories/k1': { name: 'Life', status: 'Active' },
     'policyHolders/h1': { name: 'Asha', date_of_birth: null },
@@ -298,4 +309,66 @@ test('insured assets: project insurance, the sync and Settings; Store & Stock li
   // Inventory switches a property's stock on through api/inventory (Admin SDK), not from here.
   await assertFails(updateDoc(doc(db('storeSettings'), 'insuredAssets/as2'), { inventoryManagementRequired: true }));
   await assertFails(addDoc(col('jAll', 'insuredAssets'), { name: 'X', type: 'Project' }));
+});
+
+test('licences: read by the licence pages and the task sync, written by the action each dialog checks', async () => {
+  for (const uid of ['lAll', 'lRenew', 'lView', 'tasks', 'lTypes']) await assertSucceeds(getDocs(col(uid, 'insuranceLicences')));
+  for (const uid of ['pAll', 'jAll', 'moduleOnly', 'settings', ...NOBODY]) await assertFails(getDocs(col(uid, 'insuranceLicences')));
+  await assertSucceeds(getDocs(col('lView', 'insuranceLicences', 'li1', 'renewals')));
+  await assertFails(getDocs(col('jAll', 'insuranceLicences', 'li1', 'renewals')));
+
+  await assertSucceeds(setDoc(doc(col('lAll', 'insuranceLicences')), { licence_no: 'N', createdBy: 'uL' }));
+  await assertFails(setDoc(doc(col('lRenew', 'insuranceLicences')), { licence_no: 'N' }));
+  await assertSucceeds(updateDoc(doc(db('lAll'), 'insuranceLicences/li1'), { authority: 'X', ...audit('uL') }));
+  await assertFails(updateDoc(doc(db('lView'), 'insuranceLicences/li1'), { authority: 'Y' }));
+
+  // LicenceApplicationDialog, then LicenceRenewalDialog, with Renew alone.
+  const ref = doc(db('lRenew'), 'insuranceLicences/li1');
+  await assertSucceeds(updateDoc(ref, { application: { applied_on: Timestamp.now() }, ...audit('uLR') }));
+  await assertSucceeds(runTransaction(db('lRenew'), async (tx) => {
+    await tx.get(ref);
+    tx.set(doc(col('lRenew', 'insuranceLicences', 'li1', 'renewals')), { renewedBy: 'uLR', licenceNo: 'CLRA/1' });
+    tx.update(ref, { licence_no: 'CLRA/9', valid_from: Timestamp.now(), valid_until: Timestamp.now(), workers_permitted: 80, licence_fee: 1, status: 'Active', application: null, ...audit('uLR') });
+  }));
+  await assertFails(updateDoc(ref, { status: 'Surrendered' }));
+  await assertFails(updateDoc(ref, { licence_type: 'Other' }));
+
+  // Renaming a type follows onto its licences, and nothing else.
+  await assertSucceeds(updateDoc(doc(db('lTypes'), 'insuranceLicences/li2'), { licence_type: 'Labour' }));
+  await assertFails(updateDoc(doc(db('lTypes'), 'insuranceLicences/li2'), { licence_type: 'Labour Licence', licence_no: 'Z' }));
+
+  await assertFails(deleteDoc(doc(db('lRenew'), 'insuranceLicences/li2')));
+  await assertSucceeds(deleteDoc(doc(db('lAll'), 'insuranceLicences/li1/renewals/x1')));
+  await assertSucceeds(deleteDoc(doc(db('lAll'), 'insuranceLicences/li2')));
+});
+
+test('licence types, reminders and the tasks a licence closes', async () => {
+  for (const uid of ['lView', 'moduleOnly', 'lTypes']) await assertSucceeds(getDocs(col(uid, 'insuranceLicenceTypes')));
+  await assertFails(getDocs(col('stranger', 'insuranceLicenceTypes')));
+  await assertSucceeds(setDoc(doc(col('lTypes', 'insuranceLicenceTypes')), { name: 'Fire NOC' }));
+  await assertFails(setDoc(doc(col('lAll', 'insuranceLicenceTypes')), { name: 'Fire NOC' }));
+
+  await assertSucceeds(getDoc(doc(db('settings'), 'insuranceSettings/reminders')));
+  await assertSucceeds(setDoc(doc(db('settings'), 'insuranceSettings/reminders'), { enabled: false }));
+  await assertFails(getDoc(doc(db('lAll'), 'insuranceSettings/reminders')));
+  await assertFails(setDoc(doc(db('lAll'), 'insuranceSettings/reminders'), { enabled: true }));
+
+  await assertSucceeds(getDocs(query(col('lRenew', 'insuranceTasks'), where('uniqueCheckId', '==', 'li1-licence-2026-12-31'))));
+  await assertFails(getDocs(query(col('lView', 'insuranceTasks'), where('policyId', '==', 'li1'))));
+  await assertSucceeds(updateDoc(doc(db('lRenew'), 'insuranceTasks/tl1'), { status: 'Completed', currentStage: 'Completed', currentStepId: null, assignees: [], deadline: null, history: arrayUnion({ action: 'Complete' }) }));
+  // The properties a licence can be for, not the projects of the asset register.
+  await assertSucceeds(getDocs(query(col('lView', 'insuredAssets'), where('type', '==', 'Property'))));
+  await assertFails(getDocs(col('lView', 'insuredAssets')));
+});
+
+test('renaming an insurer, a category or an asset follows onto the policies, and nothing else', async () => {
+  await assertSucceeds(updateDoc(doc(db('companies'), 'project_insurance_policies/jp1'), { insurance_company: 'LIC of India' }));
+  await assertSucceeds(updateDoc(doc(db('companies'), 'insurance_policies/pp1'), { insurance_company: 'LIC of India' }));
+  await assertSucceeds(updateDoc(doc(db('cats'), 'project_insurance_policies/jp1'), { policy_category: 'CAR Policy' }));
+  await assertSucceeds(updateDoc(doc(db('assets'), 'project_insurance_policies/jp1'), { assetName: 'Tower Two', assetType: 'Project' }));
+  await assertFails(updateDoc(doc(db('companies'), 'project_insurance_policies/jp1'), { insurance_company: 'X', premium: 1 }));
+  await assertFails(updateDoc(doc(db('assets'), 'insurance_policies/pp1'), { insurance_company: 'X' }));
+  await assertSucceeds(getDocs(query(col('assets', 'insuranceLicences'), where('scope_id', '==', 'as2'))));
+  await assertSucceeds(updateDoc(doc(db('assets'), 'insuranceLicences/li1'), { scope_name: 'Head Office' }));
+  await assertFails(updateDoc(doc(db('assets'), 'insuranceLicences/li1'), { licence_no: 'X' }));
 });

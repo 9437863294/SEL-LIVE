@@ -1,11 +1,6 @@
-import AllPoliciesTab from '@/components/insurance/AllPoliciesTab';
-import { PageHeader } from '@/components/shared/page-header';
+import { redirect } from 'next/navigation';
 
+/** An early landing page of cards, with a dead "Vehicle Insurance" one. `/insurance` does its job now. */
 export default function AllPoliciesPage() {
-    return (
-        <>
-            <PageHeader title="All Policies" description="Browse insurance policies by category." />
-            <AllPoliciesTab />
-        </>
-    );
+  redirect('/insurance');
 }

@@ -31,6 +31,9 @@ export class Timestamp {
   static fromMillis(ms) {
     return new Timestamp(ms);
   }
+  static fromDate(date) {
+    return new Timestamp(date.getTime());
+  }
   toMillis() {
     return this.ms;
   }

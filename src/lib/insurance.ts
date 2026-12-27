@@ -1,4 +1,4 @@
-import { addDays, addMonths, differenceInCalendarDays, format, startOfDay, startOfMonth } from 'date-fns';
+import { addDays, addMonths, differenceInCalendarDays, differenceInCalendarMonths, format, startOfDay, startOfMonth } from 'date-fns';
 
 /**
  * Insurance domain rules — premium schedules, due and grace states, policy standing, forecasts.
@@ -530,17 +530,86 @@ export function coverEndDate(start: Date, years: number, months: number): Date |
   return addDays(addMonths(start, y * 12 + m), -1);
 }
 
-/** A project policy that can be renewed: cover that is running out or has run out, not one retired. */
+/** A project policy that needs renewing now: cover that is running out or has run out, not one retired. */
 export const isProjectRenewable = (state: ProjectPolicyState) => state === 'expiring' || state === 'expired';
+
+/**
+ * A project policy that may be renewed. Insurers quote and take a fire or CAR renewal well before the
+ * last 30 days, so live cover can be renewed on any day; the new period still starts when it ends.
+ */
+export const canRenewProject = (state: ProjectPolicyState) => state === 'active' || isProjectRenewable(state);
+
+/** False once somebody has retired the policy: it is not renewed, chased or forecast any more. */
+export const isProjectTracked = (policy: { status?: string | null }) => policy.status !== 'Close' && policy.status !== 'Not Required';
+
+export interface ProjectPeriodLike {
+  tenure_years?: number | null;
+  tenure_months?: number | null;
+  insurance_start_date?: unknown;
+  insured_until?: unknown;
+}
+
+/** Months in one period of a project policy: as recorded, else worked out from its dates, else a year. */
+export function projectPeriodMonths(policy: ProjectPeriodLike): number {
+  const recorded = Math.max(0, Math.floor(policy.tenure_years || 0)) * 12 + Math.max(0, Math.floor(policy.tenure_months || 0));
+  if (recorded > 0) return recorded;
+  const start = toDate(policy.insurance_start_date);
+  const end = toDate(policy.insured_until);
+  if (start && end && end > start) return Math.max(1, differenceInCalendarMonths(addDays(end, 1), start));
+  return 12;
+}
+
+/**
+ * What a project policy costs a year. The premium buys the whole period, so a three-year policy
+ * costs a third of it a year. A period under a year is an extension, not a yearly rhythm, and
+ * counts as it stands.
+ */
+export function annualisedProjectPremium(policy: ProjectPeriodLike & { premium?: number | null }): number {
+  const months = projectPeriodMonths(policy);
+  return months > 12 ? ((policy.premium || 0) * 12) / months : policy.premium || 0;
+}
+
+/** Where a period stands on the calendar. After an early renewal the one still running is not the newest. */
+export type PeriodStanding = 'upcoming' | 'running' | 'ended';
+
+export function periodStanding(from: unknown, until: unknown, now: Date = new Date()): PeriodStanding {
+  const start = toDate(from);
+  const end = toDate(until);
+  if (start && daysUntil(start, now) > 0) return 'upcoming';
+  return end && daysUntil(end, now) < 0 ? 'ended' : 'running';
+}
+
+/** One period of a record that is renewed in place, with the renewal that bought it. */
+export interface RenewalPeriod<H, P> {
+  period: P;
+  /** The renewal this period came from; null for the period the record was first entered with. */
+  boughtBy: H | null;
+  current: boolean;
+}
+
+/**
+ * Every period a renewed record has run, newest first. A renewal's history entry keeps the terms it
+ * replaced, so entry N describes period N and is itself the purchase of period N + 1. Reading an
+ * entry's premium as "the renewed premium" is wrong by one period.
+ */
+export function renewalPeriods<H extends { renewalDate?: unknown }, P>(history: H[], current: P, outgoing: (entry: H) => P): RenewalPeriod<H, P>[] {
+  const ordered = [...history].sort((a, b) => (toDate(a.renewalDate)?.getTime() ?? 0) - (toDate(b.renewalDate)?.getTime() ?? 0));
+  const rows: RenewalPeriod<H, P>[] = ordered.map((entry, i) => ({ period: outgoing(entry), boughtBy: i > 0 ? ordered[i - 1] : null, current: false }));
+  rows.push({ period: current, boughtBy: ordered.length ? ordered[ordered.length - 1] : null, current: true });
+  return rows.reverse();
+}
 
 // ─── identity ─────────────────────────────────────────────────────────────────
 
 /** Policy numbers compared the way people mistype them: case, spaces and dashes ignored. */
 export const normalisePolicyNo = (value: string) => value.toUpperCase().replace(/[\s\-/]+/g, '');
 
+/** What a task was raised for: a premium or policy renewal, a maturity, or a licence renewal. */
+export type TaskReason = 'premium' | 'maturity' | 'licence';
+
 /** The key that stops the task sync raising the same task twice. Premium keys predate this module. */
-export function taskCheckId(policyId: string, date: Date, kind: 'premium' | 'maturity' = 'premium'): string {
-  return kind === 'premium' ? `${policyId}-${dayKey(date)}` : `${policyId}-maturity-${dayKey(date)}`;
+export function taskCheckId(policyId: string, date: Date, kind: TaskReason = 'premium'): string {
+  return kind === 'premium' ? `${policyId}-${dayKey(date)}` : `${policyId}-${kind}-${dayKey(date)}`;
 }
 
 // ─── forecast ─────────────────────────────────────────────────────────────────
@@ -565,7 +634,8 @@ interface ForecastPersonal extends PersonalPolicyLike {
   premium: number;
 }
 
-interface ForecastProject extends ProjectPolicyLike {
+interface ForecastProject extends ProjectPolicyLike, ProjectPeriodLike {
+  insured_until?: unknown;
   id: string;
   policy_no: string;
   assetName: string;
@@ -578,8 +648,11 @@ interface ForecastProject extends ProjectPolicyLike {
  *
  * Personal policies contribute every instalment from their next due date on, while they are in
  * force and not matured; an already-passed due date is carried at `from` so arrears are not lost.
- * Project policies contribute one renewal at their end date at the current premium — an estimate,
- * since the renewed premium is not known until quoted.
+ * Project policies contribute each renewal from their end date on, at the current premium — an
+ * estimate, since the renewed premium is not known until quoted — and never more often than yearly.
+ *
+ * Cover that has already run out is renewed once, from today: the years it went without cover are
+ * not owed, unlike the missed instalments of a life policy.
  */
 export function premiumOutflows(
   personal: ForecastPersonal[],
@@ -608,7 +681,7 @@ export function premiumOutflows(
     let cursor: Date | null = due;
     let guard = 0;
     while (cursor && startOfDay(cursor) < end && guard++ < 600) {
-      const overdue = startOfDay(cursor) < start;
+      const overdue: boolean = startOfDay(cursor) < start;
       out.push({
         date: overdue ? start : cursor,
         amount: p.premium || 0,
@@ -619,26 +692,32 @@ export function premiumOutflows(
         company: p.insurance_company,
         overdue,
       });
-      cursor = renewalYears ? nextCoverPeriod(cursor, renewalYears).until : nextDueAfterPayment(inputs, cursor);
+      cursor = renewalYears
+        ? overdue ? addMonths(start, renewalYears * 12) : nextCoverPeriod(cursor, renewalYears).until
+        : nextDueAfterPayment(inputs, cursor);
     }
   }
 
   for (const p of project) {
     const state = projectPolicyState(p, now);
     if (state === 'not-required' || state === 'closed') continue;
-    const endDate = toDate(p.insured_until);
-    if (!endDate || startOfDay(endDate) >= end) continue;
-    const overdue = startOfDay(endDate) < start;
-    out.push({
-      date: overdue ? start : endDate,
-      amount: p.premium || 0,
-      kind: 'project',
-      policyId: p.id,
-      policyNo: p.policy_no,
-      label: p.assetName,
-      company: p.insurance_company,
-      overdue,
-    });
+    const months = Math.max(12, projectPeriodMonths(p));
+    let cursor = toDate(p.insured_until);
+    let guard = 0;
+    while (cursor && startOfDay(cursor) < end && guard++ < 600) {
+      const overdue = startOfDay(cursor) < start;
+      out.push({
+        date: overdue ? start : cursor,
+        amount: p.premium || 0,
+        kind: 'project',
+        policyId: p.id,
+        policyNo: p.policy_no,
+        label: p.assetName,
+        company: p.insurance_company,
+        overdue,
+      });
+      cursor = overdue ? addMonths(start, months) : coverEndDate(addDays(startOfDay(cursor), 1), 0, months);
+    }
   }
 
   return out.sort((a, b) => a.date.getTime() - b.date.getTime());
@@ -683,13 +762,13 @@ export interface InsurerRow {
 }
 
 /**
- * Yearly premium per insurer across live cover — personal policies in force (annualised) and
- * project policies still running (their current premium) — largest first. Past `top`, the tail is
+ * Yearly premium per insurer across live cover — personal policies in force and project policies
+ * still running, both spread over the years their premium buys — largest first. Past `top`, the tail is
  * folded into one "Other" row, so the list never needs more rows than it can show.
  */
 export function premiumByInsurer(
   personal: (PersonalPolicyLike & { insurance_company?: string; premium?: number })[],
-  project: (ProjectPolicyLike & { insurance_company?: string; premium?: number })[],
+  project: (ProjectPolicyLike & ProjectPeriodLike & { insurance_company?: string; premium?: number })[],
   now: Date = new Date(),
   top = 6,
 ): InsurerRow[] {
@@ -710,8 +789,9 @@ export function premiumByInsurer(
   for (const p of project) {
     const s = projectPolicyState(p, now);
     if (s !== 'active' && s !== 'expiring') continue;
+    const amount = annualisedProjectPremium(p);
     const r = row(p.insurance_company || '');
-    r.project += p.premium || 0; r.total += p.premium || 0; r.policies += 1;
+    r.project += amount; r.total += amount; r.policies += 1;
   }
   const sorted = [...rows.values()].filter((r) => r.total > 0).sort((a, b) => b.total - a.total);
   if (sorted.length <= top) return sorted;

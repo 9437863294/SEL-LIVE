@@ -44,7 +44,22 @@ test('personal policies are closed to somebody who only has project insurance', 
   assert.equal(await seen(source('personal_policies'), who, reader(POLICIES)), null);
   const rows = await seen(source('project_policies'), who, reader({ 'project_insurance_policies/p': { assetId: 'a1', assetName: 'Site Sample', policy_no: 'CAR-1', premium: 100, insured_until: india('2026-12-20'), status: 'Active' } }));
   assert.equal(rows[0].values.status, 'Expired');
-  assert.equal(rows[0].href, '/insurance/project/a1');
+  assert.equal(rows[0].href, '/insurance/project/policy/p', 'the policy itself, where it can be renewed');
+});
+
+test('licences: what is still to be applied for, and only for somebody who may see them', async () => {
+  const LICENCES = {
+    'insuranceLicences/due': { licence_type: 'Labour Licence', licence_no: 'CLRA-1', scope_name: 'Site Sample', status: 'Active', valid_from: india('2026-02-01'), valid_until: india('2027-01-31'), renew_before_days: 60, workers_permitted: 120, licence_fee: 750 },
+    'insuranceLicences/sent': { licence_type: 'Fire NOC', licence_no: 'F-2', scope_name: 'Godown Sample', status: 'Active', valid_until: india('2026-12-20'), renew_before_days: 60, application: { applied_on: india('2026-12-01') } },
+    'insuranceLicences/epf': { licence_type: 'EPF Registration', licence_no: 'E-3', scope_name: 'Whole company', status: 'Active', no_expiry: true, valid_until: null },
+    'insuranceLicences/gone': { licence_type: 'Labour Licence', licence_no: 'CLRA-0', scope_name: 'Old Site', status: 'Surrendered', valid_until: india('2026-06-30') },
+  };
+  const at = values(await seen(source('licences'), viewer({ 'Insurance.Licences': ['View'] }), reader(LICENCES)));
+  assert.deepEqual([at.due.status, at.due.days_left, at.due.needs_renewal, at.due.apply_by], ['Renewal Due', 36, true, '2026-12-02']);
+  assert.deepEqual([at.sent.status, at.sent.needs_renewal, at.sent.applied_on], ['Renewal Applied', false, '2026-12-01']);
+  assert.deepEqual([at.epf.status, at.epf.valid_until, at.epf.days_left], ['No Expiry', undefined, undefined]);
+  assert.deepEqual([at.gone.status, at.gone.days_left], ['Surrendered', undefined]);
+  assert.equal(await seen(source('licences'), viewer({ 'Insurance.Project Insurance': ['View'] }), reader(LICENCES)), null);
 });
 
 const PAYMENTS = {

@@ -23,9 +23,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { logUserActivity } from '@/lib/activity-logger';
+import { STEP_ACTIONS, workflowProblems } from '@/lib/insurance-tasks';
 import { cn } from '@/lib/utils';
 import { Textarea } from '@/components/ui/textarea';
 import { PageHeader } from '@/components/shared/page-header';
+import { InfoTip } from '@/components/shared/info-tip';
 
 
 const initialSteps: WorkflowStep[] = [
@@ -58,7 +60,6 @@ const initialSteps: WorkflowStep[] = [
     },
 ];
 
-const allActions = ['Approve', 'Reject', 'Needs Correction', 'Verify'];
 
 export default function InsuranceWorkflowConfigurationPage() {
     const { toast } = useToast();
@@ -113,7 +114,8 @@ export default function InsuranceWorkflowConfigurationPage() {
     
     const handleAddStep = () => {
         const newStep: WorkflowStep = {
-            id: (steps.length + 1).toString(),
+            // Open tasks remember the step they are at by this id, so it is never reused or renumbered.
+            id: crypto.randomUUID(),
             name: `New Step ${steps.length + 1}`,
             tat: 8,
             assignmentType: 'User-based',
@@ -125,7 +127,7 @@ export default function InsuranceWorkflowConfigurationPage() {
     };
     
     const handleDeleteStep = (id: string) => {
-        setSteps(steps.filter(step => step.id !== id).map((step, index) => ({...step, id: (index + 1).toString()})));
+        setSteps(steps.filter(step => step.id !== id));
     };
     
     const handleStepChange = (id: string, field: keyof WorkflowStep, value: any) => {
@@ -231,6 +233,11 @@ export default function InsuranceWorkflowConfigurationPage() {
 
     const handleSave = async () => {
         if (!user || !canEdit) return;
+        const problems = workflowProblems(steps);
+        if (problems.length > 0) {
+            toast({ title: 'Workflow not saved', description: problems.join(' '), variant: 'destructive' });
+            return;
+        }
         setIsSaving(true);
         try {
             const workflowRef = doc(db, 'workflows', 'insurance-workflow');
@@ -324,7 +331,7 @@ export default function InsuranceWorkflowConfigurationPage() {
                                             {index + 1}. {step.name}
                                         </AccordionTrigger>
                                         {canEdit && (
-                                            <Button variant="ghost" size="icon" onClick={() => handleDeleteStep(step.id)}>
+                                            <Button variant="ghost" size="icon" aria-label={`Delete step ${step.name}`} onClick={() => handleDeleteStep(step.id)}>
                                                 <Trash2 className="h-4 w-4 text-destructive" />
                                             </Button>
                                         )}
@@ -376,8 +383,7 @@ export default function InsuranceWorkflowConfigurationPage() {
                                                         <Select
                                                             value={Array.isArray(step.assignedTo) ? step.assignedTo[0] || '' : ''}
                                                             onValueChange={(value) => {
-                                                                const newAssignedTo = [...(Array.isArray(step.assignedTo) ? step.assignedTo : ['', ''])];
-                                                                newAssignedTo[0] = value;
+                                                                const newAssignedTo = [value, step.assignedTo[1] || ''];
                                                                 handleStepChange(step.id, 'assignedTo', newAssignedTo);
                                                             }}
                                                         >
@@ -392,8 +398,8 @@ export default function InsuranceWorkflowConfigurationPage() {
                                                         <Select
                                                             value={Array.isArray(step.assignedTo) ? (step.assignedTo as string[])[1] || 'none' : 'none'}
                                                             onValueChange={(value) => {
-                                                                const newAssignedTo = [...(Array.isArray(step.assignedTo) ? step.assignedTo : ['', ''])];
-                                                                newAssignedTo[1] = value === 'none' ? '' : value;
+                                                                // Both places are always written: a gap in the list cannot be saved.
+                                                                const newAssignedTo = [step.assignedTo[0] || '', value === 'none' ? '' : value];
                                                                 handleStepChange(step.id, 'assignedTo', newAssignedTo);
                                                             }}
                                                         >
@@ -480,7 +486,7 @@ export default function InsuranceWorkflowConfigurationPage() {
                                                                 <div className="col-span-2 flex gap-2">
                                                                     <Select value={condition.userId} onValueChange={(value) => handleAmountConditionChange(step.id, condition.id, 'userId', value)}><SelectTrigger><SelectValue placeholder="Primary" /></SelectTrigger><SelectContent>{users.map(user => (<SelectItem key={user.id} value={user.id}>{personOptionLabel(user)}</SelectItem>))}</SelectContent></Select>
                                                                     <Select value={condition.alternativeUserId} onValueChange={(value) => handleAmountConditionChange(step.id, condition.id, 'alternativeUserId', value)}><SelectTrigger><SelectValue placeholder="Alternative" /></SelectTrigger><SelectContent>{users.map(user => (<SelectItem key={user.id} value={user.id}>{personOptionLabel(user)}</SelectItem>))}</SelectContent></Select>
-                                                                    <Button variant="ghost" size="icon" onClick={() => handleDeleteAmountCondition(step.id, condition.id)}><Trash2 className="h-4 w-4 text-destructive" /></Button>
+                                                                    <Button variant="ghost" size="icon" aria-label="Delete condition" onClick={() => handleDeleteAmountCondition(step.id, condition.id)}><Trash2 className="h-4 w-4 text-destructive" /></Button>
                                                                 </div>
                                                             </div>
                                                         ))}
@@ -492,9 +498,15 @@ export default function InsuranceWorkflowConfigurationPage() {
                                             )}
 
                                             <div className="space-y-4">
-                                                <Label>Actions</Label>
+                                                <div className="flex items-center gap-1.5">
+                                                    <Label>Actions</Label>
+                                                    <InfoTip label="About actions">
+                                                        Approve, Verify and Complete all finish the step and pass the task on; use the word that suits it.
+                                                        Reject ends the task. Needs Correction sends it back to the step before.
+                                                    </InfoTip>
+                                                </div>
                                                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                                                    {allActions.map(action => (
+                                                    {STEP_ACTIONS.map(action => (
                                                         <div key={action} className="flex items-center space-x-2">
                                                             <Checkbox
                                                                 id={`${step.id}-action-${action}`}

@@ -89,6 +89,31 @@ export default function InsuranceHelpPage() {
                         </Accordion>
                     </CardContent>
                 </Card>
+                <Card>
+                    <CardHeader>
+                        <CardTitle>Renewing a Fire or Other Project Policy</CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                        <ol className="list-decimal pl-5 text-sm text-muted-foreground space-y-2">
+                            <li>Open Project Insurance → Renewals Due. It lists what has expired or ends within 30 days; choose Active to renew earlier.</li>
+                            <li>Press Renew. The new period starts the day after the current one ends. Change the policy number, insurer, premium and sum insured if they changed.</li>
+                            <li>Attach the renewed policy and save. The old period moves to Policy Periods on the policy, and its open task is closed.</li>
+                        </ol>
+                    </CardContent>
+                </Card>
+                <Card>
+                    <CardHeader>
+                        <CardTitle>Labour Licence and Other Licences</CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                        <ol className="list-decimal pl-5 text-sm text-muted-foreground space-y-2">
+                            <li>Add the licence under Licences with the project it is for, its validity and the workers it permits.</li>
+                            <li>From its apply-before day it reads Renewal Due and a task is raised. Once you have applied, press Record Application: it reads Renewal Applied and is no longer chased.</li>
+                            <li>When the new certificate comes, press Record Renewal. The old period is kept under Validity Periods.</li>
+                            <li>Validity, fees and when to apply differ by state and change with the law. Set them for each kind of licence under Settings → Licence Types, and go by the dates on the certificate.</li>
+                        </ol>
+                    </CardContent>
+                </Card>
             </div>
         </div>
     );

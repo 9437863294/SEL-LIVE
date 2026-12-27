@@ -9,8 +9,11 @@
     "src/app/(protected)/insurance/**/*.tsx",
     "src/components/insurance/**/*.ts",
     "src/components/insurance/**/*.tsx",
+    "src/app/api/insurance/**/*.ts",
+    "src/app/api/workflow/check-escalations/route.ts",
     "src/lib/insurance.ts",
-    "src/lib/insurance-service.ts"
+    "src/lib/insurance-*.ts",
+    "src/lib/app-data/sources/dues.ts"
   ],
   "exclude": ["node_modules"]
 }

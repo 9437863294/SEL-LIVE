@@ -345,7 +345,7 @@ export const APP_GUIDE: readonly GuideModule[] = [
     ['/settings', 'Settings', 'Letter of credit settings.', 'Settings', SETUP],
   ], { entry: 'any' }),
 
-  guide('Insurance', '/insurance', 'Personal and project insurance policies, premiums, renewals and maturity.', [
+  guide('Insurance', '/insurance', 'Personal and project insurance policies, labour and other licences, premiums, renewals and maturity.', [
     ['/dashboard/personal', 'Personal Insurance dashboard', 'Personal policies at a glance.', 'Personal Insurance'],
     ['/personal', 'Personal policies', 'Life, health and other personal policies.', 'Personal Insurance'],
     ['/premium-due', 'Premium Due', 'Personal premiums due.', 'Personal Insurance'],
@@ -356,10 +356,17 @@ export const APP_GUIDE: readonly GuideModule[] = [
     ['/project/premium-due', 'Renewals Due', 'Project policies due for renewal.', 'Project Insurance'],
     ['/project/all-policies', 'All project policies', 'Every project and asset policy.', 'Project Insurance'],
     ['/project/history', 'Project policy history', 'Past project policies.', 'Project Insurance'],
+    ['/dashboard/licences', 'Licence dashboard', 'Labour licences and other licences at a glance.', 'Licences'],
+    ['/licences', 'Licences', 'Labour licence, BOCW, factory licence, fire NOC and other registrations by project.', 'Licences'],
+    ['/licences/new', 'Add licence', 'Record a labour licence or other licence.', 'Licences:Add'],
+    ['/licences/renewals-due', 'Licence Renewals Due', 'Licences to renew, applied for or expired.', 'Licences'],
+    ['/licences/history', 'Licence history', 'Applications and renewals of licences.', 'Licences'],
     ['/my-tasks', 'My Tasks', 'Insurance work assigned to you.', 'My Tasks'],
     ['/reports', 'Reports', 'Insurance reports.', 'Reports:View Reports', REPORT],
     ['/reports/premium-forecast', 'Premium forecast', 'Premiums to be paid in the coming months.', 'Reports:View Reports', REPORT],
     ['/settings', 'Settings', 'Policy holders, insurance companies, categories and assets.', 'Settings', SETUP],
+    ['/settings/licence-types', 'Licence types', 'The kinds of licence kept, how long each runs and when to apply.', 'Settings.Licence Types', SETUP],
+    ['/settings/reminders', 'Insurance reminders', 'Who is reminded of premiums, renewals and licences.', 'Settings', SETUP],
   ]),
 
   guide('Tour, Travel & Expense', '/tour-travel', 'Tour requests, travel advances, expense claims and settlement.', [

@@ -7,7 +7,8 @@ import { useAuth } from '@/components/auth/AuthProvider';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import type { InsurancePolicy, InsuranceTask, ProjectInsurancePolicy } from '@/lib/types';
 import { INSURANCE_TASKS, PERSONAL_POLICIES, PROJECT_POLICIES } from '@/lib/insurance-service';
-import { AccessDenied } from '@/components/insurance/insurance-ui';
+import { useToast } from '@/hooks/use-toast';
+import { AccessDenied, LoadFailed } from '@/components/insurance/insurance-ui';
 import { DashboardSkeleton, InsuranceDashboard, type DashboardScope } from '@/components/insurance/InsuranceDashboard';
 
 /**
@@ -17,6 +18,7 @@ import { DashboardSkeleton, InsuranceDashboard, type DashboardScope } from '@/co
 export function InsuranceDashboardPage({ scope }: { scope: DashboardScope }) {
   const { user } = useAuth();
   const { can, isLoading: authLoading } = useAuthorization();
+  const { toast } = useToast();
 
   const isPersonal = scope === 'personal';
   const resource = isPersonal ? 'Insurance.Personal Insurance' : 'Insurance.Project Insurance';
@@ -40,7 +42,8 @@ export function InsuranceDashboardPage({ scope }: { scope: DashboardScope }) {
     try {
       const [policies, taskSnap] = await Promise.all([
         getDocs(collection(db, isPersonal ? PERSONAL_POLICIES : PROJECT_POLICIES)),
-        canViewTasks ? getDocs(collection(db, INSURANCE_TASKS)) : null,
+        // The figures do not depend on the tasks, so a refused read of those costs only their tab.
+        canViewTasks ? getDocs(collection(db, INSURANCE_TASKS)).catch((e) => { console.warn('Insurance tasks not loaded:', e); return null; }) : null,
       ]);
       if (isPersonal) setPersonal(policies.docs.map((d) => ({ id: d.id, ...d.data() } as InsurancePolicy)));
       else setProject(policies.docs.map((d) => ({ id: d.id, ...d.data() } as ProjectInsurancePolicy)));
@@ -51,11 +54,12 @@ export function InsuranceDashboardPage({ scope }: { scope: DashboardScope }) {
       setLoadedAt(new Date());
     } catch (err) {
       console.error('Insurance dashboard load error', err);
+      if (refresh) toast({ title: 'Error', description: 'Could not refresh. The figures are from the last time they loaded.', variant: 'destructive' });
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
     }
-  }, [canViewBook, canViewTasks, isPersonal, scope]);
+  }, [canViewBook, canViewTasks, isPersonal, scope, toast]);
 
   useEffect(() => {
     if (!authLoading) load();
@@ -65,6 +69,7 @@ export function InsuranceDashboardPage({ scope }: { scope: DashboardScope }) {
   if (!canViewModule || !canViewBook) {
     return <AccessDenied what={isPersonal ? 'view the personal insurance dashboard' : 'view the project insurance dashboard'} />;
   }
+  if (!loadedAt) return <LoadFailed what={isPersonal ? 'personal insurance' : 'project insurance'} onRetry={() => load()} />;
 
   return (
     <InsuranceDashboard

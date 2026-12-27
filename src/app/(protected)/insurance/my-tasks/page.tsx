@@ -14,17 +14,18 @@ import {
   XCircle,
 } from 'lucide-react';
 import { arrayUnion, collection, doc, getDoc, getDocs, runTransaction, Timestamp } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { format, isPast } from 'date-fns';
 import { db } from '@/lib/firebase';
-import { storage } from '@/lib/firebase-storage';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useToast } from '@/hooks/use-toast';
-import { syncInsuranceTasks } from '@/lib/insurance-service';
+import { syncInsuranceTasks, uploadInsuranceFiles } from '@/lib/insurance-service';
 import { formatInr } from '@/lib/insurance';
+import { actionName as getActionName, taskMove, taskRecordHref, taskWords } from '@/lib/insurance-tasks';
+import { ACTIVITY_MODULES } from '@/lib/activity-modules';
+import { dispatchNotification } from '@/lib/notifications';
 import { getAssigneeForStep, calculateDeadline } from '@/lib/workflow-utils';
-import type { ActionConfig, ActionLog, InsuranceTask, WorkflowStep } from '@/lib/types';
+import type { ActionLog, InsuranceTask, WorkflowStep } from '@/lib/types';
 import ViewInsuranceTaskDialog from '@/components/insurance/ViewInsuranceTaskDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -46,11 +47,9 @@ import { cn } from '@/lib/utils';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
-const getActionName = (action: string | ActionConfig): string =>
-  typeof action === 'string' ? action : action.name;
-
-/** A rejection needs its reason and some steps need a document, so those go through the dialog. */
-const needsDialog = (step: WorkflowStep | undefined, action: string) => action === 'Reject' || step?.upload === 'Required';
+/** Rejecting and sending back need a reason, and some steps need a document, so those go through the dialog. */
+const needsReason = (action: string) => action === 'Reject' || action === 'Needs Correction';
+const needsDialog = (step: WorkflowStep | undefined, action: string) => needsReason(action) || step?.upload === 'Required';
 
 // ─── page ─────────────────────────────────────────────────────────────────────
 
@@ -63,6 +62,8 @@ export default function MyTasksPage() {
   const [workflow, setWorkflow] = useState<WorkflowStep[] | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
+  /** Why no new tasks could be raised, shown on the page: it used to go to the browser's console only. */
+  const [syncProblem, setSyncProblem] = useState<string | null>(null);
   const [isActionLoading, setIsActionLoading] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<InsuranceTask | null>(null);
   const [isViewDialogOpen, setIsViewDialogOpen] = useState(false);
@@ -93,14 +94,17 @@ export default function MyTasksPage() {
     if (!user) return;
     setIsSyncing(true);
     try {
-      const result = await syncInsuranceTasks();
+      const result = await syncInsuranceTasks(user);
+      setSyncProblem(result.unassigned.length ? `No one is assigned to the first step for ${result.unassigned.join(', ')}, so no task was raised.` : null);
       if (showToast) {
         const parts = [`${result.created} new task${result.created === 1 ? '' : 's'} raised`, `${result.existing} already open or done`];
+        if (result.closed) parts.push(`${result.closed} closed, nothing left to do`);
         if (result.unassigned.length) parts.push(`no assignee for ${result.unassigned.join(', ')}`);
         toast({ title: 'Sync complete', description: parts.join(' · ') + '.' });
       }
     } catch (e: any) {
       const msg = String(e?.message || e);
+      if (!msg.includes('permission')) setSyncProblem(msg);
       if (showToast) toast({ title: 'Sync failed', description: msg.includes('permission') ? "You don't have permission to raise insurance tasks." : msg, variant: 'destructive' });
       else console.warn('Insurance task sync failed:', e);
     } finally {
@@ -129,14 +133,14 @@ export default function MyTasksPage() {
     return { pendingTasks: myPending, completedTasks: myCompleted };
   }, [allTasks, user]);
 
-  // ─── action handler (unchanged logic) ────────────────────────────────────
+  // ─── action handler ──────────────────────────────────────────────────────
 
   const openTask = (task: InsuranceTask) => { setSelectedTask(task); setIsViewDialogOpen(true); };
 
   const handleAction = async (taskId: string, action: string, comment: string, file?: File) => {
     if (!workflow || !user) return;
-    if (action === 'Reject' && !comment.trim()) {
-      toast({ title: 'Reason required', description: 'Add a comment explaining the rejection.', variant: 'destructive' });
+    if (needsReason(action) && !comment.trim()) {
+      toast({ title: 'Reason required', description: action === 'Reject' ? 'Add a comment explaining the rejection.' : 'Add a comment saying what to correct.', variant: 'destructive' });
       return;
     }
     setIsActionLoading(taskId);
@@ -146,56 +150,69 @@ export default function MyTasksPage() {
       if (!taskDocInitial.exists()) throw new Error('Task document not found!');
       const currentTaskData = taskDocInitial.data() as InsuranceTask;
       const currentStep = workflow.find((s) => s.id === currentTaskData.currentStepId);
-      if (!currentStep) throw new Error('Current workflow step not found.');
+      const move = taskMove(workflow, currentTaskData.currentStepId, action);
+      if (!currentStep || !move) throw new Error('This step is no longer in the workflow. Check Insurance → Settings → Workflow.');
+
+      // The next step's people and deadline are asked of the server before the transaction, which only writes.
+      let assignees = currentTaskData.assignees || [];
+      let deadline = currentTaskData.deadline ?? null;
+      const enters = move.to === 'next' || (move.to === 'back' && move.step.id !== currentStep.id) ? move.step : null;
+      if (enters) {
+        assignees = await getAssigneeForStep(enters, { projectId: currentTaskData.projectId || '', departmentId: '', amount: currentTaskData.amount || 0 });
+        if (assignees.length === 0) throw new Error(`Could not find assignee for step: ${enters.name}`);
+      }
+      if (move.to === 'next' || move.to === 'back') deadline = Timestamp.fromDate(await calculateDeadline(new Date(), move.step.tat));
+      const change =
+        move.to === 'next' ? { status: 'In Progress', currentStage: move.step.name, currentStepId: move.step.id, assignees, deadline }
+        : move.to === 'back' ? { status: 'Needs Review', currentStage: move.step.name, currentStepId: move.step.id, assignees, deadline }
+        : move.to === 'done' ? { status: 'Completed', currentStage: 'Completed', currentStepId: null, assignees: [], deadline: null }
+        : move.to === 'rejected' ? { status: 'Rejected', currentStage: 'Rejected', currentStepId: null, assignees: [], deadline: null }
+        : { status: currentTaskData.status, currentStage: currentTaskData.currentStage, currentStepId: currentTaskData.currentStepId, assignees, deadline };
 
       let attachmentData: { name: string; url: string } | undefined;
       if (file) {
-        const storageRef = ref(storage, `insurance-actions/${taskId}/${currentStep.name}/${file.name}`);
-        await uploadBytes(storageRef, file);
-        attachmentData = { name: file.name, url: await getDownloadURL(storageRef) };
+        [attachmentData] = await uploadInsuranceFiles(`insurance-actions/${taskId}/${currentStep.id}`, [file]);
       }
 
       await runTransaction(db, async (transaction) => {
         const taskDoc = await transaction.get(taskRef);
         if (!taskDoc.exists()) throw new Error('Task document not found!');
-        const latestTaskData = taskDoc.data() as InsuranceTask;
-
-        const newActionLog: ActionLog = { action, comment, userId: user.id, userName: user.name, timestamp: Timestamp.now(), stepName: currentStep.name, attachment: attachmentData };
-
-        let nextStep: WorkflowStep | undefined;
-        let newStatus: InsuranceTask['status'] = latestTaskData.status;
-        let newStage = latestTaskData.currentStage;
-        let newCurrentStepId: string | null = latestTaskData.currentStepId || null;
-        let newAssignees: string[] = [];
-        let newDeadline: Timestamp | null = null;
-
-        if (['Approve', 'Verified', 'Update Approved Amount'].includes(action)) {
-          const idx = workflow.findIndex((s) => s.id === currentStep.id);
-          nextStep = workflow[idx + 1];
-          if (nextStep) {
-            newStage = nextStep.name; newStatus = 'In Progress'; newCurrentStepId = nextStep.id;
-            const tempData = { projectId: (latestTaskData as any).projectId || '', departmentId: '', amount: (latestTaskData as any).premium || 0 };
-            const assignees = await getAssigneeForStep(nextStep, tempData);
-            if (assignees.length === 0) throw new Error(`Could not find assignee for step: ${nextStep.name}`);
-            newAssignees = assignees;
-            newDeadline = Timestamp.fromDate(await calculateDeadline(new Date(), nextStep.tat));
-          } else {
-            newStage = 'Completed'; newStatus = 'Completed'; newCurrentStepId = null;
-          }
-        } else if (action === 'Reject') {
-          newStage = 'Rejected'; newStatus = 'Rejected'; newCurrentStepId = null; newAssignees = []; newDeadline = null;
-        } else {
-          newAssignees = latestTaskData.assignees || []; newDeadline = latestTaskData.deadline;
+        // Two assignees pressing Approve together would otherwise carry the task past a step nobody did.
+        const latest = taskDoc.data() as InsuranceTask;
+        if (latest.currentStepId !== currentTaskData.currentStepId || latest.status !== currentTaskData.status) {
+          throw new Error('Somebody has already acted on this task. The list has been refreshed.');
         }
-
-        transaction.update(taskRef, { status: newStatus, currentStage: newStage, currentStepId: newCurrentStepId, assignees: newAssignees, deadline: newDeadline, history: arrayUnion(newActionLog) });
+        // No `attachment` key without a file: Firestore refuses an undefined value, which failed every
+        // action taken without an upload.
+        const entry: ActionLog = {
+          action, comment, userId: user.id, userName: user.name ?? '', timestamp: Timestamp.now(), stepName: currentStep.name,
+          ...(attachmentData ? { attachment: attachmentData } : {}),
+        };
+        transaction.update(taskRef, { ...change, history: arrayUnion(entry) });
       });
+
+      if (enters) {
+        const told = [...new Set([...assignees, ...(enters.notifyUserIds ?? [])])].filter((id) => id !== user.id);
+        if (told.length) {
+          await dispatchNotification({ userIds: told }, {
+            type: 'step_entry',
+            module: ACTIVITY_MODULES.INSURANCE,
+            title: move.to === 'back' ? `Sent back for correction: ${currentTaskData.policyNo}` : `${enters.name}: ${currentTaskData.policyNo}`,
+            body: [`${currentTaskData.taskType} · ${currentTaskData.insuredPerson}`, comment.trim()].filter(Boolean).join(' — '),
+            itemId: taskId,
+            itemRef: currentTaskData.policyNo,
+            stepName: enters.name,
+            link: assignees.length ? '/insurance/my-tasks' : taskRecordHref(currentTaskData),
+          });
+        }
+      }
 
       toast({ title: 'Done', description: `${action} recorded.` });
       setIsViewDialogOpen(false);
       fetchData();
     } catch (error: any) {
       toast({ title: 'Error', description: error.message || 'Failed to perform action.', variant: 'destructive' });
+      fetchData();
     } finally {
       setIsActionLoading(null);
     }
@@ -236,7 +253,7 @@ export default function MyTasksPage() {
                   <StatusBadge status={task.status} className="shrink-0" />
                 </div>
                 <div className="grid grid-cols-2 gap-1 text-xs">
-                  <div><span className="text-muted-foreground">{task.taskType === 'Maturity Due' ? 'Matures' : 'Due'}: </span>{format(task.dueDate.toDate(), 'dd MMM yyyy')}</div>
+                  <div><span className="text-muted-foreground">{taskWords(task).date}: </span>{format(task.dueDate.toDate(), 'dd MMM yyyy')}</div>
                   <div><span className="text-muted-foreground">Type: </span>{task.taskType}{task.amount ? ` · ${formatInr(task.amount)}` : ''}</div>
                   {isPending && <div><span className="text-muted-foreground">Stage: </span>{task.currentStage}</div>}
                   {task.deadline && <div className={cn('col-span-2', isOverdue && 'text-red-600 font-medium')}><span className={isOverdue ? '' : 'text-muted-foreground'}>Deadline: </span>{format(task.deadline.toDate(), 'dd MMM yyyy HH:mm')}</div>}
@@ -264,9 +281,10 @@ export default function MyTasksPage() {
               <TableRow>
                 <TableHead>Created</TableHead>
                 <TableHead>Type</TableHead>
-                <TableHead>Policy No.</TableHead>
-                <TableHead>Insured Person</TableHead>
-                <TableHead>Due / Maturity</TableHead>
+                <TableHead className="text-right">Amount</TableHead>
+                <TableHead>Policy / Licence No.</TableHead>
+                <TableHead>Insured / Licence</TableHead>
+                <TableHead>Due / Expiry</TableHead>
                 <TableHead>Deadline</TableHead>
                 <TableHead>{isPending ? 'Stage' : 'Status'}</TableHead>
                 <TableHead className="text-right">Actions</TableHead>
@@ -280,10 +298,8 @@ export default function MyTasksPage() {
                 return (
                   <TableRow key={task.id} className={cn('cursor-pointer', isOverdue && 'bg-rose-50/60')} onClick={() => { setSelectedTask(task); setIsViewDialogOpen(true); }}>
                     <TableCell className="whitespace-nowrap">{format(task.createdAt.toDate(), 'dd MMM yy, HH:mm')}</TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      <p className="text-xs font-medium">{task.taskType}</p>
-                      {task.amount ? <p className="text-[11px] text-muted-foreground tabular-nums">{formatInr(task.amount)}</p> : null}
-                    </TableCell>
+                    <TableCell className="whitespace-nowrap">{task.taskType}</TableCell>
+                    <TableCell className="whitespace-nowrap text-right tabular-nums">{task.amount ? formatInr(task.amount) : '—'}</TableCell>
                     <TableCell className="font-mono font-medium whitespace-nowrap">{task.policyNo}</TableCell>
                     <TableCell className="font-medium">{task.insuredPerson}</TableCell>
                     <TableCell className="whitespace-nowrap">{format(task.dueDate.toDate(), 'dd MMM yyyy')}</TableCell>
@@ -304,7 +320,7 @@ export default function MyTasksPage() {
                       ) : (
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="icon" className="h-7 w-7">
+                            <Button variant="ghost" size="icon" className="h-7 w-7" aria-label={`Actions for ${task.policyNo}`}>
                               <MoreHorizontal className="h-4 w-4" />
                             </Button>
                           </DropdownMenuTrigger>
@@ -386,6 +402,12 @@ export default function MyTasksPage() {
             </Button>
           }
         />
+
+        {syncProblem && (
+          <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 text-sm text-amber-800">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden /> {syncProblem}
+          </div>
+        )}
 
         {/* ── Tabs ────────────────────────────────────────────────────────── */}
         <Tabs defaultValue="pending">

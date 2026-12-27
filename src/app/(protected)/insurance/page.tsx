@@ -4,13 +4,14 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { collection, getDocs } from 'firebase/firestore';
-import { ArrowRight, ClipboardCheck, HardHat, ShieldHalf, Users, type LucideIcon } from 'lucide-react';
+import { ArrowRight, ClipboardCheck, FileBadge, HardHat, ShieldHalf, Users, type LucideIcon } from 'lucide-react';
 import { db } from '@/lib/firebase';
 import { cn } from '@/lib/utils';
 import { useAuthorization } from '@/hooks/useAuthorization';
-import { PERSONAL_POLICIES, PROJECT_POLICIES } from '@/lib/insurance-service';
+import { LICENCES, PERSONAL_POLICIES, PROJECT_POLICIES } from '@/lib/insurance-service';
+import { licenceFigures } from '@/lib/insurance-licences';
 import { personalPolicyState, projectPolicyState } from '@/lib/insurance';
-import type { InsurancePolicy, ProjectInsurancePolicy } from '@/lib/types';
+import type { InsuranceLicence, InsurancePolicy, ProjectInsurancePolicy } from '@/lib/types';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -25,13 +26,14 @@ interface Figure {
 
 const PERSONAL_HREF = '/insurance/dashboard/personal';
 const PROJECT_HREF = '/insurance/dashboard/project';
+const LICENCES_HREF = '/insurance/dashboard/licences';
 const TASKS_HREF = '/insurance/my-tasks';
 
 /**
- * The module's entry point. Personal and project insurance are separate books, each with its own
- * dashboard and pages, so `/insurance` asks which one to open. The shell renders this route without
- * a sidebar, so the page carries its own header and gutters. Someone who may see only one book is
- * sent straight to it — older links and notifications to /insurance still land.
+ * The module's entry point. Personal insurance, project insurance and licences are separate books,
+ * each with its own dashboard and pages, so `/insurance` asks which one to open. The shell renders
+ * this route without a sidebar, so the page carries its own header and gutters. Someone who may see
+ * only one book is sent straight to it — older links and notifications to /insurance still land.
  */
 export default function InsuranceHomePage() {
   const router = useRouter();
@@ -40,16 +42,20 @@ export default function InsuranceHomePage() {
   const canModule = can('View Module', 'Insurance');
   const canPersonal = canModule && can('View', 'Insurance.Personal Insurance');
   const canProject = canModule && can('View', 'Insurance.Project Insurance');
+  const canLicences = canModule && can('View', 'Insurance.Licences');
   const canTasks = can('View', 'Insurance.My Tasks');
+  const books = [canPersonal, canProject, canLicences].filter(Boolean).length;
 
   // Where to send a viewer who has nothing to choose between; null shows the chooser or the denial.
-  const redirect = isLoading ? null
-    : canPersonal && canProject ? null
+  const redirect = isLoading || books > 1 ? null
     : canPersonal ? PERSONAL_HREF
     : canProject ? PROJECT_HREF
+    : canLicences ? LICENCES_HREF
     : canTasks ? TASKS_HREF
+    : can('View', 'Insurance.Premium Due') ? '/insurance/premium-due'
+    : can('View', 'Insurance.Maturity Due') ? '/insurance/maturity-due'
     : null;
-  const showChooser = !isLoading && canPersonal && canProject;
+  const showChooser = !isLoading && books > 1;
 
   useEffect(() => {
     if (redirect) router.replace(redirect);
@@ -59,9 +65,32 @@ export default function InsuranceHomePage() {
   const [project, setProject] = useState<Figure[] | null>(null);
   const [personalFailed, setPersonalFailed] = useState(false);
   const [projectFailed, setProjectFailed] = useState(false);
+  const [licences, setLicences] = useState<Figure[] | null>(null);
+  const [licencesFailed, setLicencesFailed] = useState(false);
 
   useEffect(() => {
-    if (!showChooser) return;
+    if (!showChooser || !canLicences) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const snap = await getDocs(collection(db, LICENCES));
+        if (cancelled) return;
+        const f = licenceFigures(snap.docs.map(d => d.data() as InsuranceLicence));
+        setLicences([
+          { label: 'In force', value: f.inForce },
+          { label: 'Renewal due', value: f.due },
+          { label: 'Expired', value: f.expired, alert: true },
+        ]);
+      } catch (e) {
+        console.error('Insurance chooser: licence figures failed', e);
+        if (!cancelled) setLicencesFailed(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [showChooser, canLicences]);
+
+  useEffect(() => {
+    if (!showChooser || !canPersonal) return;
     let cancelled = false;
     (async () => {
       try {
@@ -86,10 +115,10 @@ export default function InsuranceHomePage() {
       }
     })();
     return () => { cancelled = true; };
-  }, [showChooser]);
+  }, [showChooser, canPersonal]);
 
   useEffect(() => {
-    if (!showChooser) return;
+    if (!showChooser || !canProject) return;
     let cancelled = false;
     (async () => {
       try {
@@ -114,9 +143,9 @@ export default function InsuranceHomePage() {
       }
     })();
     return () => { cancelled = true; };
-  }, [showChooser]);
+  }, [showChooser, canProject]);
 
-  if (isLoading || redirect) return <ChooserSkeleton />;
+  if (isLoading || redirect) return <ChooserSkeleton cards={3} />;
   if (!showChooser) {
     return (
       <div className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-6">
@@ -126,11 +155,11 @@ export default function InsuranceHomePage() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col px-4 py-8 sm:px-6 sm:py-12">
+    <div className={cn('mx-auto flex w-full flex-col px-4 py-8 sm:px-6 sm:py-12', books > 2 ? 'max-w-6xl' : 'max-w-4xl')}>
       <ChooserHeader />
 
-      <div className="mt-8 grid grid-cols-1 gap-4 sm:mt-10 sm:grid-cols-2 sm:gap-6">
-        <SectionCard
+      <div className={cn('mt-8 grid grid-cols-1 gap-4 sm:mt-10 sm:gap-6', books > 2 ? 'md:grid-cols-3' : 'sm:grid-cols-2')}>
+        {canPersonal && <SectionCard
           href={PERSONAL_HREF}
           icon={Users}
           tone="violet"
@@ -138,16 +167,25 @@ export default function InsuranceHomePage() {
           description="Life, health and term policies for people — premiums, maturities and claims."
           figures={personal}
           failed={personalFailed}
-        />
-        <SectionCard
+        />}
+        {canProject && <SectionCard
           href={PROJECT_HREF}
           icon={HardHat}
           tone="emerald"
           title="Project Insurance"
-          description="Cover for projects and properties — sites, renewals and expiries."
+          description="Fire, CAR, WC and other cover for projects and properties."
           figures={project}
           failed={projectFailed}
-        />
+        />}
+        {canLicences && <SectionCard
+          href={LICENCES_HREF}
+          icon={FileBadge}
+          tone="orange"
+          title="Licences"
+          description="Labour licence, BOCW, factory licence, fire NOC and their renewals."
+          figures={licences}
+          failed={licencesFailed}
+        />}
       </div>
 
       {canTasks && (
@@ -178,6 +216,7 @@ function ChooserHeader() {
 const TONES = {
   violet: { tile: 'bg-violet-50 text-violet-600', link: 'text-violet-600' },
   emerald: { tile: 'bg-emerald-50 text-emerald-600', link: 'text-emerald-600' },
+  orange: { tile: 'bg-orange-50 text-orange-600', link: 'text-orange-600' },
 } as const;
 
 /** A whole-card link into one book, with its live figures. */
@@ -210,7 +249,7 @@ function SectionCard({
             </div>
           </div>
 
-          {!failed && <FigureRow figures={figures} />}
+          {failed ? <p className="text-sm text-muted-foreground">The figures could not be loaded.</p> : <FigureRow figures={figures} />}
 
           <div className={cn('mt-auto flex items-center gap-1.5 text-sm font-medium', colors.link)}>
             Open {title}
@@ -245,16 +284,16 @@ function FigureRow({ figures }: { figures: Figure[] | null }) {
   );
 }
 
-function ChooserSkeleton() {
+function ChooserSkeleton({ cards }: { cards: number }) {
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col px-4 py-8 sm:px-6 sm:py-12">
+    <div className="mx-auto flex w-full max-w-6xl flex-col px-4 py-8 sm:px-6 sm:py-12">
       <div className="flex flex-col items-center gap-3">
         <Skeleton className="h-12 w-12 rounded-2xl" />
         <Skeleton className="h-8 w-40" />
         <Skeleton className="h-4 w-52" />
       </div>
-      <div className="mt-8 grid grid-cols-1 gap-4 sm:mt-10 sm:grid-cols-2 sm:gap-6">
-        {[0, 1].map(i => <Skeleton key={i} className="h-60 w-full rounded-xl" />)}
+      <div className="mt-8 grid grid-cols-1 gap-4 sm:mt-10 sm:gap-6 md:grid-cols-3">
+        {Array.from({ length: cards }, (_, i) => i).map(i => <Skeleton key={i} className="h-60 w-full rounded-xl" />)}
       </div>
     </div>
   );

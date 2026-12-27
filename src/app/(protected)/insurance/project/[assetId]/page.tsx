@@ -6,19 +6,23 @@ import Link from 'next/link';
 import { collection, deleteDoc, doc, getDoc, getDocs, query, where, writeBatch } from 'firebase/firestore';
 import { ChevronDown, ChevronRight, Edit, ExternalLink, Loader2, MapPin, Plus, RotateCw, Trash2 } from 'lucide-react';
 import { db } from '@/lib/firebase';
+import { useAuth } from '@/components/auth/AuthProvider';
 import { useToast } from '@/hooks/use-toast';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import type { InsuredAsset, Project, ProjectInsurancePolicy, ProjectPolicyRenewal } from '@/lib/types';
 import {
+  annualisedProjectPremium,
+  canRenewProject,
   formatDay,
   formatInr,
   isProjectRenewable,
   projectPolicyState,
   relativeDays,
+  renewalPeriods,
   toDate,
   type ProjectPolicyState,
 } from '@/lib/insurance';
-import { PROJECT_POLICIES } from '@/lib/insurance-service';
+import { completeAllTasks, logInsurance, PROJECT_POLICIES } from '@/lib/insurance-service';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -50,6 +54,7 @@ export default function AssetPoliciesPage() {
   const { assetId } = useParams() as { assetId: string };
   const router = useRouter();
   const { toast } = useToast();
+  const { user } = useAuth();
   const { can, isLoading: isAuthLoading } = useAuthorization();
 
   const canViewPage = can('View', 'Insurance.Project Insurance');
@@ -114,7 +119,7 @@ export default function AssetPoliciesPage() {
     const live = policies.filter((p) => p._state === 'active' || p._state === 'expiring');
     return {
       cover: live.reduce((s, p) => s + (p.sum_insured || 0), 0),
-      premium: live.reduce((s, p) => s + (p.premium || 0), 0),
+      premium: live.reduce((s, p) => s + annualisedProjectPremium(p), 0),
       live: live.length,
       attention: policies.filter((p) => isProjectRenewable(p._state)).length,
     };
@@ -135,6 +140,12 @@ export default function AssetPoliciesPage() {
       historySnap.docs.forEach((d) => batch.delete(d.ref));
       await batch.commit();
       await deleteDoc(doc(db, PROJECT_POLICIES, deleting.id));
+      if (user) {
+        await completeAllTasks(deleting.id, user, 'The policy was deleted.').catch((e) => console.warn('Policy deleted, but its tasks could not be closed:', e));
+        await logInsurance(user, 'Delete Project Policy', { id: deleting.id, ref: deleting.policy_no }, {
+          asset: deleting.assetName, category: deleting.policy_category, renewalsRemoved: deleting.history.length,
+        });
+      }
       toast({ title: 'Policy deleted', description: `${deleting.policy_no} has been removed.` });
       setDeleting(null);
       fetchAssetData();
@@ -183,7 +194,7 @@ export default function AssetPoliciesPage() {
               { label: 'Live Policies', value: String(totals.live), color: 'text-emerald-600' },
               { label: 'Need Renewal', value: String(totals.attention), color: totals.attention ? 'text-red-600' : 'text-slate-500' },
               { label: 'Cover in Force', value: formatInr(totals.cover), color: 'text-slate-700' },
-              { label: 'Current Premium', value: formatInr(totals.premium), color: 'text-slate-700' },
+              { label: 'Yearly Premium', value: formatInr(totals.premium), color: 'text-slate-700' },
             ].map((s) => (
               <div key={s.label} className="flex flex-col items-center rounded-lg py-1 text-center">
                 <span className={cn('text-lg font-bold leading-tight', s.color)}>{s.value}</span>
@@ -223,7 +234,9 @@ export default function AssetPoliciesPage() {
                         </Button>
                       </TableCell>
                       <TableCell className="font-medium">{policy.policy_category}</TableCell>
-                      <TableCell className="whitespace-nowrap font-mono">{policy.policy_no}</TableCell>
+                      <TableCell className="whitespace-nowrap font-mono">
+                        <Link href={`/insurance/project/policy/${policy.id}`} className="text-primary hover:underline">{policy.policy_no}</Link>
+                      </TableCell>
                       <TableCell>{policy.insurance_company}</TableCell>
                       <TableCell className="whitespace-nowrap text-right tabular-nums">{formatInr(policy.premium)}</TableCell>
                       <TableCell className="whitespace-nowrap text-right tabular-nums">{formatInr(policy.sum_insured)}</TableCell>
@@ -236,9 +249,9 @@ export default function AssetPoliciesPage() {
                       <TableCell><ProjectStateBadge state={policy._state} /></TableCell>
                       <TableCell className="text-right">
                         <div className="flex justify-end gap-1">
-                          {canRenewPolicy && isProjectRenewable(policy._state) && (
-                            <Button type="button" size="sm" variant="outline" className="h-7 gap-1 text-xs" onClick={() => setRenewing(policy)}>
-                              <RotateCw className="h-3 w-3" /> Renew
+                          {canRenewPolicy && canRenewProject(policy._state) && (
+                            <Button type="button" size="sm" variant={isProjectRenewable(policy._state) ? 'default' : 'outline'} className="h-7 gap-1 text-xs" onClick={() => setRenewing(policy)}>
+                              <RotateCw className="h-3 w-3" /> {isProjectRenewable(policy._state) ? 'Renew' : 'Renew early'}
                             </Button>
                           )}
                           {canEditPolicy && (
@@ -273,30 +286,39 @@ export default function AssetPoliciesPage() {
                                 ))}
                               </div>
                             )}
-                            <h4 className="text-sm font-semibold">Renewal History</h4>
+                            <h4 className="text-sm font-semibold">Earlier Periods</h4>
                             {policy.history.length > 0 ? (
                               <Table>
                                 <TableHeader>
                                   <TableRow>
-                                    <TableHead>Renewed On</TableHead>
-                                    <TableHead>By</TableHead>
-                                    <TableHead>Previous Policy No.</TableHead>
+                                    <TableHead>Period</TableHead>
+                                    <TableHead>Policy No.</TableHead>
                                     <TableHead>Insurer</TableHead>
                                     <TableHead className="text-right">Premium</TableHead>
                                     <TableHead className="text-right">Sum Insured</TableHead>
-                                    <TableHead>Period</TableHead>
+                                    <TableHead>Renewed On</TableHead>
+                                    <TableHead>By</TableHead>
+                                    <TableHead>Copy</TableHead>
                                   </TableRow>
                                 </TableHeader>
                                 <TableBody>
-                                  {policy.history.map((h) => (
+                                  {/* An entry keeps the terms it replaced, so the renewal's own date sits on the period after it. */}
+                                  {renewalPeriods(policy.history, null, (h) => h).filter((row) => !row.current).map(({ period: h, boughtBy }) => h && (
                                     <TableRow key={h.id}>
-                                      <TableCell className="whitespace-nowrap">{formatDay(h.renewalDate)}</TableCell>
-                                      <TableCell>{h.renewedByName || '—'}</TableCell>
+                                      <TableCell className="whitespace-nowrap">{formatDay(h.startDate)} – {formatDay(h.endDate)}</TableCell>
                                       <TableCell className="whitespace-nowrap font-mono">{h.policyNo}</TableCell>
                                       <TableCell>{h.insuranceCompany || '—'}</TableCell>
                                       <TableCell className="whitespace-nowrap text-right tabular-nums">{formatInr(h.premium)}</TableCell>
                                       <TableCell className="whitespace-nowrap text-right tabular-nums">{formatInr(h.sumInsured)}</TableCell>
-                                      <TableCell className="whitespace-nowrap">{formatDay(h.startDate)} – {formatDay(h.endDate)}</TableCell>
+                                      <TableCell className="whitespace-nowrap">{boughtBy ? formatDay(boughtBy.renewalDate) : 'First period'}</TableCell>
+                                      <TableCell>{boughtBy?.renewedByName || '—'}</TableCell>
+                                      <TableCell>
+                                        {boughtBy?.renewalCopyUrl ? (
+                                          <a href={boughtBy.renewalCopyUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
+                                            Open <ExternalLink className="h-3 w-3" />
+                                          </a>
+                                        ) : '—'}
+                                      </TableCell>
                                     </TableRow>
                                   ))}
                                 </TableBody>

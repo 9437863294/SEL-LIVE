@@ -99,7 +99,7 @@ export const moduleDescriptions: Record<string, string> = {
     "Control BG requests, limits, collateral, validity, custody, claims, and release.",
   "Fixed Deposit Management":
     "Manage FD principal, BG/LC utilisation, availability, maturities, and interest.",
-  Insurance: "Manage insurance policies and claims.",
+  Insurance: "Insurance policies, labour and other licences, and their renewals.",
   "Hotel Management":
     "Hotel assets, rooms, stock, transfers, repairs, maintenance, warranties and AMCs across every property.",
   "Store & Stock Management": "Manage inventory and stock levels.",

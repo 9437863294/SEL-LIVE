@@ -1855,6 +1855,110 @@ export interface ProjectPolicyRenewal {
   renewedByName?: string | null;
   renewalCopyUrl?: string | null;
   insuranceCompany?: string;
+  /** The terms above are the ones this renewal replaced; these are the ones it bought, and how it was paid. */
+  newPolicyNo?: string | null;
+  newInsuranceCompany?: string | null;
+  newPremium?: number | null;
+  newSumInsured?: number | null;
+  newStartDate?: Timestamp | null;
+  newEndDate?: Timestamp | null;
+  paymentDate?: Timestamp | null;
+  paymentMode?: string | null;
+  /** Transaction / receipt / cheque number. */
+  referenceNo?: string | null;
+  remarks?: string | null;
+}
+
+/** ---------- Insurance: licences and registrations ---------- **/
+
+/** A kind of licence and how it runs (Insurance › Settings › Licence Types; rules in @/lib/insurance-licences). */
+export interface InsuranceLicenceType {
+  id: string;
+  name: string;
+  status: "Active" | "Inactive";
+  validity_months: number;
+  lead_days: number;
+  no_expiry: boolean;
+  tracks_workers: boolean;
+  tracks_deposit: boolean;
+  authority: string;
+}
+
+/** The renewal application lodged with the authority, until the renewed licence is recorded. */
+export interface LicenceApplication {
+  applied_on: Timestamp | null;
+  application_no?: string | null;
+  fee?: number | null;
+  remarks?: string | null;
+  documents?: Attachment[];
+  recordedBy?: string | null;
+  recordedByName?: string | null;
+  recordedAt?: Timestamp | null;
+}
+
+export interface InsuranceLicence {
+  id: string;
+  licence_type: string;
+  licence_no: string;
+  /** Who holds it: the company, or the contractor whose licence is being tracked. */
+  held_by: string;
+  scope_type: "Project" | "Property" | "Company";
+  /** The `projects` or `insuredAssets` document; null for a licence of the whole company. */
+  scope_id: string | null;
+  scope_name: string;
+  authority: string;
+  state: string;
+  principal_employer?: string;
+  work_order_no?: string;
+  issue_date: Timestamp | null;
+  valid_from: Timestamp | null;
+  /** Null when `no_expiry`. */
+  valid_until: Timestamp | null;
+  no_expiry: boolean;
+  /** Days before expiry in which the renewal should be applied for. */
+  renew_before_days: number;
+  workers_permitted: number | null;
+  workers_deployed: number | null;
+  licence_fee: number | null;
+  security_deposit: number | null;
+  deposit_status: "Paid" | "Refund Applied" | "Refunded" | null;
+  consultant_name?: string;
+  consultant_contact?: string;
+  remarks?: string;
+  status: "Active" | "Surrendered" | "Not Required" | "Closed";
+  application?: LicenceApplication | null;
+  attachments?: Attachment[];
+  createdBy?: string | null;
+  createdByName?: string | null;
+  createdAt?: Timestamp;
+  updatedBy?: string | null;
+  updatedByName?: string | null;
+  updatedAt?: Timestamp;
+}
+
+/** A renewal: the period it replaced, the one it granted, and how it was applied and paid for. */
+export interface LicenceRenewal {
+  id: string;
+  renewalDate: Timestamp;
+  renewedBy: string;
+  renewedByName?: string | null;
+  licenceNo: string;
+  validFrom: Timestamp | null;
+  validUntil: Timestamp | null;
+  workersPermitted: number | null;
+  fee: number | null;
+  newLicenceNo: string;
+  newValidFrom: Timestamp;
+  newValidUntil: Timestamp;
+  newWorkersPermitted: number | null;
+  newFee: number | null;
+  paymentDate?: Timestamp | null;
+  paymentMode?: string | null;
+  referenceNo?: string | null;
+  appliedOn?: Timestamp | null;
+  applicationNo?: string | null;
+  remarks?: string | null;
+  certificateUrl?: string | null;
 }
 
 /** ---------- Insurance tasks ---------- **/
@@ -1869,13 +1973,14 @@ export interface InsuranceTask {
   status: "Pending" | "In Progress" | "Completed" | "Rejected" | "Needs Review";
   assignees: string[];
   createdAt: Timestamp;
-  taskType: "Premium Due" | "Maturity Due";
+  taskType: "Premium Due" | "Maturity Due" | "Licence Renewal";
   currentStepId: string | null;
   currentStage: string;
   deadline: Timestamp | null;
   projectId?: string;
   history: ActionLog[];
-  policyKind?: "personal" | "project";
+  /** Which book `policyId` is in; a licence's task carries the licence's id. */
+  policyKind?: "personal" | "project" | "licence";
   amount?: number;
 }
 

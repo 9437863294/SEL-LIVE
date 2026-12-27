@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { collection, deleteDoc, doc, getDoc, getDocs, writeBatch } from 'firebase/firestore';
 import { BadgeCheck, ChevronDown, Edit, ExternalLink, Loader2, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { db } from '@/lib/firebase';
+import { useAuth } from '@/components/auth/AuthProvider';
 import { useToast } from '@/hooks/use-toast';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { formatCreatedBy, formatUpdatedBy } from '@/lib/audit-fields';
@@ -32,7 +33,7 @@ import {
   type InstalmentRow,
   type SettlementType,
 } from '@/lib/insurance';
-import { PERSONAL_POLICIES } from '@/lib/insurance-service';
+import { completeAllTasks, logInsurance, PERSONAL_POLICIES } from '@/lib/insurance-service';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -83,6 +84,7 @@ export default function PolicyDetailsPage() {
   const { policyId } = useParams() as { policyId: string };
   const { toast } = useToast();
   const router = useRouter();
+  const { user } = useAuth();
   const { can, isLoading: authLoading } = useAuthorization();
   const canView = can('View', 'Insurance.Personal Insurance');
   const canEdit = can('Edit', 'Insurance.Personal Insurance');
@@ -221,6 +223,10 @@ export default function PolicyDetailsPage() {
       renewalsSnap.docs.forEach((d) => batch.delete(d.ref));
       await batch.commit();
       await deleteDoc(doc(db, PERSONAL_POLICIES, policy.id));
+      if (user) {
+        await completeAllTasks(policy.id, user, 'The policy was deleted.').catch((e) => console.warn('Policy deleted, but its tasks could not be closed:', e));
+        await logInsurance(user, 'Delete Personal Policy', { id: policy.id, ref: policy.policy_no }, { insuredPerson: policy.insured_person, paymentsRemoved: renewalsSnap.size });
+      }
       toast({ title: 'Policy deleted', description: `${policy.policy_no} has been removed.` });
       router.push('/insurance/personal');
     } catch (error) {

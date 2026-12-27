@@ -1,8 +1,9 @@
-/** Insurance, Recurring Payments and Loan: what falls due, and where each payment stands. */
+/** Insurance (with licences), Recurring Payments and Loan: what falls due, and where each payment stands. */
 
 import {
   PERSONAL_STATE_LABEL, PROJECT_STATE_LABEL, personalNextDue, personalPolicyState, personalStateLabel, policyCoverType, projectPolicyState,
 } from '../../insurance.ts';
+import { LICENCE_STATE_LABEL, applyBy, isLicenceTracked, licenceExpiry, licenceNeedsAction, licenceState } from '../../insurance-licences.ts';
 import { CONCLUDED_PAYMENT_STATUSES, obligationAmountOf, outstandingAmountOf } from '../../recurring-payments-obligation.ts';
 import type { PaymentObligation } from '../../recurring-payments.ts';
 import { at, day, dayOfLocal, daysLeft, filled, flag, list, local, namesIn, namesOf, num, parentId, text } from '../kit.ts';
@@ -101,12 +102,69 @@ const projectPolicies: DataSource = {
       const live = state !== 'closed' && state !== 'not-required';
       return {
         id,
-        href: text(data.assetId) ? `/insurance/project/${text(data.assetId)}` : '/insurance/project/all-policies',
+        href: `/insurance/project/policy/${id}`,
         scope: {},
         values: filled({
           asset: text(data.assetName), asset_type: text(data.assetType), policy_no: text(data.policy_no), company: text(data.insurance_company), category: text(data.policy_category),
           premium: num(data.premium), sum_insured: num(data.sum_insured), cover_from: day(data.insurance_start_date), insured_until: until,
           days_left: live ? daysLeft(until, today) : null, status: PROJECT_STATE_LABEL[state], needs_renewal: live && until !== null,
+        }),
+      };
+    });
+  },
+  visible: () => () => true,
+};
+
+const licences: DataSource = {
+  id: 'licences',
+  module: 'Insurance',
+  title: 'Licences and registrations',
+  about: 'Labour licence, BOCW, factory licence, fire NOC, EPF, ESI and other statutory licences by project or property: number, validity, workers permitted, renewal due or applied for. Use for "labour licence of <project>", "licence expired", "licences due for renewal".',
+  name: 'licence_type',
+  fields: [
+    { key: 'licence_type', label: 'Licence type', type: 'text' },
+    { key: 'licence_no', label: 'Licence number', type: 'text' },
+    { key: 'applies_to', label: 'Project, property or whole company', type: 'text' },
+    { key: 'held_by', label: 'Held by', type: 'text' },
+    { key: 'authority', label: 'Issuing authority', type: 'text' },
+    { key: 'state', label: 'State', type: 'text' },
+    { key: 'valid_from', label: 'Valid from', type: 'date' },
+    { key: 'valid_until', label: 'Valid until', type: 'date', about: 'Empty for a registration that does not expire' },
+    { key: 'apply_by', label: 'Apply for renewal by', type: 'date' },
+    DAYS_LEFT,
+    { key: 'status', label: 'Status', type: 'text', values: Object.values(LICENCE_STATE_LABEL) },
+    { key: 'needs_renewal', label: 'Renewal still to be applied for', type: 'yesno', about: 'Inside its renewal window or expired, with no application made in time' },
+    { key: 'applied_on', label: 'Renewal applied on', type: 'date' },
+    { key: 'workers_permitted', label: 'Workers permitted', type: 'number' },
+    { key: 'workers_deployed', label: 'Workers deployed', type: 'number' },
+    { key: 'fee', label: 'Licence fee', type: 'money' },
+    { key: 'deposit', label: 'Security deposit', type: 'money' },
+  ],
+  brief: ['licence_type', 'licence_no', 'applies_to', 'valid_until', 'days_left', 'status'],
+  open: (viewer) => viewer.can('View', 'Insurance.Licences'),
+  async load(read, today) {
+    const docs = await read.all('insuranceLicences', [
+      'licence_type', 'licence_no', 'scope_name', 'held_by', 'authority', 'state', 'valid_from', 'valid_until', 'no_expiry', 'renew_before_days', 'status',
+      'application', 'workers_permitted', 'workers_deployed', 'licence_fee', 'security_deposit',
+    ]);
+    return docs.map(({ id, data }) => {
+      const applied = (data.application as { applied_on?: unknown } | null | undefined)?.applied_on;
+      const licence = {
+        status: data.status as string, valid_from: local(data.valid_from), valid_until: local(data.valid_until), no_expiry: data.no_expiry === true, renew_before_days: num(data.renew_before_days),
+        application: applied ? { applied_on: local(applied) } : null,
+      };
+      const state = licenceState(licence, local(today)!);
+      const until = dayOfLocal(licenceExpiry(licence));
+      const live = isLicenceTracked(licence);
+      return {
+        id,
+        href: `/insurance/licences/${id}`,
+        scope: {},
+        values: filled({
+          licence_type: text(data.licence_type), licence_no: text(data.licence_no), applies_to: text(data.scope_name), held_by: text(data.held_by),
+          authority: text(data.authority), state: text(data.state), valid_from: day(data.valid_from), valid_until: until, apply_by: live ? dayOfLocal(applyBy(licence)) : null,
+          days_left: live ? daysLeft(until, today) : null, status: LICENCE_STATE_LABEL[state], needs_renewal: licenceNeedsAction(state), applied_on: day(applied),
+          workers_permitted: num(data.workers_permitted), workers_deployed: num(data.workers_deployed), fee: num(data.licence_fee), deposit: num(data.security_deposit),
         }),
       };
     });
@@ -275,4 +333,4 @@ const loanEmis: DataSource = {
   visible: () => () => true,
 };
 
-export const DUES_SOURCES: readonly DataSource[] = [personalPolicies, projectPolicies, recurringPayments, loans, loanEmis];
+export const DUES_SOURCES: readonly DataSource[] = [personalPolicies, projectPolicies, licences, recurringPayments, loans, loanEmis];

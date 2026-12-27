@@ -37,7 +37,7 @@ const REPORTS: ReportItem[] = [
   {
     icon: ClipboardCheck,
     title: 'My Tasks Summary',
-    description: 'Step-wise breakdown of insurance task assignments — total, done, on-time, and rejected.',
+    description: 'Step-wise breakdown of insurance task assignments — total, done and rejected.',
     href: '/insurance/reports/my-tasks-summary',
     gradient: 'from-cyan-500 to-sky-600',
     bg: 'bg-cyan-50',

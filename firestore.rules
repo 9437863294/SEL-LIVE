@@ -148,7 +148,8 @@ service cloud.firestore {
         'recruitmentSources', 'selectionProposals', 'talentPools', 'bankAccounts',
         'bankBalanceCounters', 'bankBalanceSettings', 'bankExpenses', 'bankInstrumentNos',
         'bankPayments', 'loans', 'monthlyInterest', 'paymentMethods',
-        'insuranceCompanies', 'insuranceTasks', 'insurance_policies', 'insuredAssets',
+        'insuranceCompanies', 'insuranceLicenceTypes', 'insuranceLicences', 'insuranceSettings',
+        'insuranceTasks', 'insurance_policies', 'insuredAssets',
         'policyCategories', 'policyHolders', 'project_insurance_policies',
         'officeHubActionItems', 'officeHubAgenda', 'officeHubAgendaTemplates', 'officeHubCounters',
         'officeHubDecisions', 'officeHubDocuments', 'officeHubMeetingTemplates', 'officeHubMeetings',
@@ -1772,7 +1773,7 @@ service cloud.firestore {
         'Insurance', 'Insurance.Personal Insurance', 'Insurance.Project Insurance', 'Insurance.Premium Due',
         'Insurance.Maturity Due', 'Insurance.My Tasks', 'Insurance.Reports', 'Insurance.Settings',
         'Insurance.Settings.Holders', 'Insurance.Settings.Companies', 'Insurance.Settings.Categories',
-        'Insurance.Settings.Assets'
+        'Insurance.Settings.Assets', 'Insurance.Licences', 'Insurance.Settings.Licence Types'
       ]);
     }
 
@@ -1785,15 +1786,29 @@ service cloud.firestore {
           'Insurance.Personal Insurance', 'Insurance.Premium Due', 'Insurance.Maturity Due', 'Insurance.My Tasks'
         ])
         || insHolds('Settings.Holders', ['Edit', 'Delete'])
-        || insHolds('Settings.Companies', ['Delete'])
-        || insHolds('Settings.Categories', ['Delete']);
+        || insHolds('Settings.Companies', ['Edit', 'Delete'])
+        || insHolds('Settings.Categories', ['Edit', 'Delete']);
     }
 
     function insProjectReader() {
       return holdsAnyOf(['Insurance.Project Insurance', 'Insurance.My Tasks'])
-        || insHolds('Settings.Assets', ['Delete'])
-        || insHolds('Settings.Companies', ['Delete'])
-        || insHolds('Settings.Categories', ['Delete']);
+        || insHolds('Settings.Assets', ['Edit', 'Delete'])
+        || insHolds('Settings.Companies', ['Edit', 'Delete'])
+        || insHolds('Settings.Categories', ['Edit', 'Delete']);
+    }
+
+    /* My Tasks raises the licences' tasks as it does the policies'; a type in use is renamed on them or kept. */
+    function insLicenceReader() {
+      return holdsAnyOf(['Insurance.Licences', 'Insurance.My Tasks'])
+        || insHolds('Settings.Licence Types', ['Edit', 'Delete'])
+        || insHolds('Settings.Assets', ['Edit']);
+    }
+
+    /** Closing the open tasks of a policy or licence that is paid, renewed, closed or deleted. */
+    function insTaskCloser() {
+      return insPersonalPayer() || insHolds('Personal Insurance', ['Delete'])
+        || insHolds('Project Insurance', ['Renew', 'Edit', 'Delete', 'Mark as Not Required'])
+        || insHolds('Licences', ['Renew', 'Edit', 'Delete']);
     }
 
     /** Recording or editing a premium payment (`canManagePayments`), or settling the policy. */
@@ -1820,8 +1835,10 @@ service cloud.firestore {
           'due_date', 'cover_from', 'cover_until', 'payment_type', 'premium', 'sum_insured', 'policy_no',
           'last_renewed_at', 'last_payment_type', 'updatedAt', 'updatedBy', 'updatedByName'
         ]))
-        // Renaming a holder renames them on their policies (policy-holders/page.tsx).
-        || (insHolds('Settings.Holders', ['Edit']) && insChanged().hasOnly(['insured_person']));
+        // Renaming a holder, an insurer or a category renames it on the policies that use it.
+        || (insHolds('Settings.Holders', ['Edit']) && insChanged().hasOnly(['insured_person']))
+        || (insHolds('Settings.Companies', ['Edit']) && insChanged().hasOnly(['insurance_company']))
+        || (insHolds('Settings.Categories', ['Edit']) && insChanged().hasOnly(['policy_category']));
       allow delete: if insHolds('Personal Insurance', ['Delete']);
     }
 
@@ -1842,7 +1859,11 @@ service cloud.firestore {
           'tenure_years', 'tenure_months', 'status', 'attachments', 'updatedAt', 'updatedBy', 'updatedByName'
         ]))
         || (insHolds('Project Insurance', ['Mark as Not Required']) && insChanged().hasOnly(['status'])
-          && request.resource.data.status == 'Not Required');
+          && request.resource.data.status == 'Not Required')
+        // Renaming an insurer, a category or an insured asset (renameOnPolicies).
+        || (insHolds('Settings.Companies', ['Edit']) && insChanged().hasOnly(['insurance_company']))
+        || (insHolds('Settings.Categories', ['Edit']) && insChanged().hasOnly(['policy_category']))
+        || (insHolds('Settings.Assets', ['Edit']) && insChanged().hasOnly(['assetName', 'assetType']));
       allow delete: if insHolds('Project Insurance', ['Delete']);
     }
 
@@ -1851,6 +1872,44 @@ service cloud.firestore {
       allow read: if insProjectReader();
       allow create: if insHolds('Project Insurance', ['Renew']);
       allow delete: if insHolds('Project Insurance', ['Delete']);
+    }
+
+    /* ── Licences and registrations (src/lib/insurance-licences.ts) ── */
+
+    match /insuranceLicences/{licenceId} {
+      allow read: if insLicenceReader();
+      allow create: if insHolds('Licences', ['Add']);
+      allow update: if insHolds('Licences', ['Edit'])
+        // Recording an application or a renewed licence (LicenceApplicationDialog, LicenceRenewalDialog).
+        || (insHolds('Licences', ['Renew']) && insChanged().hasOnly([
+          'application', 'licence_no', 'valid_from', 'valid_until', 'workers_permitted', 'licence_fee', 'status', 'attachments',
+          'updatedAt', 'updatedBy', 'updatedByName'
+        ]) && request.resource.data.status == 'Active')
+        // Renaming a licence type renames it on the licences that use it.
+        || (insHolds('Settings.Licence Types', ['Edit']) && insChanged().hasOnly(['licence_type']))
+        // Renaming a property renames it on its licences (renameOnPolicies).
+        || (insHolds('Settings.Assets', ['Edit']) && insChanged().hasOnly(['scope_name']));
+      allow delete: if insHolds('Licences', ['Delete']);
+    }
+
+    /* The period each renewal replaced and the one it granted. Append-only; deleted with the licence. */
+    match /insuranceLicences/{licenceId}/renewals/{renewalId} {
+      allow read: if insLicenceReader();
+      allow create: if insHolds('Licences', ['Renew']);
+      allow delete: if insHolds('Licences', ['Delete']);
+    }
+
+    match /insuranceLicenceTypes/{typeId} {
+      allow read: if insModuleUser();
+      allow create: if insHolds('Settings.Licence Types', ['Add']);
+      allow update: if insHolds('Settings.Licence Types', ['Edit']);
+      allow delete: if insHolds('Settings.Licence Types', ['Delete']);
+    }
+
+    /* Who is reminded and when. The daily job reads it on the Admin SDK. */
+    match /insuranceSettings/{settingId} {
+      allow read: if insHolds('Settings', ['View', 'Edit']);
+      allow create, update: if insHolds('Settings', ['Edit']);
     }
 
     /* ── The workflow's tasks ── */
@@ -1867,9 +1926,7 @@ service cloud.firestore {
     }
 
     match /insuranceTasks/{taskId} {
-      allow read: if insHolds('My Tasks', ['View'])
-        || insPersonalPayer() || insHolds('Project Insurance', ['Renew'])
-        || insAssignee(resource.data);
+      allow read: if insHolds('My Tasks', ['View']) || insTaskCloser() || insAssignee(resource.data);
       // Raised by the sync on My Tasks, at the workflow's first step, for somebody.
       allow create: if insHolds('My Tasks', ['View'])
         && request.resource.data.get('status', '') == 'Pending'
@@ -1881,8 +1938,8 @@ service cloud.firestore {
       allow update: if insTaskMove() && (
         // The current step's assignee acting on it (my-tasks/page.tsx handleAction).
         insAssignee(resource.data)
-        // Paying, renewing or settling closes the open task for that due date.
-        || ((insPersonalPayer() || insHolds('Project Insurance', ['Renew']))
+        // Paying, renewing, settling, retiring or deleting closes the open task.
+        || (insTaskCloser()
           && request.resource.data.status == 'Completed'
           && request.resource.data.assignees.size() == 0));
       // The escalation run (api/workflow/check-escalations) reassigns on the Admin SDK.
@@ -1920,6 +1977,8 @@ service cloud.firestore {
      */
     match /insuredAssets/{assetId} {
       allow read: if holdsAnyOf(['Insurance.Settings.Assets', 'Insurance.Project Insurance', 'Insurance.My Tasks'])
+        // The properties a licence can be recorded for (LicenceForm).
+        || (resource.data.get('type', '') == 'Property' && holdsAnyOf(['Insurance.Licences']))
         || (resource.data.get('type', '') == 'Property' && holdsAnyOf([
           'Store & Stock Management', 'Store & Stock Management.Inventory', 'Store & Stock Management.Projects',
           'Store & Stock Management.Settings'

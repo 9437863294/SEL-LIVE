@@ -21,7 +21,7 @@ import { Label } from '@/components/ui/label';
 import { useToast } from '@/hooks/use-toast';
 import { db } from '@/lib/firebase';
 import { collection, getDocs, addDoc, doc, updateDoc, deleteDoc } from 'firebase/firestore';
-import { countPolicyReferences } from '@/lib/insurance-service';
+import { countPolicyReferences, renameOnPolicies } from '@/lib/insurance-service';
 import type { PolicyCategory } from '@/lib/types';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogTrigger } from '@/components/ui/alert-dialog';
@@ -88,17 +88,26 @@ export default function ManagePolicyCategoriesPage() {
   };
   
   const handleSubmit = async () => {
-    if (!formData.name.trim()) {
+    const name = formData.name.trim();
+    if (!name) {
       toast({ title: 'Validation Error', description: 'Please enter a category name.', variant: 'destructive' });
+      return;
+    }
+    if (categories.some((c) => c.id !== editingId && c.name.trim().toLowerCase() === name.toLowerCase())) {
+      toast({ title: 'Duplicate', description: `${name} is already in the list.`, variant: 'destructive' });
       return;
     }
     
     try {
       if (dialogMode === 'edit' && editingId) {
-        await updateDoc(doc(db, 'policyCategories', editingId), formData);
-        toast({ title: 'Success', description: 'Policy category updated.' });
+        await updateDoc(doc(db, 'policyCategories', editingId), { ...formData, name });
+        // Policies hold their category by name, so a rename has to follow through to them.
+        const previous = categories.find((c) => c.id === editingId)?.name;
+        const { renamed, refused } = previous && previous !== name ? await renameOnPolicies('policy_category', previous, { policy_category: name }) : { renamed: 0, refused: [] };
+        const moved = [renamed && `${renamed} record${renamed === 1 ? '' : 's'} renamed with it`, refused.length && `the ${refused.join(' and ')} records keep the old name, because you may not edit them`].filter(Boolean).join('; ');
+        toast({ title: 'Success', description: moved ? `Policy category updated; ${moved}.` : 'Policy category updated.' });
       } else {
-        await addDoc(collection(db, 'policyCategories'), formData);
+        await addDoc(collection(db, 'policyCategories'), { ...formData, name });
         toast({ title: 'Success', description: 'New policy category added.' });
       }
       setIsDialogOpen(false);

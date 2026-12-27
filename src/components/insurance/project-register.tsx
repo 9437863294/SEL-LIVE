@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Building2, CalendarClock, ChevronRight, Download, Files, HardHat, History, MapPin, Plus } from 'lucide-react';
 import type { InsuredAsset, Project, ProjectInsurancePolicy } from '@/lib/types';
-import { formatDay, formatInr, projectPolicyState, relativeDays, toDate, type ProjectPolicyState } from '@/lib/insurance';
+import { annualisedProjectPremium, formatDay, formatInr, projectPolicyState, relativeDays, toDate, type ProjectPolicyState } from '@/lib/insurance';
 import { exportRowsToExcel } from '@/lib/report-excel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -113,7 +113,7 @@ export function ProjectRegister({ assets, projects, policies, canAdd }: Props) {
         expiring,
         expired: expired.length,
         cover: live.reduce((s, r) => s + (r.p.sum_insured || 0), 0),
-        premium: live.reduce((s, r) => s + (r.p.premium || 0), 0),
+        premium: live.reduce((s, r) => s + annualisedProjectPremium(r.p), 0),
         insurers: Array.from(new Set(live.map((r) => r.p.insurance_company).filter(Boolean))).sort(),
         nextExpiry: earliest(live.map((r) => toDate(r.p.insured_until))),
         expiredSince: earliest(expired.map((r) => toDate(r.p.insured_until))),
@@ -164,7 +164,7 @@ export function ProjectRegister({ assets, projects, policies, canAdd }: Props) {
       'Expiring (30d)': r.expiring,
       Expired: r.expired,
       'Sum Insured (live)': r.cover,
-      'Premium (live)': r.premium,
+      'Yearly Premium (live)': r.premium,
       Insurers: r.insurers.join(', '),
       'Next Expiry': r.nextExpiry ? formatDay(r.nextExpiry) : '',
       'Expired Since': r.expiredSince ? formatDay(r.expiredSince) : '',
@@ -327,7 +327,7 @@ export function ProjectRegister({ assets, projects, policies, canAdd }: Props) {
               <TableHead className="text-center">Policies</TableHead>
               <TableHead className="hidden xl:table-cell">Insurers</TableHead>
               <TableHead className="text-right">Sum Insured</TableHead>
-              <TableHead className="text-right">Premium</TableHead>
+              <TableHead className="text-right">Yearly Premium</TableHead>
               <TableHead>Next Expiry</TableHead>
               <TableHead>Standing</TableHead>
               <TableHead className="w-8" />

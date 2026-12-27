@@ -44,6 +44,12 @@ interface ModuleConfig {
   linkPrefix: string;
   /** Status values that mean "actively in a workflow step" */
   activeStatuses: string[];
+  /**
+   * When the item reached its current step, for a collection that keeps it somewhere other than
+   * `stepEnteredAt`. Without one the time since the item was *created* is measured, which for a task
+   * at its third step counts the first two as well.
+   */
+  enteredAt?: (item: FirebaseFirestore.DocumentData) => Timestamp | null;
 }
 
 /**
@@ -87,9 +93,16 @@ const MODULES: ModuleConfig[] = [
     workflowDocId: 'insurance-workflow',
     collection: 'insuranceTasks',
     currentStepIdField: 'currentStepId',
-    refField: 'taskNo',
-    linkPrefix: '/insurance',
-    activeStatuses: ['In Progress', 'Pending'],
+    // Tasks have no number of their own; `taskNo` never existed, so alerts named a random document id.
+    refField: 'policyNo',
+    linkPrefix: '/insurance/my-tasks',
+    activeStatuses: ['In Progress', 'Pending', 'Needs Review'],
+    // Every move adds a history entry. A task not yet acted on is timed from when it was raised:
+    // `createdAt` is back-dated to thirty days before the due date, which made each new one late at once.
+    enteredAt: (item) => {
+      const history = Array.isArray(item.history) ? item.history : [];
+      return (history[history.length - 1]?.timestamp as Timestamp | undefined) ?? (item.raisedAt as Timestamp | undefined) ?? null;
+    },
   },
 ];
 
@@ -154,7 +167,7 @@ export async function GET(request: Request) {
 
         /* 3 — Calculate elapsed time */
         const enteredAt: Timestamp | string | null =
-          item.stepEnteredAt ?? item.updatedAt ?? item.createdAt ?? null;
+          mod.enteredAt?.(item) ?? item.stepEnteredAt ?? item.updatedAt ?? item.createdAt ?? null;
         const elapsed = hoursElapsed(enteredAt);
         const thresholdHours = (threshold / 100) * tatHours;
 

@@ -19,7 +19,7 @@ import {
   toDate,
   type SettlementType,
 } from '@/lib/insurance';
-import { completeTasksForDue, PERSONAL_POLICIES, uploadInsuranceFiles } from '@/lib/insurance-service';
+import { completeTasksForDue, logInsurance, PERSONAL_POLICIES, uploadInsuranceFiles } from '@/lib/insurance-service';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -163,6 +163,9 @@ export function SettlementDialog({ isOpen, onOpenChange, policy, initialType, fo
         ]).catch((e) => console.warn('Settlement saved, but its tasks could not be closed:', e));
       }
 
+      await logInsurance(user, received ? 'Record Policy Settlement' : 'Request Policy Closure', { id: policy.id, ref: policy.policy_no }, {
+        insuredPerson: policy.insured_person, type, netAmount: settlement.netAmount, status: SETTLEMENT_STATUS[type],
+      });
       toast({
         title: received ? 'Settlement recorded' : 'Request recorded',
         description: received

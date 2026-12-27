@@ -3,17 +3,19 @@
 import { useState } from 'react';
 import { format, startOfDay } from 'date-fns';
 import type { DropdownProps } from 'react-day-picker';
-import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, ExternalLink, File as FileIcon, ShieldAlert, X } from 'lucide-react';
+import { AlertTriangle, Calendar as CalendarIcon, ChevronLeft, ChevronRight, ExternalLink, File as FileIcon, RefreshCw, ShieldAlert, X, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
 import { Input } from '@/components/ui/input';
-import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { StatusBadge, type StatusTone } from '@/components/shared/status-badge';
+import { LICENCE_STATE_LABEL, type LicenceState } from '@/lib/insurance-licences';
 import { cn } from '@/lib/utils';
 import type { Attachment } from '@/lib/types';
 import {
   parseTypedDate,
+  periodStanding,
   personalStateLabel,
   PROJECT_STATE_LABEL,
   type InstalmentState,
@@ -215,6 +217,108 @@ const PROJECT_TONE: Partial<Record<ProjectPolicyState, StatusTone>> = {
 
 export function ProjectStateBadge({ state, className }: { state: ProjectPolicyState; className?: string }) {
   return <StatusBadge status={PROJECT_STATE_LABEL[state]} tone={PROJECT_TONE[state]} className={className} />;
+}
+
+const LICENCE_TONE: Record<LicenceState, StatusTone> = {
+  active: 'success',
+  'no-expiry': 'success',
+  'renewal-due': 'warning',
+  applied: 'info',
+  expired: 'danger',
+  surrendered: 'neutral',
+  'not-required': 'neutral',
+  closed: 'neutral',
+};
+
+export function LicenceStateBadge({ state, className }: { state: LicenceState; className?: string }) {
+  return <StatusBadge status={LICENCE_STATE_LABEL[state]} tone={LICENCE_TONE[state]} className={className} />;
+}
+
+/**
+ * The badge of one period in a renewed record's list. The newest shows the record's own standing
+ * (`children`) once it has begun; the one before it is still running after an early renewal.
+ */
+export function PeriodBadge({ row, children }: { row: { from: unknown; until: unknown; current: boolean }; children: React.ReactNode }) {
+  const standing = periodStanding(row.from, row.until);
+  if (row.current) return standing === 'upcoming' ? <StatusBadge status="Upcoming" tone="info" /> : <>{children}</>;
+  return standing === 'running' ? <StatusBadge status="Running" tone="success" /> : <StatusBadge status="Ended" tone="neutral" />;
+}
+
+export interface StripFigure<K extends string> {
+  key: K;
+  label: string;
+  value: number;
+  color: string;
+}
+
+/**
+ * The slim row of counts above a register. With `onSelect` each count filters the list, and a second
+ * press clears it, the way the personal and project registers do.
+ */
+export function FigureStrip<K extends string>({ figures, selected, onSelect, className }: {
+  figures: StripFigure<K>[];
+  selected?: K | 'all';
+  onSelect?: (key: K | 'all') => void;
+  /** The grid's column classes. */
+  className: string;
+}) {
+  return (
+    <Card className="overflow-hidden border-border/60">
+      <CardContent className={cn('grid gap-2 p-3', className)}>
+        {figures.map((f) => {
+          const body = (
+            <>
+              <span className={cn('text-xl font-bold leading-tight', f.color)}>{f.value}</span>
+              <span className="text-[11px] text-muted-foreground">{f.label}</span>
+            </>
+          );
+          const shape = 'flex flex-col items-center justify-center rounded-lg px-1 py-2 text-center';
+          return onSelect ? (
+            <button
+              key={f.key}
+              type="button"
+              onClick={() => onSelect(selected === f.key ? 'all' : f.key)}
+              aria-pressed={selected === f.key}
+              className={cn(shape, 'transition-all', selected === f.key ? 'bg-muted ring-1 ring-border' : 'hover:bg-muted/50')}
+            >
+              {body}
+            </button>
+          ) : (
+            <div key={f.key} className={shape}>{body}</div>
+          );
+        })}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** What a list shows in place of its rows. */
+export function EmptyList({ icon: Icon, children }: { icon: LucideIcon; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
+      <Icon className="h-10 w-10 text-muted-foreground/30" aria-hidden />
+      <div className="text-sm text-muted-foreground">{children}</div>
+    </div>
+  );
+}
+
+/** A page whose records could not be read says so; zeros in their place would read as "nothing due". */
+export function LoadFailed({ what, onRetry }: { what: string; onRetry: () => void }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <AlertTriangle className="h-5 w-5 text-destructive" /> Could not load {what}
+        </CardTitle>
+        <CardDescription>Check the connection and try again.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <Button type="button" size="sm" variant="outline" className="gap-1.5" onClick={onRetry}>
+          <RefreshCw className="h-3.5 w-3.5" /> Try Again
+        </Button>
+      </CardContent>
+    </Card>
+  );
 }
 
 const INSTALMENT_LABEL: Record<InstalmentState, { label: string; tone: StatusTone }> = {

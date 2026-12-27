@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react';
 import { Building2, Edit, Plus, ShieldAlert, Trash2 } from 'lucide-react';
 import { addDoc, collection, deleteDoc, doc, getDocs, updateDoc } from 'firebase/firestore';
-import { countPolicyReferences } from '@/lib/insurance-service';
+import { countPolicyReferences, renameOnPolicies } from '@/lib/insurance-service';
 import { db } from '@/lib/firebase';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useToast } from '@/hooks/use-toast';
@@ -83,14 +83,23 @@ export default function ManageInsuranceCompaniesPage() {
   const openEdit = (c: InsuranceCompany) => { setMode('edit'); setForm({ name: c.name, status: c.status || 'Active' }); setEditingId(c.id); setDialogOpen(true); };
 
   const handleSubmit = async () => {
-    if (!form.name.trim()) { toast({ title: 'Validation', description: 'Company name is required.', variant: 'destructive' }); return; }
+    const name = form.name.trim();
+    if (!name) { toast({ title: 'Validation', description: 'Company name is required.', variant: 'destructive' }); return; }
+    if (companies.some((c) => c.id !== editingId && c.name.trim().toLowerCase() === name.toLowerCase())) {
+      toast({ title: 'Duplicate', description: `${name} is already in the list.`, variant: 'destructive' });
+      return;
+    }
     setIsSaving(true);
     try {
       if (mode === 'edit' && editingId) {
-        await updateDoc(doc(db, 'insuranceCompanies', editingId), form);
-        toast({ title: 'Updated', description: 'Company updated successfully.' });
+        await updateDoc(doc(db, 'insuranceCompanies', editingId), { ...form, name });
+        // Policies hold their insurer by name, so a rename has to follow through to them.
+        const previous = companies.find((c) => c.id === editingId)?.name;
+        const { renamed, refused } = previous && previous !== name ? await renameOnPolicies('insurance_company', previous, { insurance_company: name }) : { renamed: 0, refused: [] };
+        const moved = [renamed && `${renamed} record${renamed === 1 ? '' : 's'} renamed with it`, refused.length && `the ${refused.join(' and ')} records keep the old name, because you may not edit them`].filter(Boolean).join('; ');
+        toast({ title: 'Updated', description: moved ? `Company updated; ${moved}.` : 'Company updated successfully.' });
       } else {
-        await addDoc(collection(db, 'insuranceCompanies'), form);
+        await addDoc(collection(db, 'insuranceCompanies'), { ...form, name });
         toast({ title: 'Added', description: 'Company added successfully.' });
       }
       setDialogOpen(false);

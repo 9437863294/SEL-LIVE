@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   annualisedPremium,
+  annualisedProjectPremium,
+  canRenewProject,
+  isProjectTracked,
+  periodStanding,
+  projectPeriodMonths,
+  renewalPeriods,
   bucketByMonth,
   compactInr,
   premiumByInsurer,
@@ -355,4 +361,59 @@ test('forecast renews renewable cover every period with no end', () => {
   };
   const out = premiumOutflows([health], [], now, at('2029-12-31'), now);
   assert.deepEqual(out.map((o) => dayKey(o.date)), ['2026-10-31', '2027-10-31', '2028-10-31', '2029-10-31']);
+});
+
+// ── project renewals ──
+
+test('a multi-year project premium is spread over its years; a short extension counts as it stands', () => {
+  assert.equal(annualisedProjectPremium({ premium: 3000, tenure_years: 3, tenure_months: 0 }), 1000);
+  assert.equal(annualisedProjectPremium({ premium: 1200, tenure_years: 1, tenure_months: 0 }), 1200);
+  assert.equal(annualisedProjectPremium({ premium: 500, tenure_years: 0, tenure_months: 6 }), 500);
+  assert.equal(projectPeriodMonths({ insurance_start_date: at('2026-04-01'), insured_until: at('2028-03-31') }), 24, 'worked out from the dates');
+  assert.equal(projectPeriodMonths({}), 12);
+  const rows = premiumByInsurer([], [{ insurance_company: 'NIA', premium: 3000, tenure_years: 3, insured_until: at('2028-01-01') }], at('2026-12-27'));
+  assert.equal(rows[0].project, 1000);
+});
+
+test('live project cover can be renewed on any day; retired cover cannot', () => {
+  assert.deepEqual(['active', 'expiring', 'expired', 'not-required', 'closed'].map(canRenewProject), [true, true, true, false, false]);
+  assert.equal(isProjectTracked({ status: 'Expired' }), true);
+  assert.equal(isProjectTracked({}), true);
+  assert.equal(isProjectTracked({ status: 'Close' }), false);
+});
+
+test('forecast: a yearly fire policy renews each year of a 24-month forecast', () => {
+  const fire = { id: 'f', policy_no: 'F1', assetName: 'Godown', insurance_company: 'NIA', premium: 100, tenure_years: 1, insured_until: at('2027-03-31'), status: 'Active' };
+  const out = premiumOutflows([], [fire], at('2026-12-27'), at('2028-12-27'), at('2026-12-27'));
+  assert.deepEqual(keys(out.map((o) => o.date)), ['2027-03-31', '2028-03-31']);
+});
+
+test('forecast: cover that ran out years ago is renewed once, not once per year missed', () => {
+  const now = at('2026-12-27');
+  const health = { id: 'h', policy_no: 'H', insured_person: 'A', insurance_company: 'S', premium: 10, policy_category: 'Health', cover_type: 'renewal', payment_type: 'Yearly', due_date: at('2023-06-30') };
+  const fire = { id: 'f', policy_no: 'F', assetName: 'G', insurance_company: 'N', premium: 100, tenure_years: 1, insured_until: at('2022-03-31'), status: 'Active' };
+  const out = premiumOutflows([health], [fire], now, at('2027-12-01'), now);
+  assert.deepEqual(out.map((o) => [o.kind, o.overdue]), [['personal', true], ['project', true]]);
+  // A full year ahead is still one payment each: the renewal made today runs out as the forecast ends.
+  assert.equal(premiumOutflows([health], [fire], now, at('2027-12-27'), now).length, 2);
+  assert.equal(premiumOutflows([], [{ ...fire, insured_until: now }], now, at('2027-12-27'), now).length, 1);
+});
+
+test('after an early renewal the old period is still running and the new one has not begun', () => {
+  const now = at('2026-12-01');
+  assert.equal(periodStanding(at('2026-04-01'), at('2027-03-31'), now), 'running');
+  assert.equal(periodStanding(at('2027-04-01'), at('2028-03-31'), now), 'upcoming');
+  assert.equal(periodStanding(at('2025-04-01'), at('2026-03-31'), now), 'ended');
+  assert.equal(periodStanding(at('2025-04-01'), now, now), 'running', 'through its last day');
+  assert.equal(periodStanding(null, null, now), 'running');
+});
+
+test('periods: each history entry is the period it replaced, bought by the entry before it', () => {
+  const history = [
+    { id: 'h2', renewalDate: at('2026-03-20'), premium: 20 },
+    { id: 'h1', renewalDate: at('2025-03-20'), premium: 10 },
+  ];
+  const rows = renewalPeriods(history, { premium: 30 }, (h) => ({ premium: h.premium }));
+  assert.deepEqual(rows.map((r) => [r.period.premium, r.boughtBy?.id ?? null, r.current]), [[30, 'h2', true], [20, 'h1', false], [10, null, false]]);
+  assert.deepEqual(renewalPeriods([], { premium: 5 }, () => ({ premium: 0 })), [{ period: { premium: 5 }, boughtBy: null, current: true }]);
 });

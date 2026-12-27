@@ -1,243 +1,182 @@
-
 'use client';
 
-import { Fragment, useEffect, useMemo, useState } from 'react';
-import {
-  ChevronDown,
-  ChevronRight,
-  Files,
-  RefreshCw,
-  ShieldAlert,
-} from 'lucide-react';
-import { format } from 'date-fns';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { collection, getDocs } from 'firebase/firestore';
-import { PROJECT_STATE_LABEL, projectPolicyState, toDate } from '@/lib/insurance';
-import { ProjectStateBadge } from '@/components/insurance/insurance-ui';
+import { Download, Files, RefreshCw } from 'lucide-react';
 import { db } from '@/lib/firebase';
 import { useAuthorization } from '@/hooks/useAuthorization';
-import { useToast } from '@/hooks/use-toast';
-import { useRouter } from 'next/navigation';
-import type { ProjectInsurancePolicy, ProjectPolicyRenewal } from '@/lib/types';
+import type { ProjectInsurancePolicy } from '@/lib/types';
+import { formatDay, formatInr, PROJECT_STATE_LABEL, projectPolicyState, toDate, type ProjectPolicyState } from '@/lib/insurance';
+import { PROJECT_POLICIES } from '@/lib/insurance-service';
+import { exportRowsToExcel } from '@/lib/report-excel';
 import { Button } from '@/components/ui/button';
-import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { ClampedText } from '@/components/shared/clamped-text';
+import { DataList, type ListColumn } from '@/components/shared/data-list';
+import { FilterBar } from '@/components/shared/filter-bar';
 import { PageHeader } from '@/components/shared/page-header';
 import { TableCard } from '@/components/shared/table-card';
-import { FilterBar } from '@/components/shared/filter-bar';
+import { AccessDenied, EmptyList, LoadFailed, ProjectStateBadge } from '@/components/insurance/insurance-ui';
 import { cn } from '@/lib/utils';
 
-// ─── helpers ─────────────────────────────────────────────────────────────────
+type Row = ProjectInsurancePolicy & { _state: ProjectPolicyState };
 
-const fmtCur = (n: number) =>
-  typeof n === 'number'
-    ? new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(n)
-    : 'N/A';
-
-const fmtDate = (v: any) => {
-  if (!v) return '—';
-  const d = v.toDate ? v.toDate() : new Date(v);
-  return format(d, 'dd MMM yy');
-};
-
-interface EnrichedPolicy extends ProjectInsurancePolicy {
-  history: ProjectPolicyRenewal[];
-  _state: ReturnType<typeof projectPolicyState>;
-}
-
-// ─── page ─────────────────────────────────────────────────────────────────────
+const NO_FILTERS = { assetName: 'all', insurance_company: 'all', policy_category: 'all', status: 'all' };
 
 export default function AllProjectPoliciesPage() {
-  const { toast } = useToast();
   const router = useRouter();
-  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const { can, isLoading: authLoading } = useAuthorization();
+  const canView = can('View', 'Insurance.Project Insurance');
 
-  const [policies, setPolicies] = useState<EnrichedPolicy[]>([]);
+  const [policies, setPolicies] = useState<Row[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
-  const [filters, setFilters] = useState({ search: '', assetName: 'all', insuranceCompany: 'all', policyCategory: 'all', status: 'all' });
+  const [failed, setFailed] = useState(false);
+  const [search, setSearch] = useState('');
+  const [filters, setFilters] = useState(NO_FILTERS);
 
-  const canViewPage = can('View', 'Insurance.Project Insurance');
-
-  const fetchPolicies = async () => {
-    setIsLoading(true);
+  const load = useCallback(async () => {
     try {
       // Sorted here, not by orderBy: Firestore drops documents that lack the ordered field.
-      const snap = await getDocs(collection(db, 'project_insurance_policies'));
+      const snap = await getDocs(collection(db, PROJECT_POLICIES));
       const now = new Date();
-      const loaded = await Promise.all(snap.docs.map(async (d) => {
-        const policy = { id: d.id, ...d.data() } as ProjectInsurancePolicy;
-        const hSnap = await getDocs(collection(db, 'project_insurance_policies', d.id, 'history'));
-        const history = hSnap.docs.map((hd) => ({ id: hd.id, ...hd.data() } as ProjectPolicyRenewal));
-        history.sort((a, b) => (toDate(b.renewalDate)?.getTime() ?? 0) - (toDate(a.renewalDate)?.getTime() ?? 0));
-        return { ...policy, history, _state: projectPolicyState(policy, now) };
-      }));
-      setPolicies(loaded.sort((a, b) => (toDate(b.insurance_start_date)?.getTime() ?? 0) - (toDate(a.insurance_start_date)?.getTime() ?? 0)));
-    } catch {
-      toast({ title: 'Error', description: 'Failed to fetch policies.', variant: 'destructive' });
+      setPolicies(snap.docs
+        .map((d) => { const p = { id: d.id, ...d.data() } as ProjectInsurancePolicy; return { ...p, _state: projectPolicyState(p, now) }; })
+        .sort((a, b) => (toDate(b.insurance_start_date)?.getTime() ?? 0) - (toDate(a.insurance_start_date)?.getTime() ?? 0)));
+    } catch (error) {
+      console.error('Error loading project policies:', error);
+      setFailed(true);
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
+  /** Read again, with the page showing that it is loading. */
+  const reload = useCallback(() => {
+    setIsLoading(true);
+    setFailed(false);
+    return load();
+  }, [load]);
 
   useEffect(() => {
-    if (!isAuthLoading) { if (canViewPage) fetchPolicies(); else setIsLoading(false); }
-  }, [isAuthLoading, canViewPage]); // eslint-disable-line
+    if (!authLoading && canView) load();
+  }, [authLoading, canView, load]);
 
-  const toggleRow = (id: string) =>
-    setExpandedRows((prev) => { const s = new Set(prev); s.has(id) ? s.delete(id) : s.add(id); return s; });
-
-  const filterOptions = useMemo(() => ({
-    assetNames: [...new Set(policies.map((p) => p.assetName))].sort(),
-    companies:  [...new Set(policies.map((p) => p.insurance_company))].sort(),
-    categories: [...new Set(policies.map((p) => p.policy_category))].sort(),
-    statuses:   [...new Set(policies.map((p) => PROJECT_STATE_LABEL[p._state]))].sort(),
-  }), [policies]);
+  const options = useMemo(() => {
+    const of = (pick: (p: Row) => string) => [...new Set(policies.map(pick).filter(Boolean))].sort();
+    return {
+      assetName: of((p) => p.assetName),
+      insurance_company: of((p) => p.insurance_company),
+      policy_category: of((p) => p.policy_category),
+      status: of((p) => PROJECT_STATE_LABEL[p._state]),
+    };
+  }, [policies]);
 
   const filtered = useMemo(() => {
-    const { search, assetName, insuranceCompany, policyCategory, status } = filters;
-    return policies.filter((p) => {
-      if (search && !p.policy_no.toLowerCase().includes(search.toLowerCase()) && !p.assetName.toLowerCase().includes(search.toLowerCase())) return false;
-      if (assetName !== 'all' && p.assetName !== assetName) return false;
-      if (insuranceCompany !== 'all' && p.insurance_company !== insuranceCompany) return false;
-      if (policyCategory !== 'all' && p.policy_category !== policyCategory) return false;
-      if (status !== 'all' && PROJECT_STATE_LABEL[p._state] !== status) return false;
-      return true;
-    });
-  }, [policies, filters]);
+    const q = search.trim().toLowerCase();
+    return policies
+      .filter((p) => filters.assetName === 'all' || p.assetName === filters.assetName)
+      .filter((p) => filters.insurance_company === 'all' || p.insurance_company === filters.insurance_company)
+      .filter((p) => filters.policy_category === 'all' || p.policy_category === filters.policy_category)
+      .filter((p) => filters.status === 'all' || PROJECT_STATE_LABEL[p._state] === filters.status)
+      .filter((p) => !q || [p.policy_no, p.assetName, p.insurance_company, p.broker_name].some((v) => (v ?? '').toLowerCase().includes(q)));
+  }, [policies, filters, search]);
 
-  const setFilter = (k: keyof typeof filters, v: string) => setFilters((p) => ({ ...p, [k]: v }));
-  const activeFilterCount = Object.entries(filters).filter(([k, v]) => k !== 'search' && v !== 'all').length;
-
-  if (isAuthLoading || (isLoading && canViewPage)) {
-    return <div className="space-y-4"><Skeleton className="h-28 w-full rounded-xl" /><Skeleton className="h-64 w-full rounded-xl" /></div>;
+  if (!authLoading && !canView) return <AccessDenied what="view project insurance policies" />;
+  if (authLoading || isLoading) {
+    return (
+      <div className="space-y-4">
+        <Skeleton className="h-28 w-full rounded-xl" />
+        <Skeleton className="h-64 w-full rounded-xl" />
+      </div>
+    );
   }
+  if (failed) return <LoadFailed what="project policies" onRetry={reload} />;
 
-  if (!canViewPage) {
-    return <Card><CardHeader><CardTitle className="flex items-center gap-2"><ShieldAlert className="h-5 w-5 text-destructive" /> Access Denied</CardTitle><CardDescription>You do not have permission to view project insurance policies.</CardDescription></CardHeader></Card>;
-  }
+  const exportList = () =>
+    exportRowsToExcel('All Project Policies', filtered.map((p) => ({
+      'Project / Property': p.assetName,
+      Category: p.policy_category,
+      'Policy No.': p.policy_no,
+      Insurer: p.insurance_company,
+      Premium: p.premium || 0,
+      'Sum Insured': p.sum_insured || 0,
+      'Cover From': formatDay(p.insurance_start_date),
+      'Insured Until': formatDay(p.insured_until),
+      Status: PROJECT_STATE_LABEL[p._state],
+      Broker: p.broker_name || '',
+    })));
+
+  const columns: ListColumn<Row>[] = [
+    { header: 'Project / Property', mobile: 'title', className: 'min-w-[12rem]', cell: (p) => <ClampedText text={p.assetName} lines={2} className="font-medium" /> },
+    { header: 'Category', cell: (p) => p.policy_category || '—' },
+    { header: 'Policy No.', className: 'whitespace-nowrap', cell: (p) => <span className="font-mono">{p.policy_no || '—'}</span> },
+    { header: 'Insurer', cell: (p) => p.insurance_company || '—' },
+    { header: 'Premium', align: 'right', className: 'whitespace-nowrap tabular-nums', cell: (p) => formatInr(p.premium) },
+    { header: 'Sum Insured', align: 'right', className: 'whitespace-nowrap tabular-nums', cell: (p) => formatInr(p.sum_insured) },
+    { header: 'Cover From', className: 'whitespace-nowrap', cell: (p) => formatDay(p.insurance_start_date) },
+    {
+      header: 'Insured Until', className: 'whitespace-nowrap',
+      cell: (p) => <span className={cn(p._state === 'expired' ? 'font-medium text-red-600' : p._state === 'expiring' && 'font-medium text-amber-700')}>{formatDay(p.insured_until)}</span>,
+    },
+    { header: 'Status', mobile: 'aside', cell: (p) => <ProjectStateBadge state={p._state} /> },
+  ];
+
+  const FILTERS = [
+    ['assetName', 'All Assets', 'Asset'],
+    ['insurance_company', 'All Insurers', 'Insurer'],
+    ['policy_category', 'All Categories', 'Category'],
+    ['status', 'All Statuses', 'Status'],
+  ] as const;
 
   return (
     <div className="space-y-4">
-      {/* Header */}
       <PageHeader
         icon={Files}
         title="All Project Policies"
-        description={`Consolidated view of ${policies.length} project insurance policies`}
         actions={
-          <Button variant="outline" size="sm" onClick={fetchPolicies} className="gap-1.5">
-            <RefreshCw className="h-3.5 w-3.5" /> Refresh
-          </Button>
+          <>
+            <Button variant="outline" size="sm" onClick={exportList} disabled={filtered.length === 0} className="gap-1.5">
+              <Download className="h-3.5 w-3.5" /> Export
+            </Button>
+            <Button variant="outline" size="sm" onClick={reload} className="gap-1.5">
+              <RefreshCw className="h-3.5 w-3.5" /> Refresh
+            </Button>
+          </>
         }
       />
-
-      {/* Table */}
       <TableCard
-        title="Project policies"
+        title="Project Policies"
         icon={Files}
         count={filtered.length}
         total={policies.length}
         toolbar={
           <FilterBar
-            search={{ value: filters.search, onChange: (v) => setFilter('search', v), placeholder: 'Search policy no. or asset…' }}
-            activeCount={activeFilterCount}
-            onClear={() => setFilters({ search: '', assetName: 'all', insuranceCompany: 'all', policyCategory: 'all', status: 'all' })}
+            search={{ value: search, onChange: setSearch, placeholder: 'Search policy no., asset, insurer, broker…' }}
+            activeCount={Object.values(filters).filter((v) => v !== 'all').length}
+            onClear={() => { setSearch(''); setFilters(NO_FILTERS); }}
           >
-            {([['assetName', 'All Assets', filterOptions.assetNames], ['insuranceCompany', 'All Companies', filterOptions.companies], ['policyCategory', 'All Categories', filterOptions.categories]] as const).map(([key, placeholder, opts]) => (
-              <Select key={key} value={filters[key]} onValueChange={(v) => setFilter(key, v)}>
-                <SelectTrigger><SelectValue placeholder={placeholder} /></SelectTrigger>
+            {FILTERS.map(([key, all, label]) => (
+              <Select key={key} value={filters[key]} onValueChange={(v) => setFilters((f) => ({ ...f, [key]: v }))}>
+                <SelectTrigger aria-label={label}><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">{placeholder}</SelectItem>
-                  {opts.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}
+                  <SelectItem value="all">{all}</SelectItem>
+                  {options[key].map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}
                 </SelectContent>
               </Select>
             ))}
           </FilterBar>
         }
       >
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-10" />
-                <TableHead>Asset Name</TableHead>
-                <TableHead>Category</TableHead>
-                <TableHead>Policy No.</TableHead>
-                <TableHead>Company</TableHead>
-                <TableHead>Premium</TableHead>
-                <TableHead>Sum Insured</TableHead>
-                <TableHead>Start</TableHead>
-                <TableHead>Insured Until</TableHead>
-                <TableHead>Status</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {filtered.length === 0 ? (
-                <TableEmpty colSpan={10} className="h-32">No policies match your filters.</TableEmpty>
-              ) : filtered.map((policy) => {
-                const expanded = expandedRows.has(policy.id);
-                const isExpiredOrExpiring = policy._state === 'expired' || policy._state === 'expiring';
-                return (
-                  <Fragment key={policy.id}>
-                    <TableRow
-                      className="cursor-pointer"
-                      onClick={(e) => { if (!(e.target as HTMLElement).closest('[data-toggle]')) router.push(`/insurance/project/${policy.assetId}`); }}
-                    >
-                      <TableCell data-toggle>
-                        <Button size="icon" variant="ghost" className="h-7 w-7" data-toggle onClick={(e) => { e.stopPropagation(); toggleRow(policy.id); }}>
-                          {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                        </Button>
-                      </TableCell>
-                      <TableCell className="font-medium">{policy.assetName}</TableCell>
-                      <TableCell>{policy.policy_category}</TableCell>
-                      <TableCell className="font-mono whitespace-nowrap">{policy.policy_no}</TableCell>
-                      <TableCell>{policy.insurance_company}</TableCell>
-                      <TableCell className="whitespace-nowrap tabular-nums">{fmtCur(policy.premium)}</TableCell>
-                      <TableCell className="whitespace-nowrap tabular-nums">{fmtCur(policy.sum_insured)}</TableCell>
-                      <TableCell className="whitespace-nowrap">{fmtDate(policy.insurance_start_date)}</TableCell>
-                      <TableCell className={cn('whitespace-nowrap', isExpiredOrExpiring && 'font-medium text-red-600')}>{fmtDate(policy.insured_until)}</TableCell>
-                      <TableCell><ProjectStateBadge state={policy._state} /></TableCell>
-                    </TableRow>
-                    {expanded && (
-                      <TableRow>
-                        <TableCell colSpan={10} className="p-0">
-                          <div className="p-4 border-t border-border/40">
-                            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Renewal History</p>
-                            {policy.history.length === 0 ? (
-                              <p className="text-sm text-muted-foreground text-center py-4">No renewal history for this policy.</p>
-                            ) : (
-                              <Table>
-                                <TableHeader>
-                                  <TableRow>
-                                    <TableHead>Renewal Date</TableHead>
-                                    <TableHead>Policy No.</TableHead>
-                                    <TableHead>Premium</TableHead>
-                                    <TableHead>Sum Insured</TableHead>
-                                    <TableHead>Period</TableHead>
-                                  </TableRow>
-                                </TableHeader>
-                                <TableBody>
-                                  {policy.history.map((h) => (
-                                    <TableRow key={h.id}>
-                                      <TableCell className="whitespace-nowrap">{fmtDate(h.renewalDate)}</TableCell>
-                                      <TableCell className="font-mono whitespace-nowrap">{h.policyNo}</TableCell>
-                                      <TableCell className="whitespace-nowrap tabular-nums">{fmtCur(h.premium)}</TableCell>
-                                      <TableCell className="whitespace-nowrap tabular-nums">{fmtCur(h.sumInsured)}</TableCell>
-                                      <TableCell className="whitespace-nowrap">{fmtDate(h.startDate)} — {fmtDate(h.endDate)}</TableCell>
-                                    </TableRow>
-                                  ))}
-                                </TableBody>
-                              </Table>
-                            )}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  </Fragment>
-                );
-              })}
-            </TableBody>
-          </Table>
+        <div className="p-3 sm:p-0">
+          <DataList
+            rows={filtered}
+            columns={columns}
+            frameless
+            onRowClick={(p) => router.push(`/insurance/project/policy/${p.id}`)}
+            empty={<EmptyList icon={Files}>{policies.length ? 'No policies match your filters.' : 'No project policies yet.'}</EmptyList>}
+          />
+        </div>
       </TableCard>
     </div>
   );

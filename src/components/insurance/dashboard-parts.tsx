@@ -8,6 +8,7 @@ import type { LucideIcon } from 'lucide-react';
 import { chartChrome } from '@/components/ui/chart';
 import { useTheme } from '@/components/theme/ThemeProvider';
 import { compactInr, formatInr, type InsurerRow, type MonthBucket } from '@/lib/insurance';
+import type { ExpiryBucket, LicenceTypeRow } from '@/lib/insurance-licences';
 import { cn } from '@/lib/utils';
 
 /**
@@ -20,11 +21,12 @@ import { cn } from '@/lib/utils';
  * the dark-compat stylesheet cannot reach, so the dark steps are picked from the theme here.
  *
  * Colour follows the entity: "personal" is blue on the forecast and on the insurer bars alike, and
- * a user who can see only one register still sees that register in its own colour.
+ * a user who can see only one register still sees that register in its own colour. Licences are the
+ * third book, in violet (slot 7); they are never drawn beside the other two.
  */
 const SERIES = {
-  light: { personal: '#2a78d6', project: '#eb6834' },
-  dark: { personal: '#3987e5', project: '#d95926' },
+  light: { personal: '#2a78d6', project: '#eb6834', licence: '#6a4ce2' },
+  dark: { personal: '#3987e5', project: '#d95926', licence: '#9887ef' },
 } as const;
 
 export function useInsuranceSeries() {
@@ -298,10 +300,10 @@ const STATUS = { good: '#0ca30c', warning: '#fab219', critical: '#d03b3b' } as c
  * status (good from 90%, warning from 75%, critical below) and the track is the same hue, lighter,
  * so the state reads across the whole bar; the word beside the figure says it without colour.
  */
-export function StandingMeter({ good, total, icon: Icon }: { good: number; total: number; icon: Record<'good' | 'warning' | 'critical', LucideIcon> }) {
+export function StandingMeter({ good, total, icon: Icon, noun = 'policies' }: { good: number; total: number; icon: Record<'good' | 'warning' | 'critical', LucideIcon>; noun?: string }) {
   // With nothing to measure there is no standing to report — "100% healthy" of nothing would mislead.
   if (total === 0) {
-    return <p className="text-sm text-muted-foreground">No policies are due to be in force yet.</p>;
+    return <p className="text-sm text-muted-foreground">No {noun} are due to be in force yet.</p>;
   }
   const pct = Math.round((good / total) * 100);
   const level = pct >= 90 ? 'good' : pct >= 75 ? 'warning' : 'critical';
@@ -324,10 +326,97 @@ export function StandingMeter({ good, total, icon: Icon }: { good: number; total
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={pct}
-        aria-label="Policies in good standing"
+        aria-label={`Share of ${noun} in good standing`}
       >
         <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: color }} />
       </div>
+    </div>
+  );
+}
+
+/** Licences running out in each of the next months. One series, so the title names it and there is no legend. */
+export function LicenceExpiryChart({ buckets }: { buckets: ExpiryBucket[] }) {
+  const { licence } = useInsuranceSeries();
+  const data = buckets.map((b, i) => ({
+    ...b,
+    tick: i === 0 || b.month.getMonth() === 0 ? format(b.month, "MMM ''yy") : format(b.month, 'MMM'),
+    title: format(b.month, 'MMMM yyyy'),
+  }));
+  if (!data.some((d) => d.count > 0)) {
+    return (
+      <div className="flex h-[240px] items-center justify-center rounded-lg border border-dashed px-4 text-center text-sm text-muted-foreground">
+        No licence runs out in the next {buckets.length} months.
+      </div>
+    );
+  }
+  return (
+    <ResponsiveContainer width="100%" height={240}>
+      <BarChart data={data} margin={{ top: 20, right: 8, bottom: 0, left: 0 }} barCategoryGap="30%" accessibilityLayer>
+        <CartesianGrid stroke={chartChrome.grid} vertical={false} />
+        <XAxis dataKey="tick" stroke={chartChrome.axis} fontSize={11} tickLine={false} axisLine={{ stroke: chartChrome.grid }} interval="preserveStartEnd" minTickGap={10} />
+        <YAxis stroke={chartChrome.axis} fontSize={11} tickLine={false} axisLine={false} width={28} allowDecimals={false} />
+        <Tooltip
+          cursor={chartChrome.cursor}
+          content={({ active, payload }) => {
+            const point = active ? (payload?.[0]?.payload as (typeof data)[number] | undefined) : undefined;
+            return point ? <TooltipBox title={point.title} rows={[{ label: 'Licences running out', value: String(point.count), strong: true }]} /> : null;
+          }}
+        />
+        <Bar dataKey="count" fill={licence} maxBarSize={24} radius={[4, 4, 0, 0]} isAnimationActive={false}>
+          {/* Counts are small whole numbers and most months are empty, so each bar can carry its own. */}
+          <LabelList dataKey="count" position="top" fontSize={11} fontWeight={600} fill="hsl(var(--foreground))" formatter={(v: unknown) => (Number(v) > 0 ? String(v) : '')} />
+        </Bar>
+      </BarChart>
+    </ResponsiveContainer>
+  );
+}
+
+const TYPE_PARTS = [
+  { key: 'good', label: 'In order', color: STATUS.good },
+  { key: 'due', label: 'Renewal due', color: STATUS.warning },
+  { key: 'expired', label: 'Expired', color: STATUS.critical },
+] as const;
+
+/** Licences by type, each bar split by standing. The three counts are printed, so colour is never alone. */
+export function LicenceTypeBreakdown({ rows, icons }: { rows: LicenceTypeRow[]; icons: Record<'good' | 'due' | 'expired', LucideIcon> }) {
+  if (rows.length === 0) return <p className="py-8 text-center text-sm text-muted-foreground">No licences to break down yet.</p>;
+  const max = Math.max(1, ...rows.map((r) => r.total));
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        {TYPE_PARTS.map((part) => {
+          const Icon = icons[part.key];
+          return (
+            <span key={part.key} className="inline-flex items-center gap-1.5">
+              <Icon aria-hidden className="h-3.5 w-3.5" style={{ color: part.color }} /> {part.label}
+            </span>
+          );
+        })}
+      </div>
+      <ul className="space-y-3">
+        {rows.map((r) => (
+          <li key={r.name} className="min-w-0">
+            <div className="flex items-baseline justify-between gap-3 text-sm">
+              <span className="min-w-0 truncate font-medium text-foreground" title={r.name}>{r.name}</span>
+              <span className="flex shrink-0 items-center gap-2.5 text-xs tabular-nums text-foreground">
+                {TYPE_PARTS.filter((part) => r[part.key] > 0).map((part) => {
+                  const Icon = icons[part.key];
+                  return (
+                    <span key={part.key} className="inline-flex items-center gap-1" title={`${r[part.key]} ${part.label.toLowerCase()}`}>
+                      <Icon aria-hidden className="h-3 w-3" style={{ color: part.color }} />{r[part.key]}<span className="sr-only"> {part.label}</span>
+                    </span>
+                  );
+                })}
+              </span>
+            </div>
+            <div className="mt-1.5 flex h-2 gap-[2px] overflow-hidden rounded" style={{ width: `${(r.total / max) * 100}%` }} aria-hidden>
+              {TYPE_PARTS.filter((part) => r[part.key] > 0).map((part) => (
+                <span key={part.key} className="h-full" style={{ flexGrow: r[part.key], flexBasis: 0, backgroundColor: part.color }} />
+              ))}
+            </div>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

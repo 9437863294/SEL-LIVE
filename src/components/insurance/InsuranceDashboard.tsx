@@ -24,6 +24,7 @@ import {
 import type { InsurancePolicy, InsuranceTask, ProjectInsurancePolicy } from '@/lib/types';
 import {
   annualisedPremium,
+  annualisedProjectPremium,
   bucketByMonth,
   compactInr,
   daysUntil,
@@ -172,7 +173,7 @@ export function InsuranceDashboard({ scope, personalPolicies: allPersonal, proje
       coverPersonal: personalLive.reduce((s, r) => s + (r.p.sum_insured || 0), 0),
       coverProject: projectLive.reduce((s, r) => s + (r.p.sum_insured || 0), 0),
       yearly: personalLive.reduce((s, r) => s + annualisedPremium(r.p.premium, policyFrequency(r.p)), 0)
-        + projectLive.reduce((s, r) => s + (r.p.premium || 0), 0),
+        + projectLive.reduce((s, r) => s + annualisedProjectPremium(r.p), 0),
       live: personalLive.length + projectLive.length,
       lapsed: lapsed.length,
       grace: grace.length,
@@ -233,7 +234,7 @@ export function InsuranceDashboard({ scope, personalPolicies: allPersonal, proje
     }
     for (const { p, s } of portfolio.project) {
       const end = toDate(p.insured_until);
-      const base = { kind: 'project' as const, label: p.assetName, detail: `${p.policy_category} · ${p.insurance_company}`, href: `/insurance/project/${p.assetId}`, amount: p.premium, date: end };
+      const base = { kind: 'project' as const, label: p.assetName, detail: `${p.policy_category} · ${p.insurance_company}`, href: `/insurance/project/policy/${p.id}`, amount: p.premium, date: end };
       if (s === 'expired') items.expired.push({ ...base, key: `e-${p.id}`, status: 'Expired', tone: 'danger', rank: 0 });
       else if (s === 'expiring') items.upcoming.push({ ...base, key: `x-${p.id}`, status: 'Renewal', tone: 'warning', rank: 0 });
     }

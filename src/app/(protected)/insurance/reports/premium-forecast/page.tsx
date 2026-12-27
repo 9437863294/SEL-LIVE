@@ -245,7 +245,7 @@ export default function PremiumForecastPage() {
                 </TableCell>
                 <TableCell>{o.kind === 'personal' ? 'Premium' : 'Renewal (est.)'}</TableCell>
                 <TableCell className="font-medium">
-                  <Link href={o.kind === 'personal' ? `/insurance/personal/${o.policyId}` : '/insurance/project/premium-due'} className="hover:underline">{o.label}</Link>
+                  <Link href={o.kind === 'personal' ? `/insurance/personal/${o.policyId}` : `/insurance/project/policy/${o.policyId}`} className="hover:underline">{o.label}</Link>
                 </TableCell>
                 <TableCell className="whitespace-nowrap font-mono">{o.policyNo}</TableCell>
                 <TableCell>{o.company}</TableCell>

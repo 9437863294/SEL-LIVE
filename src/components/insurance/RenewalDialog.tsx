@@ -17,7 +17,7 @@ import {
   policyFrequency,
   toDate,
 } from '@/lib/insurance';
-import { completeTasksForDue, PERSONAL_POLICIES, uploadInsuranceFiles } from '@/lib/insurance-service';
+import { completeTasksForDue, logInsurance, PERSONAL_POLICIES, uploadInsuranceFiles } from '@/lib/insurance-service';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -203,6 +203,9 @@ export function RenewalDialog({ isOpen, onOpenChange, policy, onSuccess, payment
 
       await completeTasksForDue(policy.id, instalment, user, `Premium of ${formatInr(paid)} paid on ${formatDay(paymentDate)} (${paymentMode}).`)
         .catch((e) => console.warn('Payment saved, but its task could not be closed:', e));
+      await logInsurance(user, 'Record Premium Payment', { id: policy.id, ref: policy.policy_no }, {
+        insuredPerson: policy.insured_person, instalmentDue: formatDay(instalment), amount: paid, paidOn: formatDay(paymentDate), mode: paymentMode,
+      });
 
       toast({
         title: 'Payment recorded',

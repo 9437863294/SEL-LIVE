@@ -119,6 +119,8 @@ JOBS=(
   "hr-sla|/api/hr/sla|0 1 * * *"
   # Bill Tracking: follow-ups due, client commitments, overdue high-value bills, retention due.
   "bill-tracking-reminders|/api/bill-tracking/reminders|0 8 * * *"
+  # Insurance: premiums, project renewals and licences falling due, and the tasks for them.
+  "insurance-reminders|/api/insurance/reminders|30 8 * * *"
   # Mail Hub: sync, scheduled sends, reminders, watch renewal, retention (docs/mail-hub.md).
   # Every minute; each tick drains a queue and is safe to overlap.
   "mail-hub-worker|/api/mail-hub/worker|* * * * *"

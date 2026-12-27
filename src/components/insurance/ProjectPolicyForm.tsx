@@ -12,8 +12,8 @@ import { useAuth } from '@/components/auth/AuthProvider';
 import { useToast } from '@/hooks/use-toast';
 import { actorFromUser, withCreateAudit, withUpdateAudit } from '@/lib/audit-fields';
 import type { Attachment, InsuranceCompany, InsuredAsset, PolicyCategory, ProjectInsurancePolicy } from '@/lib/types';
-import { coverEndDate, formatDay, PROJECT_LIFECYCLE, toDate } from '@/lib/insurance';
-import { findDuplicatePolicy, PROJECT_POLICIES, uploadInsuranceFiles } from '@/lib/insurance-service';
+import { coverEndDate, dayKey, formatDay, isProjectTracked, projectPeriodMonths, PROJECT_LIFECYCLE, toDate } from '@/lib/insurance';
+import { completeAllTasks, findDuplicatePolicy, logInsurance, PROJECT_POLICIES, uploadInsuranceFiles } from '@/lib/insurance-service';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
@@ -41,6 +41,19 @@ const schema = z
   .refine((v) => v.tenure_years > 0 || v.tenure_months > 0, { path: ['tenure_years'], message: 'Enter the policy period' });
 
 type FormValues = z.infer<typeof schema>;
+
+/**
+ * The period an existing policy opens with. A row without one is given the period its dates describe,
+ * but only when that lands on its recorded end: otherwise saving a remark would move the end date.
+ */
+function periodOf(policy: ProjectInsurancePolicy): { years: number; months: number } {
+  if (policy.tenure_years || policy.tenure_months) return { years: policy.tenure_years || 0, months: policy.tenure_months || 0 };
+  const total = projectPeriodMonths(policy);
+  const start = toDate(policy.insurance_start_date);
+  const end = toDate(policy.insured_until);
+  const worked = start ? coverEndDate(start, 0, total) : null;
+  return worked && end && dayKey(worked) === dayKey(end) ? { years: Math.floor(total / 12), months: total % 12 } : { years: 0, months: 0 };
+}
 
 interface Props {
   policy?: ProjectInsurancePolicy;
@@ -73,8 +86,8 @@ export function ProjectPolicyForm({ policy, defaultAssetId }: Props) {
           premium: policy.premium || 0,
           sum_insured: policy.sum_insured || 0,
           insurance_start_date: toDate(policy.insurance_start_date) ?? undefined,
-          tenure_years: policy.tenure_years || 0,
-          tenure_months: policy.tenure_months || 0,
+          tenure_years: periodOf(policy).years,
+          tenure_months: periodOf(policy).months,
           status: policy.status || 'Active',
           broker_name: policy.broker_name || '',
           remarks: policy.remarks || '',
@@ -125,7 +138,7 @@ export function ProjectPolicyForm({ policy, defaultAssetId }: Props) {
 
   const onSubmit = async (data: FormValues) => {
     const actor = actorFromUser(user);
-    if (!actor) {
+    if (!user || !actor) {
       toast({ title: 'Not signed in', description: 'Sign in again to save.', variant: 'destructive' });
       return;
     }
@@ -162,12 +175,23 @@ export function ProjectPolicyForm({ policy, defaultAssetId }: Props) {
       };
       if (policy) {
         await updateDoc(ref, { ...record, ...withUpdateAudit(actor) });
+        // A task raised for a date the policy no longer has would be chased for nothing.
+        const oldEnd = toDate(policy.insured_until);
+        const moved = !!oldEnd && !!insuredUntil && dayKey(oldEnd) !== dayKey(insuredUntil);
+        if (!isProjectTracked(record) || moved) {
+          const note = moved ? `Cover dates corrected; it now runs to ${formatDay(insuredUntil)}.` : `Policy marked ${record.status === 'Close' ? 'Closed' : record.status}.`;
+          await completeAllTasks(policy.id, user, note).catch((e) => console.warn('Policy saved, but its tasks could not be closed:', e));
+        }
         toast({ title: 'Policy updated', description: `${record.policy_no} has been saved.` });
       } else {
         await setDoc(ref, { ...record, ...withCreateAudit(actor) });
         toast({ title: 'Policy added', description: `${record.policy_no} is now being tracked.` });
       }
-      router.push(`/insurance/project/${asset.id}`);
+      await logInsurance(user, policy ? 'Update Project Policy' : 'Add Project Policy', { id: ref.id, ref: record.policy_no }, {
+        asset: asset.name, category: record.policy_category, insurer: record.insurance_company, premium: record.premium, sumInsured: record.sum_insured,
+        coverUntil: formatDay(insuredUntil), status: record.status,
+      });
+      router.push(`/insurance/project/policy/${ref.id}`);
     } catch (error) {
       console.error('Error saving project policy:', error);
       toast({ title: 'Error', description: 'Failed to save the policy.', variant: 'destructive' });
@@ -177,7 +201,7 @@ export function ProjectPolicyForm({ policy, defaultAssetId }: Props) {
   };
 
   const submit = form.handleSubmit(onSubmit);
-  const backHref = policy ? `/insurance/project/${policy.assetId}` : defaultAssetId ? `/insurance/project/${defaultAssetId}` : '/insurance/project';
+  const backHref = policy ? `/insurance/project/policy/${policy.id}` : defaultAssetId ? `/insurance/project/${defaultAssetId}` : '/insurance/project';
 
   return (
     <div className="w-full space-y-4">

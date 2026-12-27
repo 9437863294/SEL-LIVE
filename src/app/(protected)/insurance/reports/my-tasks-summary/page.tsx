@@ -8,6 +8,7 @@ import { db } from '@/lib/firebase';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import type { ActionLog, InsuranceTask, Project, User, WorkflowStep } from '@/lib/types';
 import { withDesignations } from '@/lib/people-directory-client';
+import { FINISHING_ACTIONS } from '@/lib/insurance-tasks';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -69,7 +70,8 @@ export default function MyTasksSummaryPage() {
     if (filters.month !== 'all') items = items.filter((t) => (t.createdAt.toDate().getMonth() + 1).toString() === filters.month);
     if (filters.project !== 'all') items = items.filter((t) => t.projectId === filters.project);
     if (filters.applicant !== 'all') {
-      items = items.filter((t) => t.history?.length > 1 && t.history[1].userId === filters.applicant);
+      // Anybody who acted on the task. Only its second entry used to count, so most people found nothing.
+      items = items.filter((t) => t.history?.some((h) => h.userId === filters.applicant));
     }
     setFilteredTasks(items);
   }, [filters, allTasks]);
@@ -87,7 +89,7 @@ export default function MyTasksSummaryPage() {
     const report: StepReport = {};
     const userMap = new Map(users.map((u) => [u.id, u.name]));
     workflow.steps.forEach((s) => { report[s.name] = {}; });
-    const isCompletion = (a: string) => ['approve', 'complete', 'verified'].includes(a.toLowerCase());
+    const isCompletion = (a: string) => FINISHING_ACTIONS.includes(a);
 
     filteredTasks.forEach((task) => {
       const history: ActionLog[] = (task as any).history || [];
@@ -109,7 +111,7 @@ export default function MyTasksSummaryPage() {
   const yearOpts = useMemo(() => [...new Set(allTasks.map((t) => t.createdAt.toDate().getFullYear().toString()))].sort((a, b) => Number(b) - Number(a)), [allTasks]);
   const monthOpts = Array.from({ length: 12 }, (_, i) => ({ value: (i + 1).toString(), label: new Date(0, i).toLocaleString('default', { month: 'long' }) }));
   const projectOpts = useMemo(() => projects.filter((p) => allTasks.some((t) => t.projectId === p.id)), [projects, allTasks]);
-  const applicantOpts = useMemo(() => users.filter((u) => allTasks.some((t) => t.history?.length > 1 && t.history[1].userId === u.id)), [users, allTasks]);
+  const applicantOpts = useMemo(() => users.filter((u) => allTasks.some((t) => t.history?.some((h) => h.userId === u.id))), [users, allTasks]);
 
   const setFilter = (k: string, v: string) => setFilters((p) => ({ ...p, [k]: v }));
 
@@ -154,7 +156,7 @@ export default function MyTasksSummaryPage() {
           { key: 'year',      placeholder: 'All Years',      opts: yearOpts.map((y) => ({ value: y, label: y })) },
           { key: 'month',     placeholder: 'All Months',     opts: monthOpts },
           { key: 'project',   placeholder: 'All Projects',   opts: projectOpts.map((p) => ({ value: p.id, label: p.projectName })) },
-          { key: 'applicant', placeholder: 'All Applicants', opts: applicantOpts.map((u) => ({ value: u.id, label: u.name })) },
+          { key: 'applicant', placeholder: 'All People', opts: applicantOpts.map((u) => ({ value: u.id, label: u.name })) },
         ].map(({ key, placeholder, opts }) => (
           <Select key={key} value={filters[key as keyof typeof filters]} onValueChange={(v) => setFilter(key, v)}>
             <SelectTrigger><SelectValue placeholder={placeholder} /></SelectTrigger>

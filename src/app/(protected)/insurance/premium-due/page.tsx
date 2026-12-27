@@ -17,6 +17,8 @@ import {
   isPersonalInForce,
   personalNextDue,
   personalPolicyState,
+  personalStateLabel,
+  policyCoverType,
   policyFrequency,
   relativeDays,
   type DueState,
@@ -33,6 +35,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { TableCard } from '@/components/shared/table-card';
 import { FilterBar } from '@/components/shared/filter-bar';
 import { StatusBadge, type StatusTone } from '@/components/shared/status-badge';
+import { CoverRenewalDialog } from '@/components/insurance/CoverRenewalDialog';
 import { RenewalDialog } from '@/components/insurance/RenewalDialog';
 import { AccessDenied } from '@/components/insurance/insurance-ui';
 import { cn } from '@/lib/utils';
@@ -45,7 +48,11 @@ const STATE_META: Record<DueState, { label: string; tone: StatusTone; text: stri
 };
 const ORDER: Record<DueState, number> = { lapsed: 0, grace: 1, 'due-soon': 2, upcoming: 3 };
 
-type Row = InsurancePolicy & { _due: Date; _state: DueState; _grace: number };
+/** Renewable cover (health, motor, fire) is renewed for a new period; a life premium is only paid. */
+type Row = InsurancePolicy & { _due: Date; _state: DueState; _grace: number; _renewable: boolean };
+
+/** What the policy's own page calls this state: renewable cover is Renewal Due and Expired, never Lapsed. */
+const stateLabel = (p: Row) => (p._state === 'upcoming' ? STATE_META.upcoming.label : personalStateLabel(p._state, p._renewable));
 
 export default function PremiumDuePage() {
   const { toast } = useToast();
@@ -90,7 +97,7 @@ export default function PremiumDuePage() {
       const due = personalNextDue(p);
       if (!due || !isPersonalInForce(p) || personalPolicyState(p, now) === 'matured') return [];
       const grace = graceDays(policyFrequency(p), p.grace_period_days);
-      return [{ ...p, _due: due, _grace: grace, _state: dueState(due, now, grace) }];
+      return [{ ...p, _due: due, _grace: grace, _state: dueState(due, now, grace), _renewable: policyCoverType(p) === 'renewal' }];
     });
   }, [policies]);
 
@@ -131,7 +138,7 @@ export default function PremiumDuePage() {
       Premium: p.premium || 0,
       'Due Date': formatDay(p._due),
       'Grace Until': formatDay(new Date(p._due.getTime() + p._grace * 86_400_000)),
-      Status: STATE_META[p._state].label,
+      Status: stateLabel(p),
       'Auto Debit': p.auto_debit ? 'Yes' : 'No',
     })));
 
@@ -168,7 +175,7 @@ export default function PremiumDuePage() {
       <Card className="overflow-hidden border-border/60">
         <CardContent className="grid grid-cols-2 gap-2 p-3 sm:grid-cols-5">
           {([
-            { label: 'Lapsed',    value: stats.lapsed,   key: 'lapsed',   color: 'text-red-600' },
+            { label: 'Lapsed / Expired', value: stats.lapsed,   key: 'lapsed',   color: 'text-red-600' },
             { label: 'In Grace',  value: stats.grace,    key: 'grace',    color: 'text-orange-600' },
             { label: 'Due in 30d', value: stats.dueSoon, key: 'due-soon', color: 'text-amber-600' },
             { label: 'Upcoming',  value: stats.upcoming, key: 'upcoming', color: 'text-slate-600' },
@@ -230,7 +237,7 @@ export default function PremiumDuePage() {
                 <CardContent className="space-y-2 p-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0"><p className="truncate text-sm font-semibold">{policy.insured_person}</p><p className="truncate font-mono text-xs text-muted-foreground">{policy.policy_no}</p></div>
-                    <StatusBadge status={meta.label} tone={meta.tone} className="shrink-0" />
+                    <StatusBadge status={stateLabel(policy)} tone={meta.tone} className="shrink-0" />
                   </div>
                   <div className="grid grid-cols-2 gap-1 text-xs">
                     <div className="min-w-0 truncate"><span className="text-muted-foreground">Company: </span>{policy.insurance_company}</div>
@@ -239,7 +246,7 @@ export default function PremiumDuePage() {
                   </div>
                   {canRenew && (
                     <Button size="sm" className="h-8 w-full gap-1.5" onClick={(e) => { e.stopPropagation(); openRenew(policy); }}>
-                      <RotateCw className="h-3.5 w-3.5" /> Record Payment
+                      <RotateCw className="h-3.5 w-3.5" /> {policy._renewable ? 'Renew Policy' : 'Record Payment'}
                     </Button>
                   )}
                 </CardContent>
@@ -284,7 +291,7 @@ export default function PremiumDuePage() {
                       <p className="text-[11px] text-muted-foreground">{relativeDays(policy._due)}</p>
                     </div>
                   </TableCell>
-                  <TableCell><StatusBadge status={meta.label} tone={meta.tone} /></TableCell>
+                  <TableCell><StatusBadge status={stateLabel(policy)} tone={meta.tone} /></TableCell>
                   {canRenew && (
                     <TableCell className="text-right">
                       <Button
@@ -293,7 +300,7 @@ export default function PremiumDuePage() {
                         className={cn('h-7 gap-1 text-xs', urgent && 'bg-amber-500 text-white hover:bg-amber-600')}
                         onClick={(e) => { e.stopPropagation(); openRenew(policy); }}
                       >
-                        <RotateCw className="h-3 w-3" /> {urgent ? 'Pay' : 'Pay early'}
+                        <RotateCw className="h-3 w-3" /> {policy._renewable ? (urgent ? 'Renew' : 'Renew early') : urgent ? 'Pay' : 'Pay early'}
                       </Button>
                     </TableCell>
                   )}
@@ -304,9 +311,13 @@ export default function PremiumDuePage() {
         </Table>
       </TableCard>
 
-      {selectedPolicy && canRenew && (
+      {/* Paying a renewable policy through the premium dialog moved its due date a year on but left its
+          cover period, number and sum insured as they were. */}
+      {selectedPolicy && canRenew && (policyCoverType(selectedPolicy) === 'renewal' ? (
+        <CoverRenewalDialog isOpen={isRenewOpen} onOpenChange={setIsRenewOpen} policy={selectedPolicy} onSuccess={fetchPolicies} />
+      ) : (
         <RenewalDialog isOpen={isRenewOpen} onOpenChange={setIsRenewOpen} policy={selectedPolicy} onSuccess={fetchPolicies} />
-      )}
+      ))}
     </div>
   );
 }

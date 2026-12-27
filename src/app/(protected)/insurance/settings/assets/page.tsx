@@ -12,7 +12,7 @@ import { Label } from '@/components/ui/label';
 import { useToast } from '@/hooks/use-toast';
 import { db } from '@/lib/firebase';
 import { collection, getDocs, addDoc, doc, updateDoc, deleteDoc } from 'firebase/firestore';
-import { countPolicyReferences } from '@/lib/insurance-service';
+import { countPolicyReferences, renameOnPolicies } from '@/lib/insurance-service';
 import type { InsuredAsset, Project } from '@/lib/types';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogTrigger } from '@/components/ui/alert-dialog';
@@ -101,8 +101,16 @@ export default function ManageAssetsPage() {
         toast({ title: 'Validation Error', description: 'Please fill in the required fields for the selected asset type.', variant: 'destructive' });
         return;
     }
+    // The same project or property twice would split its policies between two registers.
+    const twin = assets.find((a) => a.id !== editingId && a.type === formData.type && (isProject
+        ? a.projectId === formData.projectId
+        : a.name.trim().toLowerCase() === formData.name.trim().toLowerCase()));
+    if (twin) {
+        toast({ title: 'Duplicate', description: `${getAssetName(twin)} is already in the list.`, variant: 'destructive' });
+        return;
+    }
 
-    const dataToSave = { ...formData };
+    const dataToSave = { ...formData, name: formData.name.trim() };
     if (isProject) {
         const selectedProject = projects.find(p => p.id === formData.projectId);
         dataToSave.name = selectedProject?.projectName || 'Unknown Project';
@@ -115,7 +123,12 @@ export default function ManageAssetsPage() {
     try {
       if (dialogMode === 'edit' && editingId) {
         await updateDoc(doc(db, 'insuredAssets', editingId), dataToSave);
-        toast({ title: 'Success', description: 'Asset updated.' });
+        // Policies carry the asset's name and type beside its id, so a change has to follow through to them.
+        const previous = assets.find((a) => a.id === editingId);
+        const changed = previous && (previous.name !== dataToSave.name || previous.type !== dataToSave.type);
+        const { renamed, refused } = changed ? await renameOnPolicies('assetId', editingId, { assetName: dataToSave.name, assetType: dataToSave.type }) : { renamed: 0, refused: [] };
+        const moved = [renamed && `${renamed} record${renamed === 1 ? '' : 's'} renamed with it`, refused.length && `the ${refused.join(' and ')} records keep the old name, because you may not edit them`].filter(Boolean).join('; ');
+        toast({ title: 'Success', description: moved ? `Asset updated; ${moved}.` : 'Asset updated.' });
       } else {
         await addDoc(collection(db, 'insuredAssets'), dataToSave);
         toast({ title: 'Success', description: 'New asset added.' });

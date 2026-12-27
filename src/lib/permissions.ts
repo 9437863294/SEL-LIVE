@@ -604,6 +604,8 @@ export const permissionModules = {
       "View History",
       "Mark as Not Required",
     ],
+    // Labour licence, BOCW, factory licence, fire NOC and other registrations.
+    Licences: ["View", "Add", "Edit", "Delete", "Renew", "View History"],
     "Premium Due": ["View"],
     "Maturity Due": ["View"],
     "My Tasks": ["View"],
@@ -614,6 +616,7 @@ export const permissionModules = {
     "Settings.Companies": ["View", "Add", "Edit", "Delete"],
     "Settings.Categories": ["View", "Add", "Edit", "Delete"],
     "Settings.Assets": ["View", "Add", "Edit", "Delete"],
+    "Settings.Licence Types": ["View", "Add", "Edit", "Delete"],
   },
   Employee: {
     "View Module": [],

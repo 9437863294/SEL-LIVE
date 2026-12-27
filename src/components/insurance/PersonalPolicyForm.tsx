@@ -32,6 +32,7 @@ import {
   multiYearFrequency,
   NOMINEE_RELATIONSHIPS,
   PERSONAL_LIFECYCLE,
+  personalNextDue,
   policyCoverType,
   PREMIUM_FREQUENCIES,
   premiumSchedule,
@@ -40,7 +41,7 @@ import {
   toDate,
   type PremiumFrequency,
 } from '@/lib/insurance';
-import { findDuplicatePolicy, PERSONAL_POLICIES, uploadInsuranceFiles } from '@/lib/insurance-service';
+import { completeAllTasks, findDuplicatePolicy, logInsurance, PERSONAL_POLICIES, uploadInsuranceFiles } from '@/lib/insurance-service';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
@@ -288,7 +289,7 @@ export function PersonalPolicyForm({ policy }: Props) {
 
   const onSubmit = async (data: FormValues) => {
     const actor = actorFromUser(user);
-    if (!actor) {
+    if (!user || !actor) {
       toast({ title: 'Not signed in', description: 'Sign in again to save.', variant: 'destructive' });
       return;
     }
@@ -353,13 +354,23 @@ export function PersonalPolicyForm({ policy }: Props) {
 
       if (policy) {
         await updateDoc(ref, { ...record, ...withUpdateAudit(actor) });
+        // A task raised for a due date the policy no longer has would be chased for nothing.
+        const oldDue = personalNextDue(policy);
+        const newDue = toDate(record.due_date);
+        const moved = !!oldDue && (!newDue || dayKey(oldDue) !== dayKey(newDue));
+        if (!isActive || moved) {
+          const note = !isActive ? `Policy marked ${record.status}.` : newDue ? `Due date corrected to ${formatDay(newDue)}.` : 'No premium is due any more.';
+          await completeAllTasks(policy.id, user, note).catch((e) => console.warn('Policy saved, but its tasks could not be closed:', e));
+        }
         toast({ title: 'Policy updated', description: `${record.policy_no} has been saved.` });
-        router.push(`/insurance/personal/${policy.id}`);
       } else {
         await setDoc(ref, { ...record, ...withCreateAudit(actor) });
         toast({ title: 'Policy added', description: `${record.policy_no} is now being tracked.` });
-        router.push(`/insurance/personal/${ref.id}`);
       }
+      await logInsurance(user, policy ? 'Update Personal Policy' : 'Add Personal Policy', { id: ref.id, ref: record.policy_no }, {
+        insuredPerson: record.insured_person, category: record.policy_category, insurer: record.insurance_company, premium: record.premium, status: record.status,
+      });
+      router.push(`/insurance/personal/${ref.id}`);
     } catch (error) {
       console.error('Error saving policy:', error);
       toast({ title: 'Error', description: 'Failed to save the policy.', variant: 'destructive' });
@@ -434,7 +445,7 @@ export function PersonalPolicyForm({ policy }: Props) {
               )} />
               <FormField control={form.control} name="cover_type" render={({ field }) => (
                 <FormItem>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex h-6 items-center gap-1.5">
                     <FormLabel>Policy Type</FormLabel>
                     <InfoTip label="About policy type">
                       Renewable cover (health, motor, travel) runs one policy period at a time and is renewed when it ends — it has no
@@ -548,7 +559,7 @@ export function PersonalPolicyForm({ policy }: Props) {
               )} />
               <FormField control={form.control} name="grace_period_days" render={({ field }) => (
                 <FormItem>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex h-6 items-center gap-1.5">
                     <FormLabel>Renewal Grace (days)</FormLabel>
                     <InfoTip label="About renewal grace">
                       Days after expiry in which the insurer still accepts the renewal without breaking continuity. Leave blank for the
