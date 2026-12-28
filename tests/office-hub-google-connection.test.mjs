@@ -307,6 +307,33 @@ test('a copy that connects while another is disconnecting keeps its connection',
   assert.equal(await (await local.restarted()).use(), 'access-for-local');
 });
 
+test('Google’s answer returns the person to the site, not to the server’s own address', async () => {
+  // On the live server a request arrives addressed to the container, which no browser can open.
+  const before = process.env.APP_BASE_URL;
+  delete process.env.NEXT_PUBLIC_APP_URL;
+  process.env.APP_BASE_URL = 'https://seltech.store';
+  try {
+    const live = await copyOfTheApp({ client: 'live', key: keyOf('a') });
+    await live.status(); // sets this copy's client and key
+
+    const server = await import('../src/lib/office-hub-google-server.ts');
+    const { GET } = await import('../src/app/api/office-hub/google/callback/route.ts');
+    const state = new URL(server.googleAuthorizeUrl({ userId: USER, returnTo: '/office-hub/settings' })).searchParams.get('state');
+    const come = async (query) => new URL((await GET(new Request(`https://0.0.0.0:8080/api/office-hub/google/callback?${query}`))).headers.get('location'));
+
+    const connected = await come(new URLSearchParams({ state, code: 'code' }));
+    assert.equal(connected.origin + connected.pathname, 'https://seltech.store/office-hub/settings');
+    assert.equal(connected.searchParams.get('google'), 'connected');
+
+    const refused = await come('state=forged');
+    assert.equal(refused.origin, 'https://seltech.store');
+    assert.equal(refused.searchParams.get('google'), 'invalid-state');
+  } finally {
+    if (before === undefined) delete process.env.APP_BASE_URL;
+    else process.env.APP_BASE_URL = before;
+  }
+});
+
 test('disconnecting the only copy removes the record, an older one included', async () => {
   const live = await copyOfTheApp({ client: 'live', key: keyOf('a') });
   await live.connect();

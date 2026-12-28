@@ -23,7 +23,7 @@ const STUBS = {
   'server-only': 'export {};',
   'next/server': `
     export function after(task) { (globalThis.__after ??= []).push(task); }
-    export const NextResponse = { json: (body, init) => new Response(JSON.stringify(body), { status: init?.status ?? 200, headers: { 'content-type': 'application/json' } }) };
+    export const NextResponse = { json: (body, init) => new Response(JSON.stringify(body), { status: init?.status ?? 200, headers: { 'content-type': 'application/json' } }), redirect: (url, init) => new Response(null, { status: init?.status ?? 307, headers: { location: String(url) } }) };
   `,
   'firebase-admin/firestore': `export { FieldValue, Timestamp } from ${JSON.stringify(fakeFirestore)};`,
   '@/lib/firebase-admin': `

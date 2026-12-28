@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 
 import {
   GoogleConfigError,
+  appBaseUrl,
   completeGoogleConnection,
   googleServerConfig,
   verifySignedState,
@@ -49,7 +50,7 @@ export async function GET(request: Request) {
     config = googleServerConfig();
   } catch (error) {
     if (error instanceof GoogleConfigError) {
-      return redirectBack(request, FALLBACK, { google: 'unconfigured' });
+      return redirectBack(FALLBACK, { google: 'unconfigured' });
     }
     throw error;
   }
@@ -58,7 +59,7 @@ export async function GET(request: Request) {
   if (!verified.ok) {
     // The state is what identifies the user, so a bad one cannot be redirected "back" to anywhere
     // they chose — only to the default page, with the reason.
-    return redirectBack(request, FALLBACK, { google: 'invalid-state', message: verified.reason });
+    return redirectBack(FALLBACK, { google: 'invalid-state', message: verified.reason });
   }
 
   const returnTo = safeReturnTo(verified.state.returnTo, FALLBACK);
@@ -66,7 +67,7 @@ export async function GET(request: Request) {
   // The user pressed Cancel, or Google refused. Not an error worth logging.
   const denied = params.get('error');
   if (denied) {
-    return redirectBack(request, returnTo, {
+    return redirectBack(returnTo, {
       google: 'denied',
       message:
         denied === 'access_denied'
@@ -77,34 +78,37 @@ export async function GET(request: Request) {
 
   const code = params.get('code');
   if (!code) {
-    return redirectBack(request, returnTo, { google: 'denied', message: 'Google did not return an authorization code.' });
+    return redirectBack(returnTo, { google: 'denied', message: 'Google did not return an authorization code.' });
   }
 
   try {
     const result = await completeGoogleConnection({ code, userId: verified.state.userId });
 
     return result.ok
-      ? redirectBack(request, returnTo, { google: 'connected', account: result.googleEmail ?? '' })
-      : redirectBack(request, returnTo, { google: 'failed', message: result.error });
+      ? redirectBack(returnTo, { google: 'connected', account: result.googleEmail ?? '' })
+      : redirectBack(returnTo, { google: 'failed', message: result.error });
   } catch (error) {
     if (error instanceof GoogleConfigError) {
       console.error('[office-hub] Google callback blocked by configuration:', error.detail);
-      return redirectBack(request, returnTo, { google: 'unconfigured', message: error.message });
+      return redirectBack(returnTo, { google: 'unconfigured', message: error.message });
     }
     console.error('[office-hub] Google callback failed', error);
-    return redirectBack(request, returnTo, {
+    return redirectBack(returnTo, {
       google: 'failed',
       message: 'The Google connection could not be completed.',
     });
   }
 }
 
+/**
+ * Back to a page of the application, at its public address. Not the request's own: on the live
+ * server that is the container's (`0.0.0.0:8080`), which no browser can open.
+ */
 function redirectBack(
-  request: Request,
   path: string,
   query: Record<string, string | undefined>,
 ): NextResponse {
-  const target = new URL(path, new URL(request.url).origin);
+  const target = new URL(path, appBaseUrl());
   for (const [key, value] of Object.entries(query)) {
     if (value) target.searchParams.set(key, value);
   }
