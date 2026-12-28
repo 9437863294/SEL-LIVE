@@ -110,7 +110,7 @@ export function PrivacyPolicyView({ company }: { company: CareersPublicCompany }
             </Text>
             <Text>
               <b>Reporting copy.</b> We keep a separate copy of the SEL Live database for reporting, which can include the
-              information above. Only the people who manage that database can open it. Information deleted from SEL Live can
+              information above. Only people given a login to that database can open it. Information deleted from SEL Live can
               stay in that copy until it is removed there. To have yours removed, contact us.
             </Text>
             <Text>

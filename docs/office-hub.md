@@ -587,6 +587,9 @@ nobody signed in and no Google credentials needed, which per-user OAuth could no
   "Google hasn't verified this app" page when connecting. A connection made during "Testing" keeps
   its seven-day end, so everyone reconnects once after the change.
 * A local copy with its own Google client has its own project: do the same there.
+* On the **Branding** page, the privacy policy link is `https://your-host/privacy`
+  (`src/components/legal/privacy-policy.tsx`), not the home page. The Terms of Service link is
+  optional; leave it empty. Google's branding verification is only needed for an External app.
 * Create credentials → **OAuth client ID** → **Web application**.
 * Add an authorised redirect URI of `https://your-host/api/office-hub/google/callback`. It must
   match **exactly**, including the scheme and any trailing slash; a mismatch fails at the token
