@@ -129,6 +129,14 @@ export function GoogleSharedAccountCard({ canEditSettings }: { canEditSettings: 
   );
 }
 
+function readableDate(iso: string | null): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime())
+    ? null
+    : date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
 export function GoogleMeetPanel({ showAdministratorDetail }: { showAdministratorDetail?: boolean }) {
   const { status, isLoading, reload, connect, disconnect, isBusy } = useGoogleMeetStatus();
   const [outcome, setOutcome] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
@@ -156,13 +164,8 @@ export function GoogleMeetPanel({ showAdministratorDetail }: { showAdministrator
     reload();
   }, [reload]);
 
-  const connectedSince = useMemo(() => {
-    if (!status.connection.connectedAt) return null;
-    const date = new Date(status.connection.connectedAt);
-    return Number.isNaN(date.getTime())
-      ? null
-      : date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
-  }, [status.connection.connectedAt]);
+  const connectedSince = useMemo(() => readableDate(status.connection.connectedAt), [status.connection.connectedAt]);
+  const endsOn = useMemo(() => readableDate(status.connection.expiresAt), [status.connection.expiresAt]);
 
   return (
     <OfficeHubSection
@@ -280,6 +283,29 @@ export function GoogleMeetPanel({ showAdministratorDetail }: { showAdministrator
             </div>
 
             {/*
+              Google normally gives a connection no end date. When it does, the cause is the Google
+              project, not this person, so reconnecting alone only starts another seven days.
+            */}
+            {endsOn && (
+              <div className="rounded-md border border-amber-200 bg-amber-50 p-3">
+                <p className="flex items-center gap-1.5 text-xs font-medium text-amber-900">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                  Google will end this connection on {endsOn}
+                </p>
+                <p className="mt-1 text-[11px] leading-relaxed text-amber-800">
+                  This usually happens while the Google project behind Office Hub is still in
+                  “Testing”: every connection stops after 7 days. An administrator should change it to
+                  “Internal” or “In production” in Google Cloud. Reconnect once after that, and the
+                  connection stays.
+                </p>
+                <Button type="button" size="sm" className="mt-2 gap-1.5 text-xs" onClick={() => void connect()} disabled={isBusy}>
+                  {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <Video className="h-3.5 w-3.5" aria-hidden />}
+                  Reconnect Google
+                </Button>
+              </div>
+            )}
+
+            {/*
               A connection made before Office Hub asked for Meet settings still creates links, so it
               is not "unhealthy" — but it cannot set who may join, and every online meeting would
               warn about it. One reconnect fixes that, so it is offered here, where the warning points.
@@ -332,7 +358,7 @@ export function GoogleMeetPanel({ showAdministratorDetail }: { showAdministrator
             </p>
             <p className="mt-1 text-[11px] leading-relaxed text-destructive/90">
               {status.connection.reauthReason ??
-                'This usually means access was revoked, a password changed, or the connection went unused for six months.'}
+                'Google Calendar permission was not granted. Reconnect Google and allow Office Hub to manage calendar events.'}
             </p>
             <Button type="button" size="sm" className="mt-2 gap-1.5 text-xs" onClick={() => void connect()} disabled={isBusy}>
               {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <Video className="h-3.5 w-3.5" aria-hidden />}

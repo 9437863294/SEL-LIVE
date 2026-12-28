@@ -579,9 +579,14 @@ nobody signed in and no Google credentials needed, which per-user OAuth could no
 * Enable the **Google Meet REST API** too. It is what sets who may join a Meet (`spaces.patch`,
   `config.accessType`). Without it meetings still get links, and the organizer is warned that Meet
   is using Google's default access.
-* Configure the OAuth consent screen. **Internal** is the right user type for a Workspace
-  organisation — it needs no Google verification review. **External** works but stays in "Testing"
-  until verified, which caps it at 100 users and expires refresh tokens after seven days.
+* Configure the OAuth consent screen (Google Auth Platform → **Audience**). **Internal** is the right
+  user type for a Workspace organisation — it needs no Google verification review, but the Google
+  project must belong to that organisation and only its accounts can connect. **External** works
+  too, but press **Publish app** so its status is "In production": while it is "Testing", Google
+  ends **every connection after seven days**. An app that is published but not verified shows a
+  "Google hasn't verified this app" page when connecting. A connection made during "Testing" keeps
+  its seven-day end, so everyone reconnects once after the change.
+* A local copy with its own Google client has its own project: do the same there.
 * Create credentials → **OAuth client ID** → **Web application**.
 * Add an authorised redirect URI of `https://your-host/api/office-hub/google/callback`. It must
   match **exactly**, including the scheme and any trailing slash; a mismatch fails at the token
@@ -620,7 +625,7 @@ owns the meeting's event (only it can change or remove that event); the organize
 account of whoever scheduled it for them; the shared office account (`resolveGoogleActingUser`).
 Only your *own* account can be shared — the route takes no user id — so an administrator cannot
 hand out a colleague's Google access. It is marked `sharedForOffice` on that connection document,
-and disconnecting ends the sharing. Meetings made with the office account sit on *its* Google
+and disconnecting where it was shared ends the sharing. Meetings made with the office account sit on *its* Google
 Calendar and it is the Meet host, so it is the account that admits anyone who asks to join a
 "only invited" meeting.
 
@@ -645,12 +650,35 @@ application with more than it needs.
 | Concern | What is done |
 | --- | --- |
 | Client secret reaching the browser | `office-hub-google-server.ts` is `import 'server-only'`, so a client-side import is a build error rather than a leak. |
-| Refresh tokens at rest | Sealed with **AES-256-GCM** under `OFFICE_HUB_GOOGLE_TOKEN_KEY`, with a fresh 12-byte nonce per seal. A refresh token is a standing grant that does not expire on its own, so a database export must not be a set of live grants. |
+| Refresh tokens at rest | Sealed with **AES-256-GCM** under `OFFICE_HUB_GOOGLE_TOKEN_KEY`, with a fresh 12-byte nonce per seal. A refresh token is a standing grant that does not normally expire, so a database export must not be a set of live grants. |
 | A missing encryption key | Connecting **fails**, with an operator-readable error naming the variable. It does not fall back to plaintext. |
 | Token exfiltration via the client | `firestore.rules` denies **all** client read and write on `officeHubGoogleConnections` — including the owner's own document, which is the only Office Hub collection where that is true. The browser learns its connection state from `GET /api/office-hub/google/status`, a redacted view with no token in it. |
 | CSRF / account binding on the callback | The `state` parameter is HMAC-SHA256 signed with the client secret and verified with a constant-time compare, with a 15-minute lifetime. Without this, an attacker could hand a victim a callback URL carrying the attacker's `code` and the victim's user id, leaving the victim's account creating meetings on the attacker's calendar. |
 | Open redirect on the callback | `safeReturnTo` honours in-application paths only. `//host` is rejected as well as `https://host` — a protocol-relative URL is absolute to a browser. |
 | Reading another user's connection | Impossible by construction: the status route has no `userId` parameter and always acts on the verified token's subject. No permission level changes that. |
+
+### Keeping a connection alive
+
+A connection has no end date of its own. It ends when:
+
+| Cause | What Office Hub does |
+| --- | --- |
+| The Google project is in "Testing" (seven days) | Shows the end date on the Settings card when Google sends one, and names the cause afterwards. The fix is in Google Cloud — see Setup, step 1. |
+| The person removes Office Hub at `myaccount.google.com/permissions`, or does not use it for six months | Asks for a reconnect. |
+| Somebody presses **Disconnect** — in Office Hub, or on a Gmail account in Mail Hub that uses the same Google project | Google ends the whole project's access to that Google account, so both stop. Connect again. |
+| A password change | Nothing. Google ends only connections that carry Gmail scopes, so Office Hub no longer merges in scopes granted elsewhere (`include_granted_scopes=false`). |
+
+**Each copy of the application keeps its own connection** (since 2026-12-28). seltech.store and a
+local copy share one database but can have different Google clients and encryption keys, and a token
+works only with the client it was issued to. Connections are stored under `copies.{copyId}` on the
+person's record, so connecting, failing or disconnecting on one does not touch the other — unless
+both use the same Google project, where Google itself ends both on a Disconnect. A connection made
+before that sits on the record itself, keeps working where it was made, and goes when that copy
+reconnects or disconnects. Changing a server's Google client ID or token key makes it a new copy:
+everyone reconnects there once.
+
+Only a refusal of the *connection* is recorded against it. When Google refuses the *server's* client
+ID or secret, the message says so and every connection stays as it was.
 
 ### What happens when Google fails
 

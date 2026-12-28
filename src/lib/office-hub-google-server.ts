@@ -15,7 +15,7 @@ import 'server-only';
  *     it is read here anyway so there is exactly one place to look.
  *
  *  2. **Refresh tokens are encrypted at rest.** A Google refresh token is a standing grant to read
- *     and write that person's calendar until they revoke it; it does not expire on its own. Storing
+ *     and write that person's calendar until they revoke it; it does not normally expire. Storing
  *     a collection of them in plaintext means a database export is a set of live grants. They are
  *     sealed with AES-256-GCM under `OFFICE_HUB_GOOGLE_TOKEN_KEY`, which lives in the environment
  *     and not in Firestore — so possession of the database is not possession of the tokens.
@@ -46,13 +46,14 @@ import 'server-only';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { FieldValue, type DocumentReference } from 'firebase-admin/firestore';
 
-import { getFirebaseAdminFirestore } from './firebase-admin';
+import { getFirebaseAdminFirestore } from '@/lib/firebase-admin';
 import { OFFICE_HUB_COLLECTIONS, OFFICE_HUB_SETTINGS_DOC_ID } from './office-hub';
 import type { GoogleMeetAccessType, OfficeHubMeeting } from './office-hub-model';
 import {
   DEFAULT_GOOGLE_MEET_SETTINGS,
   DISCONNECTED_GOOGLE_CONNECTION,
   GOOGLE_CALENDAR_API_BASE,
+  GOOGLE_END_DATE_PASSED_MESSAGE,
   GOOGLE_MEET_API_BASE,
   GOOGLE_MEET_SCOPES,
   GOOGLE_OAUTH_REVOKE_ENDPOINT,
@@ -62,8 +63,12 @@ import {
   buildGoogleEventBody,
   conferenceRefusedMessage,
   describeGoogleApiError,
+  describeGoogleTokenError,
   describeMeetAccessError,
   googleConnectionHealth,
+  googleGrantExpiry,
+  googleGrantForCopy,
+  googleGrantHasEnded,
   googleMeetAccessFor,
   googleMeetCode,
   googleOAuthStateExpired,
@@ -79,6 +84,7 @@ import {
   type GoogleConferenceResult,
   type GoogleConnectionView,
   type GoogleEventInput,
+  type GoogleGrantRecord,
   type GoogleOAuthState,
   type GoogleSyncAction,
 } from './office-hub-google';
@@ -92,12 +98,12 @@ export interface GoogleServerConfig {
 }
 
 export class GoogleConfigError extends Error {
-  constructor(
-    message: string,
-    readonly detail: string,
-  ) {
+  readonly detail: string;
+
+  constructor(message: string, detail: string) {
     super(message);
     this.name = 'GoogleConfigError';
+    this.detail = detail;
   }
 }
 
@@ -225,10 +231,10 @@ function unreadableCredentialMessage(stored: { keyFingerprint?: string | null })
   return differentKey
     ? 'This Google connection was made on a copy of Office Hub that uses a different encryption key ' +
         '(for example on seltech.store, while this is a local copy — or the other way round), so this ' +
-        'server cannot read it. Reconnect Google here, or give both copies the same OFFICE_HUB_GOOGLE_TOKEN_KEY.'
+        'server cannot read it. Reconnect Google here; the other copy stays connected.'
     : 'The stored Google credential could not be read on this server — most likely it was connected on ' +
         'another copy of Office Hub (seltech.store or a local one) that uses a different ' +
-        'OFFICE_HUB_GOOGLE_TOKEN_KEY. Reconnect Google here, or give both copies the same key.';
+        'OFFICE_HUB_GOOGLE_TOKEN_KEY. Reconnect Google here; the other copy stays connected.';
 }
 
 function sealRefreshToken(refreshToken: string): SealedToken {
@@ -339,20 +345,40 @@ export function googleAuthorizeUrl(input: {
 
 /* ── the connection store ────────────────────────────────────────────────────────────────────── */
 
-interface StoredConnection {
+type StoredGrant = GoogleGrantRecord<{ toDate?: () => Date }>;
+
+/** The grant fields on the record itself are from before 2026-12-28; see `googleGrantForCopy`. */
+interface StoredConnection extends StoredGrant {
   userId: string;
-  googleEmail: string | null;
-  googleUserId: string | null;
-  refreshTokenCipher: string | null;
-  refreshTokenIv: string | null;
-  refreshTokenTag: string | null;
-  keyVersion?: number | null;
-  /** `tokenKeyFingerprint()` of the key that sealed it; absent on connections made before 11-06. */
-  keyFingerprint?: string | null;
-  scopes?: string[];
-  reauthReason?: string | null;
-  connectedAt?: { toDate?: () => Date } | null;
-  lastUsedAt?: { toDate?: () => Date } | null;
+  copies?: Record<string, StoredGrant> | null;
+  sharedForOffice?: boolean;
+  /** The copy it was shared on, so that disconnecting another copy does not end the sharing. */
+  sharedForOfficeCopy?: string | null;
+}
+
+const EMPTY_GRANT: StoredGrant = {
+  googleEmail: null,
+  googleUserId: null,
+  refreshTokenCipher: null,
+  refreshTokenIv: null,
+  refreshTokenTag: null,
+  keyFingerprint: null,
+  scopes: [],
+  reauthReason: null,
+  connectedAt: null,
+  lastUsedAt: null,
+  expiresAt: null,
+};
+
+const NOT_SHARED = { sharedForOffice: false, sharedForOfficeAt: null, sharedForOfficeCopy: null };
+
+/**
+ * Which copy of the application this server is, for `copies.{copyId}`: the Google client and the
+ * encryption key together, since a token needs both to be usable. A hash, so neither is written out.
+ */
+function googleCopyId(): string {
+  const identity = `${process.env.GOOGLE_OAUTH_CLIENT_ID?.trim() ?? ''}|${tokenKeyFingerprint() ?? ''}`;
+  return `c${createHash('sha256').update(identity).digest('hex').slice(0, 12)}`;
 }
 
 const connectionDoc = (userId: string) =>
@@ -364,6 +390,24 @@ async function readConnection(userId: string): Promise<StoredConnection | null> 
   return { ...(snapshot.data() as StoredConnection), userId };
 }
 
+/**
+ * Record something about this copy's grant, and only while it still holds the token it is about.
+ *
+ * Without that check, a refusal of an old token arriving just after its owner reconnected would mark
+ * the new connection as refused. An older connection is copied into this copy's own place here, so
+ * what this copy learns about it is never written where another copy reads it.
+ */
+async function updateGrant(userId: string, cipher: string, changes: Record<string, unknown>): Promise<void> {
+  const copyId = googleCopyId();
+  await getFirebaseAdminFirestore().runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(connectionDoc(userId));
+    if (!snapshot.exists) return;
+    const grant = googleGrantForCopy(snapshot.data() as StoredConnection, copyId);
+    if (grant.refreshTokenCipher !== cipher) return;
+    transaction.set(connectionDoc(userId), { copies: { [copyId]: { ...grant, ...changes } } }, { merge: true });
+  });
+}
+
 /** The redacted view a screen may have. Built here so no route can serialise the stored document. */
 export async function googleConnectionFor(userId: string): Promise<GoogleConnectionView> {
   if (!googleMeetConfigured()) return DISCONNECTED_GOOGLE_CONNECTION;
@@ -371,7 +415,8 @@ export async function googleConnectionFor(userId: string): Promise<GoogleConnect
   const stored = await readConnection(userId);
   if (!stored) return DISCONNECTED_GOOGLE_CONNECTION;
 
-  const scopes = stored.scopes ?? [];
+  const grant = googleGrantForCopy(stored, googleCopyId());
+  const scopes = grant.scopes ?? [];
 
   /**
    * A token this server cannot decrypt is not a connection, whatever the document says.
@@ -381,11 +426,15 @@ export async function googleConnectionFor(userId: string): Promise<GoogleConnect
    * the shared office account, which could have made the link, was never tried. Decrypting is a
    * local AES call, so checking costs nothing.
    */
-  const unreadable = Boolean(stored.refreshTokenCipher) && openRefreshToken(stored) === null;
-  const reauthReason = unreadable ? unreadableCredentialMessage(stored) : stored.reauthReason ?? null;
+  const unreadable = Boolean(grant.refreshTokenCipher) && openRefreshToken(grant) === null;
+  // Past its end date a connection is over, even before a call to Google has been refused.
+  const reauthReason = unreadable
+    ? unreadableCredentialMessage(grant)
+    : grant.reauthReason ?? (googleGrantHasEnded(grant.expiresAt) ? GOOGLE_END_DATE_PASSED_MESSAGE : null);
 
   const health = googleConnectionHealth({
-    refreshTokenPresent: Boolean(stored.refreshTokenCipher),
+    // A refused connection may have no token of its own here, and still has a reason to show.
+    refreshTokenPresent: Boolean(grant.refreshTokenCipher || grant.reauthReason),
     reauthReason,
     scopes,
   });
@@ -393,9 +442,10 @@ export async function googleConnectionFor(userId: string): Promise<GoogleConnect
   return {
     connected: health === 'connected',
     health,
-    googleEmail: stored.googleEmail ?? null,
-    connectedAt: timestampToIso(stored.connectedAt),
-    lastUsedAt: timestampToIso(stored.lastUsedAt),
+    googleEmail: grant.googleEmail ?? null,
+    connectedAt: timestampToIso(grant.connectedAt),
+    lastUsedAt: timestampToIso(grant.lastUsedAt),
+    expiresAt: grant.expiresAt ?? null,
     reauthReason,
     scopes,
   };
@@ -409,8 +459,8 @@ export async function googleConnectionFor(userId: string): Promise<GoogleConnect
  * Marked on the owner's own connection document (`sharedForOffice`), which only the server can
  * write and only `setSharedGoogleAccount` sets — for the caller's own connection. So an account is
  * shared only because its owner chose to share it: an administrator cannot volunteer somebody
- * else's Google account by editing a settings field. Disconnecting deletes the document, which ends
- * the sharing with it.
+ * else's Google account by editing a settings field. Disconnecting where it was shared ends the
+ * sharing with it.
  */
 export interface SharedGoogleAccountView {
   /** Whether it can create links right now (connected and healthy). */
@@ -462,7 +512,7 @@ export async function setSharedGoogleAccount(input: {
   if (!input.share) {
     const batch = firestore.batch();
     for (const entry of current.docs) {
-      batch.set(entry.ref, { sharedForOffice: false, sharedForOfficeAt: null }, { merge: true });
+      batch.set(entry.ref, NOT_SHARED, { merge: true });
     }
     await batch.commit();
     return { ok: true };
@@ -475,11 +525,16 @@ export async function setSharedGoogleAccount(input: {
 
   const batch = firestore.batch();
   for (const entry of current.docs) {
-    if (entry.id !== input.userId) batch.set(entry.ref, { sharedForOffice: false, sharedForOfficeAt: null }, { merge: true });
+    if (entry.id !== input.userId) batch.set(entry.ref, NOT_SHARED, { merge: true });
   }
   batch.set(
     connectionDoc(input.userId),
-    { sharedForOffice: true, sharedForOfficeAt: FieldValue.serverTimestamp(), sharedByName: input.userName ?? null },
+    {
+      sharedForOffice: true,
+      sharedForOfficeAt: FieldValue.serverTimestamp(),
+      sharedForOfficeCopy: googleCopyId(),
+      sharedByName: input.userName ?? null,
+    },
     { merge: true },
   );
   await batch.commit();
@@ -554,9 +609,40 @@ interface GoogleTokenResponse {
   access_token?: string;
   refresh_token?: string;
   expires_in?: number;
+  /** Present only when Google will end the grant by itself, as it does for a project in Testing. */
+  refresh_token_expires_in?: number;
   scope?: string;
   id_token?: string;
   token_type?: string;
+}
+
+/** Ask Google for an access token with a stored refresh token. */
+async function requestAccessToken(refreshToken: string): Promise<{ response: Response; body: GoogleTokenResponse | null }> {
+  const { clientId, clientSecret } = googleServerConfig();
+  const response = await fetch(GOOGLE_OAUTH_TOKEN_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(refreshTokenBody({ refreshToken, clientId, clientSecret })),
+  });
+  return { response, body: (await response.json().catch(() => null)) as GoogleTokenResponse | null };
+}
+
+/**
+ * Whether the connection on the record itself (made before 2026-12-28) is this copy's to replace or
+ * remove. The record does not say, and Google does: a token works only with the client it was issued
+ * to, and one Google has ended is nobody's. Unsure — Google unreachable — counts as another copy's.
+ */
+async function olderGrantIsOurs(stored: StoredConnection | null): Promise<boolean> {
+  if (!stored?.refreshTokenCipher) return false;
+  if (stored.copies?.[googleCopyId()]?.refreshTokenCipher === stored.refreshTokenCipher) return true;
+  const refreshToken = openRefreshToken(stored);
+  if (!refreshToken) return false;
+  try {
+    const { response, body } = await requestAccessToken(refreshToken);
+    return response.ok || (body as { error?: unknown } | null)?.error === 'invalid_grant';
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -591,7 +677,7 @@ export async function completeGoogleConnection(input: {
   const body = (await response.json().catch(() => null)) as GoogleTokenResponse | null;
 
   if (!response.ok || !body) {
-    const failure = describeGoogleApiError({ status: response.status, body });
+    const failure = describeGoogleTokenError({ status: response.status, body });
     console.error('[office-hub] Google token exchange failed', response.status, failure.reason);
     return { ok: false, error: failure.message };
   }
@@ -611,21 +697,35 @@ export async function completeGoogleConnection(input: {
   const identity = readIdTokenClaims(body.id_token);
   const sealed = sealRefreshToken(body.refresh_token);
 
+  // An older connection this one replaces goes, so that no token is left behind for a later
+  // Disconnect to miss.
+  const copyId = googleCopyId();
+  const stored = await readConnection(input.userId);
+  const replaced = (await olderGrantIsOurs(stored))
+    ? { ...EMPTY_GRANT, ...(stored?.sharedForOffice && !stored.sharedForOfficeCopy ? { sharedForOfficeCopy: copyId } : {}) }
+    : {};
+
   await connectionDoc(input.userId).set(
     {
+      ...replaced,
       userId: input.userId,
-      googleEmail: identity.email,
-      googleUserId: identity.sub,
-      refreshTokenCipher: sealed.cipher,
-      refreshTokenIv: sealed.iv,
-      refreshTokenTag: sealed.tag,
-      keyVersion: sealed.keyVersion,
-      keyFingerprint: tokenKeyFingerprint(),
-      scopes: scopes.length ? scopes : [...GOOGLE_MEET_SCOPES],
-      reauthReason: null,
-      connectedAt: FieldValue.serverTimestamp(),
-      lastUsedAt: null,
       organizationId: input.organizationId ?? null,
+      copies: {
+        [copyId]: {
+          googleEmail: identity.email,
+          googleUserId: identity.sub,
+          refreshTokenCipher: sealed.cipher,
+          refreshTokenIv: sealed.iv,
+          refreshTokenTag: sealed.tag,
+          keyVersion: sealed.keyVersion,
+          keyFingerprint: tokenKeyFingerprint(),
+          scopes: scopes.length ? scopes : [...GOOGLE_MEET_SCOPES],
+          reauthReason: null,
+          connectedAt: FieldValue.serverTimestamp(),
+          lastUsedAt: null,
+          expiresAt: googleGrantExpiry(body.refresh_token_expires_in),
+        },
+      },
     },
     { merge: true },
   );
@@ -658,28 +758,60 @@ function readIdTokenClaims(idToken: string | undefined): { email: string | null;
  * The revoke call is best-effort: if it fails the local record is still removed, because a user who
  * clicked Disconnect must end up disconnected here regardless of what Google says. Leaving the
  * token behind so the revoke can be retried would mean the application could still act as them.
+ *
+ * Only this copy's connection ends. Where another copy of the application still holds one, the record
+ * stays for it and this copy's place is emptied — emptied rather than removed, so that an older
+ * connection on the record is not picked up again here. An older connection that belongs to another
+ * copy is neither revoked nor removed. The record is read again as it is changed, because another copy
+ * can connect while Google is being told.
  */
 export async function disconnectGoogle(userId: string): Promise<{ revoked: boolean }> {
   const stored = await readConnection(userId);
+  const copyId = googleCopyId();
+  const olderIsOurs = await olderGrantIsOurs(stored);
+  const held = stored?.copies?.[copyId] ?? (olderIsOurs ? stored : null);
+  const refreshToken = held ? openRefreshToken(held) : null;
   let revoked = false;
 
-  if (stored) {
-    const refreshToken = openRefreshToken(stored);
-    if (refreshToken) {
-      try {
-        const response = await fetch(GOOGLE_OAUTH_REVOKE_ENDPOINT, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ token: refreshToken }),
-        });
-        revoked = response.ok;
-      } catch {
-        revoked = false;
-      }
+  if (refreshToken) {
+    try {
+      const response = await fetch(GOOGLE_OAUTH_REVOKE_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token: refreshToken }),
+      });
+      revoked = response.ok;
+    } catch {
+      revoked = false;
     }
   }
 
-  await connectionDoc(userId).delete();
+  await getFirebaseAdminFirestore().runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(connectionDoc(userId));
+    if (!snapshot.exists) return;
+    const current = snapshot.data() as StoredConnection;
+
+    const clearsOlder = olderIsOurs && current.refreshTokenCipher === stored?.refreshTokenCipher;
+    const olderStays = Boolean(current.refreshTokenCipher) && !clearsOlder;
+    const otherCopies = Object.entries(current.copies ?? {})
+      .filter(([id, grant]) => id !== copyId && grant.refreshTokenCipher)
+      .map(([id]) => id);
+
+    if (!olderStays && !otherCopies.length) {
+      transaction.delete(connectionDoc(userId));
+      return;
+    }
+    const sharingStays = current.sharedForOfficeCopy ? otherCopies.includes(current.sharedForOfficeCopy) : olderStays;
+    transaction.set(
+      connectionDoc(userId),
+      {
+        ...(clearsOlder ? EMPTY_GRANT : {}),
+        ...(sharingStays ? {} : NOT_SHARED),
+        copies: { [copyId]: EMPTY_GRANT },
+      },
+      { merge: true },
+    );
+  });
   accessTokenCache.delete(userId);
   return { revoked };
 }
@@ -692,9 +824,12 @@ const accessTokenCache = new Map<string, { token: string; expiresAt: number }>()
 const TOKEN_EXPIRY_MARGIN_MS = 60_000;
 
 export class GoogleReauthRequired extends Error {
-  constructor(readonly reason: string) {
+  readonly reason: string;
+
+  constructor(reason: string) {
     super(reason);
     this.name = 'GoogleReauthRequired';
+    this.reason = reason;
   }
 }
 
@@ -705,58 +840,62 @@ export class GoogleReauthRequired extends Error {
  * collapses the three or four Calendar calls one "save meeting" makes into a single refresh,
  * without introducing a shared token store that would have to be secured all over again.
  *
- * `invalid_grant` is handled rather than propagated: it means the user revoked access, changed
- * their password, or left the token unused for six months. The connection is marked
- * `reauth-required` so the UI can say so, and the stored token is left in place — deleting it would
- * lose the record that a connection ever existed, and the user's next reconnect overwrites it.
+ * `invalid_grant` is handled rather than propagated: it means the user revoked access, left the token
+ * unused for six months, or connected while the Google project was in Testing (seven days). This
+ * copy's connection is marked `reauth-required` so the UI can say so, and the stored token is left in
+ * place — deleting it would lose the record that a connection ever existed, and the user's next
+ * reconnect overwrites it. A refusal of the server's own client details is not recorded at all.
  */
 export async function googleAccessTokenFor(userId: string): Promise<string> {
   const cached = accessTokenCache.get(userId);
   if (cached && cached.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()) return cached.token;
 
-  const config = googleServerConfig();
   const stored = await readConnection(userId);
-  if (!stored) throw new GoogleReauthRequired('No Google account is connected.');
+  const grant = stored ? googleGrantForCopy(stored, googleCopyId()) : null;
+  const cipher = grant?.refreshTokenCipher;
+  if (!grant || !cipher) throw new GoogleReauthRequired(grant?.reauthReason ?? 'No Google account is connected.');
 
-  const refreshToken = openRefreshToken(stored);
+  const refreshToken = openRefreshToken(grant);
   if (!refreshToken) {
     console.error('[office-hub] Google refresh token unreadable for', userId, {
-      storedKey: stored.keyFingerprint ?? 'not recorded',
+      storedKey: grant.keyFingerprint ?? 'not recorded',
       thisServerKey: tokenKeyFingerprint(),
     });
-    throw new GoogleReauthRequired(unreadableCredentialMessage(stored));
+    throw new GoogleReauthRequired(unreadableCredentialMessage(grant));
   }
 
-  const response = await fetch(GOOGLE_OAUTH_TOKEN_ENDPOINT, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams(
-      refreshTokenBody({ refreshToken, clientId: config.clientId, clientSecret: config.clientSecret }),
-    ),
-  });
-
-  const body = (await response.json().catch(() => null)) as GoogleTokenResponse | null;
+  const { response, body } = await requestAccessToken(refreshToken);
 
   if (!response.ok || !body?.access_token) {
-    const failure = describeGoogleApiError({ status: response.status, body });
+    const failure = describeGoogleTokenError({ status: response.status, body, expiresAt: grant.expiresAt });
+    console.error('[office-hub] Google refused to renew access for', userId, response.status, failure.reason);
     if (failure.needsReconnect) {
-      await connectionDoc(userId)
-        .set({ reauthReason: failure.message }, { merge: true })
-        .catch(() => {});
+      // A token issued to another copy's Google client is that copy's, so no second copy of it is kept.
+      const notOurs = failure.reason === 'unauthorized_client';
+      await updateGrant(userId, cipher, {
+        reauthReason: failure.message,
+        ...(notOurs ? { refreshTokenCipher: null, refreshTokenIv: null, refreshTokenTag: null } : {}),
+      }).catch(() => {});
       accessTokenCache.delete(userId);
       throw new GoogleReauthRequired(failure.message);
     }
+    if (response.status === 401) throw new GoogleConfigError(failure.message, `Google answered ${failure.reason ?? '401'}.`);
     throw new Error(failure.message);
   }
 
-  const expiresAt = Date.now() + (body.expires_in ?? 3600) * 1000;
-  accessTokenCache.set(userId, { token: body.access_token, expiresAt });
+  accessTokenCache.set(userId, {
+    token: body.access_token,
+    expiresAt: Date.now() + (body.expires_in ?? 3600) * 1000,
+  });
 
   // Clearing a stale reauth flag and stamping usage in one write. Fire-and-forget: it is bookkeeping
   // for the settings screen, and a failure here must not fail the meeting being saved.
-  void connectionDoc(userId)
-    .set({ lastUsedAt: FieldValue.serverTimestamp(), reauthReason: null }, { merge: true })
-    .catch(() => {});
+  const expiresAt = googleGrantExpiry(body.refresh_token_expires_in);
+  void updateGrant(userId, cipher, {
+    lastUsedAt: FieldValue.serverTimestamp(),
+    reauthReason: null,
+    ...(expiresAt ? { expiresAt } : {}),
+  }).catch(() => {});
 
   return body.access_token;
 }

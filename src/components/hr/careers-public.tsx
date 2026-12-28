@@ -39,6 +39,9 @@ import { cn } from '@/lib/utils';
  * the application to `POST /api/careers/apply`.
  *
  * Wording stays neutral: a candidate is applying, nothing more — no welcome, no joining talk.
+ *
+ * The privacy policy (`/privacy`, src/components/legal/privacy-policy.tsx) uses the same frame,
+ * banner and cards under its own name in the header.
  */
 
 const INK = '#193446';
@@ -67,23 +70,35 @@ function initialsOf(name: string): string {
 
 /* ── frame ───────────────────────────────────────────────────────────────────────────────────── */
 
-export function CareersFrame({ company, children }: { company: CareersPublicCompany; children: ReactNode }) {
+export function CareersFrame({
+  company,
+  section = 'Careers',
+  homeHref = '/careers',
+  children,
+}: {
+  company: CareersPublicCompany;
+  /** The page's name at the right of the header. */
+  section?: string;
+  /** Where the logo leads. */
+  homeHref?: string;
+  children: ReactNode;
+}) {
   return (
     <div className="keep-light flex min-h-screen flex-col text-[15px] leading-normal" style={{ background: PAGE_BG, color: INK }}>
-      <CareersHeader company={company} />
+      <CareersHeader company={company} section={section} homeHref={homeHref} />
       <main className="w-full flex-1 px-3.5 pb-6 sm:px-8">{children}</main>
       <CareersFooter company={company} />
     </div>
   );
 }
 
-function CareersHeader({ company }: { company: CareersPublicCompany }) {
+function CareersHeader({ company, section, homeHref }: { company: CareersPublicCompany; section: string; homeHref: string }) {
   const [logoFailed, setLogoFailed] = useState(false);
   const logo = company.logoUrl || APP_LOGO;
   return (
     <header className="sticky top-0 z-30 border-b border-[#e0e8eb] bg-white">
       <div className="flex h-16 w-full items-center justify-between gap-4 px-4 sm:h-[76px] sm:px-8">
-        <Link href="/careers" className="flex min-w-0 items-center gap-3 sm:gap-4">
+        <Link href={homeHref} className="flex min-w-0 items-center gap-3 sm:gap-4">
           {!logoFailed ? (
             // Company Profile's logo, else the app's own; next/image would need the upload host allow-listed.
             // eslint-disable-next-line @next/next/no-img-element
@@ -108,7 +123,7 @@ function CareersHeader({ company }: { company: CareersPublicCompany }) {
           </span>
         </Link>
         <span className="hidden shrink-0 text-xs font-bold uppercase tracking-wide md:inline" style={{ color: '#176b70' }}>
-          Careers
+          {section}
         </span>
       </div>
     </header>
@@ -140,11 +155,11 @@ function CareersFooter({ company }: { company: CareersPublicCompany }) {
   );
 }
 
-function Eyebrow({ children, className }: { children: ReactNode; className?: string }) {
+export function Eyebrow({ children, className }: { children: ReactNode; className?: string }) {
   return <div className={cn('text-[11px] font-extrabold uppercase tracking-[2px] text-[#16777b]', className)}>{children}</div>;
 }
 
-function Chip({ icon, children }: { icon: ReactNode; children: ReactNode }) {
+export function Chip({ icon, children }: { icon: ReactNode; children: ReactNode }) {
   return (
     <span className="inline-flex max-w-full items-center gap-1.5 rounded-[9px] bg-white/80 px-[11px] py-2 text-xs text-[#2c4a5c]">
       {icon}
@@ -498,7 +513,7 @@ export function CareersVacancyView({
   );
 }
 
-function DetailCard({ title, children }: { title: string; children: ReactNode }) {
+export function DetailCard({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="rounded-[15px] border border-[#dfe8eb] bg-white p-4 sm:p-5">
       <h2 className="mb-3 text-[16px] font-bold tracking-[-0.3px]">{title}</h2>
@@ -507,7 +522,7 @@ function DetailCard({ title, children }: { title: string; children: ReactNode })
   );
 }
 
-function BulletList({ items }: { items: string[] }) {
+export function BulletList({ items }: { items: string[] }) {
   return (
     <ul className="space-y-2 text-[14px] text-[#2f4a5a]">
       {items.map(item => (
@@ -853,7 +868,7 @@ const SKYLINE_CSS = `
 const CR_WIRE_HIGH = 'M0 118Q420 214 794 154M866 154Q1010 214 1152 170M1208 170Q1330 222 1448 183M1492 183Q1552 202 1600 176';
 const CR_WIRE_LOW = 'M0 150Q410 244 788 174M872 174Q1015 240 1148 185M1212 185Q1330 240 1445 194M1495 194Q1552 214 1600 196';
 
-function CareersSkyline() {
+export function CareersSkyline() {
   const id = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const ref = (name: string) => `${id}-${name}`;
   return (

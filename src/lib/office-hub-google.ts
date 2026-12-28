@@ -111,8 +111,10 @@ export interface GoogleOAuthConfig {
  *     a consent grant, and a user who has authorised before would otherwise get a code that
  *     exchanges into an access token with no refresh token — a connection that works until the
  *     first token expiry and then fails in a way that looks random.
- *   • `include_granted_scopes=true` so re-authorising for a new scope does not silently drop scopes
- *     the user has already granted elsewhere in the application.
+ *   • `include_granted_scopes=false` keeps this grant to the scopes named here. Mail Hub can use the
+ *     same Google client, and Google ends any refresh token carrying Gmail scopes when the user
+ *     changes their password — merging them in would end the calendar connection too. Nothing is
+ *     lost: every scope Office Hub needs is asked for each time.
  *
  * `login_hint` is the user's Office Hub email. It only preselects an account on the chooser; it does
  * not restrict anything, and the user can still pick a different one — which is why the callback
@@ -131,7 +133,7 @@ export function buildGoogleAuthUrl(
   params.set('scope', (options.scopes ?? GOOGLE_MEET_SCOPES).join(' '));
   params.set('access_type', 'offline');
   params.set('prompt', 'consent');
-  params.set('include_granted_scopes', 'true');
+  params.set('include_granted_scopes', 'false');
   params.set('state', options.state);
   if (options.loginHint?.trim()) params.set('login_hint', options.loginHint.trim());
 
@@ -251,6 +253,11 @@ export interface GoogleConnectionView {
   googleEmail: string | null;
   connectedAt: string | null;
   lastUsedAt: string | null;
+  /**
+   * When Google will end the connection by itself, if it said so. Normally null: a connection has no
+   * end date unless the Google project is still in "Testing", where each one lasts seven days.
+   */
+  expiresAt: string | null;
   /** Set when Google has rejected the stored grant and the user must authorise again. */
   reauthReason: string | null;
   /** Scopes actually granted, which can be narrower than those requested. */
@@ -263,9 +270,97 @@ export const DISCONNECTED_GOOGLE_CONNECTION: GoogleConnectionView = {
   googleEmail: null,
   connectedAt: null,
   lastUsedAt: null,
+  expiresAt: null,
   reauthReason: null,
   scopes: [],
 };
+
+/**
+ * One copy of the application's grant, as stored.
+ *
+ * seltech.store and a local copy share one database, but each can have its own Google client and
+ * its own encryption key — and a refresh token works only with the client it was issued to. With a
+ * single set of fields per person, connecting on one copy overwrote the other's token, and a refusal
+ * on one marked both as needing a reconnect: a connection that seemed to revoke itself. So each copy
+ * keeps its grant under `copies.{copyId}`.
+ */
+export interface GoogleGrantRecord<Time = unknown> {
+  googleEmail?: string | null;
+  googleUserId?: string | null;
+  refreshTokenCipher?: string | null;
+  refreshTokenIv?: string | null;
+  refreshTokenTag?: string | null;
+  keyVersion?: number | null;
+  /** `tokenKeyFingerprint()` of the key that sealed it; absent on connections made before 11-06. */
+  keyFingerprint?: string | null;
+  scopes?: string[];
+  reauthReason?: string | null;
+  connectedAt?: Time | null;
+  lastUsedAt?: Time | null;
+  /** ISO; see `GoogleConnectionView.expiresAt`. */
+  expiresAt?: string | null;
+}
+
+const GOOGLE_GRANT_FIELDS = [
+  'googleEmail',
+  'googleUserId',
+  'refreshTokenCipher',
+  'refreshTokenIv',
+  'refreshTokenTag',
+  'keyVersion',
+  'keyFingerprint',
+  'scopes',
+  'reauthReason',
+  'connectedAt',
+  'lastUsedAt',
+  'expiresAt',
+] as const satisfies readonly (keyof GoogleGrantRecord)[];
+
+/**
+ * The grant one copy should use: its own, or else the fields a connection made before 2026-12-28
+ * keeps on the record itself. Those do not say which copy made them, so every copy may try them.
+ *
+ * They also win over this copy's own grant when that one was refused and they are newer: a server
+ * still running the version before this one writes them, and a reconnect made there must count.
+ */
+export function googleGrantForCopy<Time>(
+  stored: GoogleGrantRecord<Time> & { copies?: Record<string, GoogleGrantRecord<Time>> | null },
+  copyId: string,
+): GoogleGrantRecord<Time> {
+  const own = stored.copies?.[copyId];
+  const reconnectedSince =
+    Boolean(own?.reauthReason && stored.refreshTokenCipher) &&
+    stored.keyFingerprint === own?.keyFingerprint &&
+    timeOf(stored.connectedAt) > timeOf(own?.connectedAt);
+  if (own && !reconnectedSince) return own;
+  return Object.fromEntries(
+    GOOGLE_GRANT_FIELDS.filter((field) => stored[field] !== undefined).map((field) => [field, stored[field]]),
+  );
+}
+
+/** A stored time in milliseconds; NaN, which no comparison accepts, when there is none. */
+function timeOf(value: unknown): number {
+  if (typeof value === 'string') return Date.parse(value);
+  const date = (value as { toDate?: () => Date } | null | undefined)?.toDate?.();
+  return date instanceof Date ? date.getTime() : Number.NaN;
+}
+
+/** Whether the end date Google gave a connection has passed. */
+export function googleGrantHasEnded(expiresAt: string | null | undefined, now: Date = new Date()): boolean {
+  return Boolean(expiresAt) && Date.parse(String(expiresAt)) <= now.getTime();
+}
+
+export const GOOGLE_END_DATE_PASSED_MESSAGE =
+  'Google ended this connection on the end date it had set. That usually happens while the Google ' +
+  'project is still in “Testing”: every connection stops after 7 days. An administrator should ' +
+  'change it to “Internal” or “In production” in Google Cloud, then reconnect Google once.';
+
+/** The end date in a token response, or null when Google gave none. */
+export function googleGrantExpiry(secondsLeft: unknown, now: Date = new Date()): string | null {
+  return typeof secondsLeft === 'number' && secondsLeft > 0
+    ? new Date(now.getTime() + secondsLeft * 1000).toISOString()
+    : null;
+}
 
 /** Whether a granted scope set can still create events. A narrowed grant is worse than none. */
 export function grantCoversMeetCreation(scopes: readonly string[]): boolean {
@@ -938,6 +1033,52 @@ export function describeGoogleApiError(input: {
     gone: false,
     reason,
   };
+}
+
+/**
+ * A failure at Google's token endpoint, where a refusal can be about two different things.
+ *
+ * `invalid_grant` is about the person's connection: Google has ended it. `invalid_client` is about
+ * this server — its client ID or secret is wrong — and every connection is still good, so it must not
+ * be recorded against one: that left people "disconnected" long after the server was put right.
+ * `unauthorized_client` is a connection made with a different Google client, usable there only.
+ */
+export function describeGoogleTokenError(input: {
+  status: number;
+  body?: unknown;
+  /** The end date Google gave the connection, when it gave one. */
+  expiresAt?: string | null;
+  now?: Date;
+}): GoogleApiFailure {
+  const reason = googleErrorReason(input.body);
+  const ended = { retryable: false, needsReconnect: true, gone: false, reason };
+
+  if (reason === 'unauthorized_client') {
+    return {
+      ...ended,
+      message:
+        'This Google connection was made on a copy of Office Hub that uses a different Google app, so ' +
+        'it cannot be used here. Reconnect Google here; the other copy stays connected.',
+    };
+  }
+  if (reason === 'invalid_grant') {
+    return googleGrantHasEnded(input.expiresAt, input.now)
+      ? { ...ended, message: GOOGLE_END_DATE_PASSED_MESSAGE }
+      : describeGoogleApiError(input);
+  }
+  if (input.status === 401 || reason === 'invalid_client') {
+    return {
+      message:
+        'Google did not accept this server’s own Google app details, so no Meet link could be made. The ' +
+        'connected accounts are not affected. An administrator should check GOOGLE_OAUTH_CLIENT_ID and ' +
+        'GOOGLE_OAUTH_CLIENT_SECRET.',
+      retryable: false,
+      needsReconnect: false,
+      gone: false,
+      reason,
+    };
+  }
+  return describeGoogleApiError(input);
 }
 
 /**

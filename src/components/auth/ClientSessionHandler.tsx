@@ -20,7 +20,10 @@ const AUTH_ONLY_ROUTES = ['/login', '/driver-login', '/print-auth'];
 // it public: that folder only groups files, while this guard runs on every page and knows
 // only the list above. Omitted from AUTH_ONLY_ROUTES too, because the moment the exchange
 // succeeds the user *is* logged in and a redirect from here would race the page's own.
-const PUBLIC_ROUTES = [...AUTH_ONLY_ROUTES, '/auth/action', '/auth/agent', '/careers'];
+//
+// /privacy is the privacy policy Google's sign-in screen links to. Google, and anyone deciding
+// whether to connect an account, reads it without signing in.
+const PUBLIC_ROUTES = [...AUTH_ONLY_ROUTES, '/auth/action', '/auth/agent', '/careers', '/privacy'];
 
 // Whole path families open without a session, matched by prefix because the rest of the path is a
 // token. /offer/<token> is the candidate's offer page (HR emails the link): the candidate has no

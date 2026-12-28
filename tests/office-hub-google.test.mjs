@@ -75,7 +75,8 @@ test('the consent URL asks for a refresh token, and asks in the way that actuall
   assert.equal(url.searchParams.get('access_type'), 'offline');
   // Without a forced consent screen a returning user gets no refresh token at all.
   assert.equal(url.searchParams.get('prompt'), 'consent');
-  assert.equal(url.searchParams.get('include_granted_scopes'), 'true');
+  // Merged-in Gmail scopes (Mail Hub, same client) would end this grant on a password change.
+  assert.equal(url.searchParams.get('include_granted_scopes'), 'false');
   assert.equal(url.searchParams.get('state'), 'signed-state');
   assert.equal(url.searchParams.get('login_hint'), 'asha@example.com');
 });
