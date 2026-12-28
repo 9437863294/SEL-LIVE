@@ -14,7 +14,9 @@ import type { CareersPublicCompany } from '@/lib/hr-careers';
  * - Gmail: src/lib/mail-hub/oauth-shared.ts (`GMAIL_SCOPES`) and docs/mail-hub.md §7 (retention)
  * - Location: src/lib/user-location-service.ts and docs/BACKGROUND-TRACKING-PLAN.md
  * - Company computers: docs/windows-agent.md; how long: src/lib/windows-agent-policy.ts
- * - AI: src/lib/hr-ai-server.ts, src/lib/bill-scan-server.ts, src/lib/app-guide, src/lib/mail-hub/ai-service.ts
+ * - The reporting copy, which never deletes: src/lib/reporting-copy.ts
+ * - City from the IP address (ipapi.co): src/app/api/session/geo/route.ts
+ * - AI: src/lib/hr-ai-server.ts, src/lib/hr-recruitment-automation.ts, src/lib/fleet/server/uploads.ts, src/lib/bill-scan-server.ts, src/lib/app-guide, src/lib/mail-hub/ai-service.ts
  */
 
 const UPDATED_ON = '28 December 2026';
@@ -50,7 +52,8 @@ export function PrivacyPolicyView({ company }: { company: CareersPublicCompany }
         </div>
       </section>
 
-      <article className="mt-4 grid grid-cols-1 gap-4">
+      {/* Narrower than the banner: this is a page of sentences, and full-width lines are hard to read. */}
+      <article className="mx-auto mt-4 grid w-full max-w-[960px] grid-cols-1 gap-4">
         <DetailCard title="Who we are">
           <div className="space-y-3">
             <Text>
@@ -72,8 +75,9 @@ export function PrivacyPolicyView({ company }: { company: CareersPublicCompany }
             </Text>
             <BulletList
               items={[
+                'Signing in with Google, if you choose it: your name, email address and profile photo, to sign you in.',
                 'Your email address, and for a Gmail mailbox your name: to show which Google account is connected.',
-                'Google Calendar events: to create, change and remove the calendar events of meetings arranged in SEL Live, with their participants and a Google Meet link. SEL Live opens only the events it created.',
+                'Google Calendar events: to create, change and remove the calendar events of meetings arranged in SEL Live, with their participants and a Google Meet link. SEL Live opens only the events it created. If you share your account with the office, meetings arranged by other people are created on your calendar too.',
                 'Google Meet settings: to set who may join those meetings.',
                 'Gmail, only if you connect a Gmail mailbox: to show your mail inside SEL Live, send the messages you write, and label, file or bin messages when you choose to.',
               ]}
@@ -81,12 +85,15 @@ export function PrivacyPolicyView({ company }: { company: CareersPublicCompany }
             <Text>
               <b>How it is kept.</b> The key that lets SEL Live reach your Google account is encrypted before it is stored, and
               is never sent to a browser. For a Gmail mailbox we keep message headings and short previews while the mailbox is
-              connected. The text of a message is stored only after it is opened, normally for 14 days. Attachments you receive
-              are not stored; they are fetched from Google when you open them.
+              connected. The text of a message you receive is stored only after it is opened, normally for 14 days. Attachments
+              you receive are not stored; they are fetched from Google when you open them. Messages you write in SEL Live are
+              stored when you save, schedule or send them.
             </Text>
             <Text>
               <b>Who sees it.</b> A personal mailbox can be read in SEL Live only by the person who connected it. A shared
-              mailbox can be read by the members added to it. People invited to a meeting see that meeting’s details.
+              mailbox can be read by the members added to it. We share information from your Google account only with the people
+              you write to or invite, and with the Google services named on this page. When you open a link in a message, SEL
+              Live may check its address with Google Safe Browsing.
             </Text>
             <Text>
               <b>What we do not do.</b> We do not sell information from your Google account, use it for advertising, or use it to
@@ -96,9 +103,15 @@ export function PrivacyPolicyView({ company }: { company: CareersPublicCompany }
             <Text>
               <b>How to stop.</b> Press Disconnect in Office Hub settings or in Mail settings, or remove SEL Live at{' '}
               <OutsideLink href="https://myaccount.google.com/permissions">your Google account permissions</OutsideLink>. When
-              you press Disconnect we delete the stored key and, for a mailbox, the mail copied into SEL Live. We keep the
-              meeting records themselves, the links made between an email and a work record (with its subject, sender and
-              date), follow-ups, and the log of actions taken.
+              you press Disconnect we delete the stored key and, for a mailbox, the received mail held in SEL Live. We keep
+              meeting records, messages you wrote in SEL Live, the links made between an email and a work record (with its
+              subject, sender and date), follow-ups, and the log of actions taken. If you remove access only at Google, also
+              press Disconnect, so that the mail held in SEL Live is deleted.
+            </Text>
+            <Text>
+              <b>Reporting copy.</b> We keep a separate copy of the SEL Live database for reporting, which can include the
+              information above. Only the people who manage that database can open it. Information deleted from SEL Live can
+              stay in that copy until it is removed there. To have yours removed, contact us.
             </Text>
             <Text>
               SEL Live’s use and transfer to any other app of information received from Google APIs will adhere to the{' '}
@@ -127,20 +140,25 @@ export function PrivacyPolicyView({ company }: { company: CareersPublicCompany }
             />
             <Text>
               SEL Live uses browser storage and cookies to keep you signed in and remember your settings. It has no advertising
-              or tracking cookies.
+              cookies. The sign-in page uses Google reCAPTCHA to keep out automated sign-ins; it may set its own cookie and read
+              details of your browser and device.
             </Text>
           </div>
         </DetailCard>
 
         <DetailCard title="Location">
           <div className="space-y-3">
-            <Text>SEL Live records location in two cases:</Text>
+            <Text>SEL Live records your location:</Text>
             <BulletList
               items={[
                 'During a trip you start, to record the route and distance until you stop it.',
-                'When location tracking has been turned on for your account by an administrator. It is off unless they turn it on. We keep the latest position and the history.',
+                'While an administrator has turned on location tracking for your account. It is off unless they turn it on. We keep the latest position and the history.',
+                'Once, when you add certain entries, such as fuel, site progress or a survey point.',
               ]}
             />
+            <Text>
+              When you sign in or open SEL Live, it also estimates your city from your IP address, which is not an exact position.
+            </Text>
             <Text>
               On Android, recording can continue while the app is closed or not in use. Android shows a notification the whole
               time it is running. Your device asks for permission first, and you can withdraw it in the device’s settings.
@@ -153,8 +171,8 @@ export function PrivacyPolicyView({ company }: { company: CareersPublicCompany }
             <Text>
               The SEL Live program on company computers records sign-in and sign-out times, when the computer is active, idle or
               locked, and which programs are in use. Window titles, website names and document names are recorded only if the
-              company turns that on. Detailed activity is normally kept for 90 days; daily totals and attendance are kept
-              longer.
+              company turns that on. In SEL Live, detailed activity is normally kept for 90 days; daily totals and attendance
+              are kept longer.
             </Text>
             <Text>
               It does not record keystrokes, passwords, the clipboard, the contents of messages or documents, the screen, the
@@ -176,11 +194,17 @@ export function PrivacyPolicyView({ company }: { company: CareersPublicCompany }
         </DetailCard>
 
         <DetailCard title="AI features">
-          <Text>
-            Some features use AI to read or write text, such as reading a resume or a bill, drafting a job description or
-            answering a question about work records. The text or document needed for that request is sent to Anthropic (Claude)
-            or Google (Gemini), and the result is shown to our staff to check and use.
-          </Text>
+          <div className="space-y-3">
+            <Text>
+              Some features use AI to read or write text, such as reading a resume, a bill or an odometer photo, drafting a job
+              description, or answering a question about work records. The text, document or photo needed for that request is
+              sent to Anthropic (Claude) or Google (Gemini and Cloud Vision).
+            </Text>
+            <Text>
+              AI may also score a resume against the job, including when an application arrives. The score is advice to our
+              staff. It does not accept, reject or move an application by itself.
+            </Text>
+          </div>
         </DetailCard>
 
         <DetailCard title="Who we share information with">
@@ -188,7 +212,7 @@ export function PrivacyPolicyView({ company }: { company: CareersPublicCompany }
             <Text>We do not sell personal information. We share it only with:</Text>
             <BulletList
               items={[
-                'Companies that provide services to SEL Live: Google (hosting, database, file storage, maps and notifications), Anthropic (AI features), greytHR (HR and payroll), our email provider, and Microsoft if you connect an Outlook mailbox.',
+                'Companies that provide services to SEL Live: Google (hosting, database, file storage, maps, sign-in, security checks, AI features and notifications), Anthropic (AI features), greytHR (HR and payroll), ipapi.co (your city from your IP address), our email provider, Microsoft if you connect an Outlook mailbox, and Meta if we message a job applicant on WhatsApp.',
                 'Clients, vendors, banks and advisers, when the work itself requires it.',
                 'Authorities, when the law requires it.',
               ]}
@@ -206,7 +230,7 @@ export function PrivacyPolicyView({ company }: { company: CareersPublicCompany }
             </Text>
             <Text>
               We keep information for as long as we need it for the purposes above, or for as long as the law requires. The
-              shorter periods for mail and computer activity are given above.
+              shorter periods for mail and computer activity given above apply to SEL Live itself, not to the reporting copy.
             </Text>
           </div>
         </DetailCard>
