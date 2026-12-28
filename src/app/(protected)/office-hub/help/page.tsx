@@ -52,7 +52,7 @@ const STAGES: { icon: React.ElementType; title: string; body: string; href?: str
   {
     icon: Radio,
     title: 'Meet',
-    body: 'Meeting mode gives you a timer, the agenda to tick through, and the notes to type into — plus one-tap ways to mark attendance, record a decision and raise an action item without leaving the page. Notes save themselves.',
+    body: 'Meeting mode gives you a timer, the agenda to tick through, and the notes to type into — plus one-tap ways to mark attendance, record a decision and raise an action item without leaving the page. Notes save themselves. Started one by mistake? Undo start puts it back to Scheduled.',
   },
   {
     icon: Gavel,

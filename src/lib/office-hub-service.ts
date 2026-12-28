@@ -1952,6 +1952,39 @@ export async function startMeeting(actor: OfficeHubActor, meetingId: string): Pr
   logOfficeHub(actor, 'Start Meeting', {}, { recordId: meetingId });
 }
 
+/**
+ * Take back a start made by mistake: the meeting is Scheduled again, as if nobody had started it.
+ *
+ * Starting writes only the status and `startedAt` — no notice goes out and no reminder is cancelled —
+ * so clearing those two is the whole undo. Notes, agenda and attendance added meanwhile are kept.
+ *
+ * A transaction, because somebody else may have ended or cancelled the meeting while the
+ * confirmation was open, and an undo must not bring a finished meeting back.
+ */
+export async function undoStartMeeting(actor: OfficeHubActor, meetingId: string): Promise<void> {
+  const meetingRef = docIn(OFFICE_HUB_COLLECTIONS.meetings, meetingId);
+
+  const before = await runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(meetingRef);
+    if (!snapshot.exists()) throw new OfficeHubServiceError('That meeting no longer exists.', 'office-hub/not-found');
+    const meeting = snapshot.data() as OfficeHubMeeting;
+    if (meeting.status !== 'In Progress') {
+      throw new OfficeHubServiceError(
+        `This meeting is no longer in progress. It is now ${meeting.status}.`,
+        'office-hub/not-in-progress',
+      );
+    }
+    transaction.update(meetingRef, {
+      status: 'Scheduled',
+      startedAt: null,
+      ...withUpdateAudit(auditActorOf(actor)),
+    });
+    return { title: meeting.title, startedAt: meeting.startedAt ?? null };
+  });
+
+  logOfficeHub(actor, 'Undo Start Meeting', { startedAt: before.startedAt }, { recordId: meetingId, recordRef: before.title });
+}
+
 export async function endMeeting(actor: OfficeHubActor, meetingId: string): Promise<void> {
   await updateDoc(docIn(OFFICE_HUB_COLLECTIONS.meetings, meetingId), {
     status: 'Completed',

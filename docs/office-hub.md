@@ -777,6 +777,7 @@ paths worth walking by hand after deploying.
 
 - [ ] Add agenda items, reorder them, apply an agenda template.
 - [ ] Start the meeting; the timer counts from when it actually started.
+- [ ] "Undo start" puts it back to Scheduled and clears the timer; notes and attendance stay, and nobody is notified.
 - [ ] Mark attendance; the sheet is pre-filled and declines start as Absent.
 - [ ] Type notes; they save themselves and survive navigating away.
 - [ ] Record a decision and an action item from meeting mode.

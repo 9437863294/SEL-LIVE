@@ -33,6 +33,7 @@ import {
   Square,
   StickyNote,
   Timer,
+  Undo2,
   Users,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -53,6 +54,7 @@ import {
   canManageParticipants,
   canRecordAttendance,
   canRunMeeting,
+  canUndoMeetingStart,
   canViewMeeting,
   formatClockTime,
   formatDuration,
@@ -60,6 +62,7 @@ import {
   meetingDurationMinutes,
   postMeetingSummary,
   summarizeAttendance,
+  undoStartWarning,
   type OfficeHubMeeting,
   type OfficeHubParticipant,
 } from '@/lib/office-hub';
@@ -73,6 +76,7 @@ import {
   startMeeting,
   subscribeMeeting,
   subscribeMeetingParticipants,
+  undoStartMeeting,
 } from '@/lib/office-hub-service';
 import { useOfficeHub, useOfficeHubAction, useOfficeHubQuery } from '@/components/office-hub/hooks';
 import {
@@ -100,6 +104,7 @@ export default function LiveMeetingPage() {
   const [participants, setParticipants] = useState<OfficeHubParticipant[]>([]);
   const [tab, setTab] = useState('agenda');
   const [endOpen, setEndOpen] = useState(false);
+  const [undoStartOpen, setUndoStartOpen] = useState(false);
 
   /**
    * A one-second tick, only here.
@@ -193,6 +198,8 @@ export default function LiveMeetingPage() {
 
   const runVerdict = canRunMeeting(meeting, viewer, capabilities);
   const canRun = runVerdict.allowed;
+  const canUndoStart = canUndoMeetingStart(meeting, viewer, capabilities).allowed;
+  const undoWarning = undoStartWarning(meeting, now);
   // While the meeting is running, the people in the room add agenda items and take notes alongside
   // whoever runs it — its participants, not every viewer, which is what the Firestore rules allow.
   // Starting and ending it, attendance, the invitation list, and other people's decisions, action
@@ -204,6 +211,18 @@ export default function LiveMeetingPage() {
   const doStart = async () => {
     if (!actor) return;
     await run(() => startMeeting(actor, meeting.id), { success: 'Meeting started', failure: 'Could not start the meeting' });
+  };
+
+  const doUndoStart = async () => {
+    if (!actor) return;
+    const ok = await run(() => undoStartMeeting(actor, meeting.id), {
+      success: 'Start undone, meeting is scheduled again',
+      failure: 'Could not undo the start',
+    });
+    if (ok !== null) {
+      setUndoStartOpen(false);
+      router.push(`${OFFICE_HUB_BASE_PATH}/meetings/${meeting.id}`);
+    }
   };
 
   const doEnd = async () => {
@@ -260,9 +279,15 @@ export default function LiveMeetingPage() {
               </Button>
             )}
             {canRun && meeting.status === 'In Progress' && (
-              <Button variant="destructive" onClick={() => setEndOpen(true)} disabled={isBusy} className="gap-2">
-                <Square className="h-4 w-4" />
+              <Button variant="destructive" onClick={() => setEndOpen(true)} disabled={isBusy} className="gap-2 max-sm:px-2">
+                <Square className="h-4 w-4 max-sm:hidden" />
                 End meeting
+              </Button>
+            )}
+            {canUndoStart && (
+              <Button variant="outline" onClick={() => setUndoStartOpen(true)} disabled={isBusy} className="gap-2 max-sm:px-2">
+                <Undo2 className="h-4 w-4 max-sm:hidden" />
+                Undo start
               </Button>
             )}
             <Button variant="outline" asChild>
@@ -435,6 +460,34 @@ export default function LiveMeetingPage() {
             <Button onClick={() => void doEnd()} disabled={isBusy} className="gap-2">
               <Square className="h-4 w-4" />
               End and prepare minutes
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={undoStartOpen} onOpenChange={setUndoStartOpen}>
+        <DialogContent size="md" className="gap-4">
+          <DialogHeader>
+            <DialogTitle>Undo the start?</DialogTitle>
+            <DialogDescription>
+              The meeting goes back to Scheduled and its timer is cleared. Nobody is notified, and
+              anything already recorded, such as attendance or notes, is kept.
+            </DialogDescription>
+          </DialogHeader>
+
+          {undoWarning && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+              <p className="text-xs text-amber-900">{undoWarning}</p>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setUndoStartOpen(false)} disabled={isBusy}>
+              Keep it running
+            </Button>
+            <Button onClick={() => void doUndoStart()} disabled={isBusy} className="gap-2">
+              <Undo2 className="h-4 w-4" />
+              Undo start
             </Button>
           </DialogFooter>
         </DialogContent>

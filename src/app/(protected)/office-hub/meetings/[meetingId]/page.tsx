@@ -39,6 +39,7 @@ import {
   PlayCircle,
   Radio,
   Repeat,
+  Undo2,
   Video,
   XCircle,
 } from 'lucide-react';
@@ -68,6 +69,7 @@ import {
   canManageParticipants,
   canRecordAttendance as canRecordAttendanceFor,
   canRunMeeting,
+  canUndoMeetingStart,
   canViewMeeting,
   describeRecurrence,
   describeResponses,
@@ -80,6 +82,7 @@ import {
   meetingJoinView,
   formatDuration,
   postMeetingSummary,
+  undoStartWarning,
   type OfficeHubMeeting,
   type OfficeHubParticipant,
 } from '@/lib/office-hub';
@@ -96,6 +99,7 @@ import {
   startMeeting,
   subscribeMeeting,
   subscribeMeetingParticipants,
+  undoStartMeeting,
   getMom,
 } from '@/lib/office-hub-service';
 import { syncGoogleMeet } from '@/lib/office-hub-google-client';
@@ -138,6 +142,7 @@ export default function MeetingDetailPage() {
   const [meetingLoading, setMeetingLoading] = useState(true);
   const [participants, setParticipants] = useState<OfficeHubParticipant[]>([]);
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [undoStartOpen, setUndoStartOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelScope, setCancelScope] = useState<'occurrence' | 'series'>('occurrence');
   const [tab, setTab] = useState('overview');
@@ -186,6 +191,7 @@ export default function MeetingDetailPage() {
       agenda: canManageAgenda(meeting, viewer, capabilities),
       attendance: canRecordAttendanceFor(meeting, viewer, capabilities),
       run: canRunMeeting(meeting, viewer, capabilities),
+      undoStart: canUndoMeetingStart(meeting, viewer, capabilities),
       isOrganizer: isMeetingOrganizer(meeting, viewer),
     };
   }, [meeting, viewer, capabilities]);
@@ -267,6 +273,16 @@ export default function MeetingDetailPage() {
       failure: 'Could not complete the meeting',
     });
   };
+
+  const doUndoStart = async () => {
+    if (!actor) return;
+    const ok = await run(() => undoStartMeeting(actor, meeting.id), {
+      success: 'Start undone, meeting is scheduled again',
+      failure: 'Could not undo the start',
+    });
+    if (ok !== null) setUndoStartOpen(false);
+  };
+  const undoWarning = undoStartWarning(meeting, now);
 
   const doCancel = async () => {
     if (!actor) return;
@@ -564,6 +580,11 @@ export default function MeetingDetailPage() {
               <Button size="sm" variant="outline" onClick={() => void doEnd()} disabled={isBusy}>
                 End meeting
               </Button>
+              {verdicts.undoStart.allowed && (
+                <Button size="sm" variant="outline" onClick={() => setUndoStartOpen(true)} disabled={isBusy}>
+                  Undo start
+                </Button>
+              )}
             </div>
           }
         />
@@ -977,6 +998,34 @@ export default function MeetingDetailPage() {
             >
               <XCircle className="h-4 w-4" />
               Cancel meeting
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={undoStartOpen} onOpenChange={setUndoStartOpen}>
+        <DialogContent size="md" className="gap-4">
+          <DialogHeader>
+            <DialogTitle>Undo the start?</DialogTitle>
+            <DialogDescription>
+              The meeting goes back to Scheduled and its timer is cleared. Nobody is notified, and
+              anything already recorded, such as attendance or notes, is kept.
+            </DialogDescription>
+          </DialogHeader>
+
+          {undoWarning && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+              <p className="text-xs text-amber-900">{undoWarning}</p>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setUndoStartOpen(false)} disabled={isBusy}>
+              Keep it running
+            </Button>
+            <Button onClick={() => void doUndoStart()} disabled={isBusy} className="gap-2">
+              <Undo2 className="h-4 w-4" />
+              Undo start
             </Button>
           </DialogFooter>
         </DialogContent>

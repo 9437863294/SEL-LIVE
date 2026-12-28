@@ -424,6 +424,27 @@ export function canRunMeeting(
   return deny('Only the organizer can start this meeting.');
 }
 
+/**
+ * Taking back a start made by mistake (§18): whoever may start the meeting may undo it.
+ *
+ * Only a start somebody made. A meeting the clock started carries exactly its booked `startAt` as
+ * `startedAt` (`advanceMeetingStatuses`); there is no mistake to undo there, and the next sweep
+ * would start it again.
+ */
+export function canUndoMeetingStart(
+  meeting: Pick<OfficeHubMeeting, 'organizerId' | 'scheduledById' | 'status' | 'startAt' | 'startedAt'>,
+  viewer: OfficeHubViewer,
+  capabilities: OfficeHubCapabilities,
+): Verdict {
+  if (meeting.status !== 'In Progress') return deny('This meeting is not in progress.');
+  const run = canRunMeeting(meeting, viewer, capabilities);
+  if (!run.allowed) return run;
+  if (meeting.startedAt && Date.parse(meeting.startedAt) === Date.parse(meeting.startAt)) {
+    return deny('This meeting started by itself at its booked time.');
+  }
+  return allow;
+}
+
 /** A participant may always answer their own invitation, and only their own (§13). */
 export function canRespondToInvitation(
   participant: { userId: string },

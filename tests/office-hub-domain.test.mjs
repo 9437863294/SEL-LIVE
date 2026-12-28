@@ -61,6 +61,7 @@ import {
   previousActionItemsFor,
   reorderAgenda,
   deriveMeetingStatus,
+  undoStartWarning,
   stripMentionMarkup,
   subtaskCompletion,
   summarizeAttendance,
@@ -84,6 +85,7 @@ import {
   resolveOfficeHubCapabilities,
   canEditMeeting,
   canCancelMeeting,
+  canUndoMeetingStart,
   canRecordAttendance,
   canRespondToInvitation,
   canAdvanceMinutes,
@@ -232,6 +234,13 @@ test('deriveMeetingStatus advances on the clock but never reopens a terminal mee
   assert.equal(deriveMeetingStatus({ ...baseMeeting, status: 'Cancelled' }, during), 'Cancelled');
   assert.equal(deriveMeetingStatus({ ...baseMeeting, status: 'Postponed' }, after), 'Postponed');
   assert.equal(deriveMeetingStatus({ ...baseMeeting, status: 'Draft' }, during), 'Draft');
+});
+
+test('undoing a start warns once the clock would move the meeting on again', () => {
+  const running = { ...baseMeeting, status: 'In Progress' };
+  assert.equal(undoStartWarning(running, new Date('2026-09-21T04:00:00Z')), null, 'before its time, the undo lasts');
+  assert.match(undoStartWarning(running, new Date('2026-09-21T05:00:00Z')), /in progress again/);
+  assert.match(undoStartWarning(running, new Date('2026-09-21T06:00:00Z')), /complete by itself/);
 });
 
 test('meetingTimeState distinguishes starting-soon from upcoming', () => {
@@ -1041,6 +1050,22 @@ test('a finished meeting is closed to editing, even for its organizer', () => {
 
   const cancelled = { ...baseMeeting, status: 'Cancelled' };
   assert.equal(canRecordAttendance(cancelled, organizerViewer, adminPermissions).allowed, false);
+});
+
+test('a start made by mistake is undone by whoever may start the meeting', () => {
+  const started = { ...baseMeeting, status: 'In Progress', startedAt: '2026-09-21T03:10:12.345Z' };
+  assert.equal(canUndoMeetingStart(started, organizerViewer, noPermissions).allowed, true);
+  assert.equal(canUndoMeetingStart(started, strangerViewer, adminPermissions).allowed, true);
+  assert.equal(canUndoMeetingStart(started, memberViewer, employeePermissions).allowed, false);
+
+  // There is nothing to undo before the start, and a finished or cancelled meeting stays so.
+  for (const status of ['Draft', 'Scheduled', 'Completed', 'Cancelled', 'Postponed']) {
+    assert.equal(canUndoMeetingStart({ ...started, status }, organizerViewer, adminPermissions).allowed, false, status);
+  }
+
+  // The clock started this one, at its booked time: nobody made a mistake.
+  const byClock = { ...started, startedAt: started.startAt };
+  assert.equal(canUndoMeetingStart(byClock, organizerViewer, adminPermissions).allowed, false);
 });
 
 test('a participant may answer only their own invitation', () => {

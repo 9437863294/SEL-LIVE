@@ -205,6 +205,26 @@ export function deriveMeetingStatus(
   return 'Scheduled';
 }
 
+/**
+ * What to tell somebody undoing a start once the booked time has begun, or null before it.
+ *
+ * The clock moves a Scheduled meeting on by itself (`deriveMeetingStatus`), so an undo inside the
+ * booked slot may not last. Saying so beats a meeting that appears to start itself again.
+ */
+export function undoStartWarning(
+  meeting: Pick<OfficeHubMeeting, 'startAt' | 'endAt'>,
+  now: Date = new Date(),
+): string | null {
+  const next = deriveMeetingStatus({ ...meeting, status: 'Scheduled' }, now);
+  if (next === 'In Progress') {
+    return 'Its booked time has already begun, so Office Hub may mark it in progress again by itself. If it will happen later, change its time as well.';
+  }
+  if (next === 'Completed') {
+    return 'Its booked time has already passed, so Office Hub may mark it complete by itself. If it is still to happen, change its date or time as well.';
+  }
+  return null;
+}
+
 export type MeetingTimeState = 'upcoming' | 'starting-soon' | 'live' | 'ended';
 
 /** Where the meeting sits relative to now, for badges and the join button's emphasis. */
