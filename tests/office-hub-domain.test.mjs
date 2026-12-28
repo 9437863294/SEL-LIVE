@@ -61,6 +61,7 @@ import {
   previousActionItemsFor,
   reorderAgenda,
   deriveMeetingStatus,
+  undoEndWarning,
   undoStartWarning,
   stripMentionMarkup,
   subtaskCompletion,
@@ -85,6 +86,7 @@ import {
   resolveOfficeHubCapabilities,
   canEditMeeting,
   canCancelMeeting,
+  canUndoMeetingEnd,
   canUndoMeetingStart,
   canRecordAttendance,
   canRespondToInvitation,
@@ -241,6 +243,21 @@ test('undoing a start warns once the clock would move the meeting on again', () 
   assert.equal(undoStartWarning(running, new Date('2026-09-21T04:00:00Z')), null, 'before its time, the undo lasts');
   assert.match(undoStartWarning(running, new Date('2026-09-21T05:00:00Z')), /in progress again/);
   assert.match(undoStartWarning(running, new Date('2026-09-21T06:00:00Z')), /complete by itself/);
+});
+
+test('undoing an end warns only about what the clock would still do', () => {
+  const before = new Date('2026-09-21T04:00:00Z');
+  const during = new Date('2026-09-21T05:00:00Z');
+  const after = new Date('2026-09-21T06:00:00Z');
+  const ended = { ...baseMeeting, status: 'Completed' };
+
+  assert.equal(undoEndWarning(ended, 'Scheduled', before), null);
+  assert.match(undoEndWarning(ended, 'Scheduled', during), /in progress again/);
+  assert.match(undoEndWarning(ended, 'Scheduled', after), /complete by itself/);
+
+  assert.match(undoEndWarning(ended, 'In Progress', before), /back to Scheduled/);
+  assert.equal(undoEndWarning(ended, 'In Progress', during), null, 'the clock agrees it is running');
+  assert.match(undoEndWarning(ended, 'In Progress', after), /change its end time/);
 });
 
 test('meetingTimeState distinguishes starting-soon from upcoming', () => {
@@ -1066,6 +1083,25 @@ test('a start made by mistake is undone by whoever may start the meeting', () =>
   // The clock started this one, at its booked time: nobody made a mistake.
   const byClock = { ...started, startedAt: started.startAt };
   assert.equal(canUndoMeetingStart(byClock, organizerViewer, adminPermissions).allowed, false);
+});
+
+test('an end made by mistake is undone until the minutes are signed', () => {
+  const ended = { ...baseMeeting, status: 'Completed', isDeleted: false, momStage: null };
+  assert.equal(canUndoMeetingEnd(ended, organizerViewer, noPermissions).allowed, true);
+  assert.equal(canUndoMeetingEnd(ended, strangerViewer, adminPermissions).allowed, true);
+  assert.equal(canUndoMeetingEnd(ended, memberViewer, employeePermissions).allowed, false);
+
+  for (const status of ['Draft', 'Scheduled', 'In Progress', 'Cancelled', 'Postponed']) {
+    assert.equal(canUndoMeetingEnd({ ...ended, status }, organizerViewer, adminPermissions).allowed, false, status);
+  }
+  assert.equal(canUndoMeetingEnd({ ...ended, isDeleted: true }, organizerViewer, adminPermissions).allowed, false);
+
+  assert.equal(canUndoMeetingEnd({ ...ended, momStage: 'Draft' }, organizerViewer, noPermissions).allowed, true);
+  for (const momStage of ['Prepared', 'Reviewed', 'Approved', 'Published']) {
+    const verdict = canUndoMeetingEnd({ ...ended, momStage }, organizerViewer, adminPermissions);
+    assert.equal(verdict.allowed, false, momStage);
+    assert.match(verdict.reason, /minutes/);
+  }
 });
 
 test('a participant may answer only their own invitation', () => {

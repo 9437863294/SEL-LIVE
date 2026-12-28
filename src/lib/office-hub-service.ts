@@ -121,6 +121,7 @@ import {
   validateOfficeHubUpload,
   type ParticipantSelection,
   type ResolvedParticipant,
+  type UndoEndTarget,
 } from './office-hub-rules';
 import {
   buildMeetingReminders,
@@ -1993,6 +1994,68 @@ export async function endMeeting(actor: OfficeHubActor, meetingId: string): Prom
   });
   await cancelRemindersFor('meeting', meetingId);
   logOfficeHub(actor, 'Complete Meeting', {}, { recordId: meetingId });
+}
+
+/**
+ * Take back an end made by mistake: the meeting is Scheduled again, as if it had never been started,
+ * or In Progress again with its timer still counting from the first start.
+ *
+ * Ending also cancelled the reminders still to come, so those are set again; ones whose moment has
+ * passed stay cancelled. The meeting is already open by then, so a failure there is a warning.
+ */
+export async function undoEndMeeting(
+  actor: OfficeHubActor,
+  meetingId: string,
+  to: UndoEndTarget,
+  options: { settings?: OfficeHubSettings | null } = {},
+): Promise<{ warnings: string[] }> {
+  const meetingRef = docIn(OFFICE_HUB_COLLECTIONS.meetings, meetingId);
+
+  const before = await runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(meetingRef);
+    if (!snapshot.exists()) throw new OfficeHubServiceError('That meeting no longer exists.', 'office-hub/not-found');
+    const meeting = { ...snapshot.data(), id: meetingId } as OfficeHubMeeting;
+    if (meeting.status !== 'Completed') {
+      throw new OfficeHubServiceError(
+        `This meeting is no longer completed. It is now ${meeting.status}.`,
+        'office-hub/not-completed',
+      );
+    }
+    if (meeting.momStage && meeting.momStage !== 'Draft') {
+      throw new OfficeHubServiceError(
+        `The minutes of this meeting are already ${meeting.momStage.toLowerCase()}, so it stays completed.`,
+        'office-hub/minutes-signed',
+      );
+    }
+    transaction.update(meetingRef, {
+      status: to,
+      // A meeting the clock completed may have no start on it; its booked start is what the clock uses.
+      startedAt: to === 'Scheduled' ? null : meeting.startedAt ?? meeting.startAt,
+      endedAt: null,
+      ...withUpdateAudit(auditActorOf(actor)),
+    });
+    return meeting;
+  });
+
+  const warnings: string[] = [];
+  try {
+    await scheduleMeetingReminders(
+      { ...before, status: to },
+      before.participantUserIds ?? [],
+      settingsOrDefaults(options.settings),
+    );
+  } catch (caught: unknown) {
+    console.error('[office-hub] Reminders were not set again', caught);
+    warnings.push('The meeting is open again, but its reminders could not be set again, so nobody will be reminded of it.');
+  }
+
+  logOfficeHub(
+    actor,
+    'Undo End Meeting',
+    { to, startedAt: before.startedAt ?? null, endedAt: before.endedAt ?? null },
+    { recordId: meetingId, recordRef: before.title },
+  );
+  return { warnings };
 }
 
 /** Soft delete (§83). Nothing in this module hard-deletes a meeting. */

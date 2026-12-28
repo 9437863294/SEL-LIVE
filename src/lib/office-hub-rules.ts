@@ -225,6 +225,29 @@ export function undoStartWarning(
   return null;
 }
 
+/** Where a meeting ended by mistake goes back to: it never took place, or it is still going on. */
+export type UndoEndTarget = 'Scheduled' | 'In Progress';
+
+/**
+ * The same warning for undoing an end. A meeting still going on is safe only inside its booked time:
+ * after it the clock completes the meeting, before it the clock makes it Scheduled.
+ */
+export function undoEndWarning(
+  meeting: Pick<OfficeHubMeeting, 'startAt' | 'endAt'>,
+  to: UndoEndTarget,
+  now: Date = new Date(),
+): string | null {
+  if (to === 'Scheduled') return undoStartWarning(meeting, now);
+  const next = deriveMeetingStatus({ ...meeting, status: 'In Progress' }, now);
+  if (next === 'Completed') {
+    return 'Its booked time has already passed, so Office Hub may mark it complete again by itself. If it needs longer, change its end time as well.';
+  }
+  if (next === 'Scheduled') {
+    return 'Its booked time has not begun yet, so Office Hub may put it back to Scheduled by itself.';
+  }
+  return null;
+}
+
 export type MeetingTimeState = 'upcoming' | 'starting-soon' | 'live' | 'ended';
 
 /** Where the meeting sits relative to now, for badges and the join button's emphasis. */

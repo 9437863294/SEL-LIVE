@@ -445,6 +445,27 @@ export function canUndoMeetingStart(
   return allow;
 }
 
+/**
+ * Taking back an end made by mistake: whoever may end the meeting may undo it.
+ *
+ * Not once its minutes have moved past a draft. Somebody has signed those as the record of a meeting
+ * that took place, and reopening it would contradict them.
+ */
+export function canUndoMeetingEnd(
+  meeting: Pick<OfficeHubMeeting, 'organizerId' | 'scheduledById' | 'status' | 'isDeleted' | 'momStage'>,
+  viewer: OfficeHubViewer,
+  capabilities: OfficeHubCapabilities,
+): Verdict {
+  if (meeting.isDeleted) return deny('This meeting has been removed.');
+  if (meeting.status !== 'Completed') return deny('This meeting has not ended.');
+  if (meeting.momStage && meeting.momStage !== 'Draft') {
+    return deny(`The minutes of this meeting are already ${meeting.momStage.toLowerCase()}.`);
+  }
+  if (isMeetingOrganizer(meeting, viewer)) return allow;
+  if (capabilities.canEditAnyMeeting) return allow;
+  return deny('Only the organizer can open this meeting again.');
+}
+
 /** A participant may always answer their own invitation, and only their own (§13). */
 export function canRespondToInvitation(
   participant: { userId: string },

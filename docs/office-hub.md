@@ -782,6 +782,7 @@ paths worth walking by hand after deploying.
 - [ ] Type notes; they save themselves and survive navigating away.
 - [ ] Record a decision and an action item from meeting mode.
 - [ ] End the meeting; the receipt lists what was and was not recorded.
+- [ ] "Undo end" on the meeting page puts it back to Scheduled or In Progress and sets its remaining reminders again; it is not offered once the minutes are past a draft.
 
 ### The chain
 

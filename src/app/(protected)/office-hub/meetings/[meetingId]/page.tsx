@@ -69,6 +69,7 @@ import {
   canManageParticipants,
   canRecordAttendance as canRecordAttendanceFor,
   canRunMeeting,
+  canUndoMeetingEnd,
   canUndoMeetingStart,
   canViewMeeting,
   describeRecurrence,
@@ -82,9 +83,11 @@ import {
   meetingJoinView,
   formatDuration,
   postMeetingSummary,
+  undoEndWarning,
   undoStartWarning,
   type OfficeHubMeeting,
   type OfficeHubParticipant,
+  type UndoEndTarget,
 } from '@/lib/office-hub';
 import {
   cancelMeeting,
@@ -99,6 +102,7 @@ import {
   startMeeting,
   subscribeMeeting,
   subscribeMeetingParticipants,
+  undoEndMeeting,
   undoStartMeeting,
   getMom,
 } from '@/lib/office-hub-service';
@@ -143,6 +147,8 @@ export default function MeetingDetailPage() {
   const [participants, setParticipants] = useState<OfficeHubParticipant[]>([]);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [undoStartOpen, setUndoStartOpen] = useState(false);
+  const [undoEndOpen, setUndoEndOpen] = useState(false);
+  const [undoEndTo, setUndoEndTo] = useState<UndoEndTarget>('Scheduled');
   const [cancelReason, setCancelReason] = useState('');
   const [cancelScope, setCancelScope] = useState<'occurrence' | 'series'>('occurrence');
   const [tab, setTab] = useState('overview');
@@ -192,6 +198,7 @@ export default function MeetingDetailPage() {
       attendance: canRecordAttendanceFor(meeting, viewer, capabilities),
       run: canRunMeeting(meeting, viewer, capabilities),
       undoStart: canUndoMeetingStart(meeting, viewer, capabilities),
+      undoEnd: canUndoMeetingEnd(meeting, viewer, capabilities),
       isOrganizer: isMeetingOrganizer(meeting, viewer),
     };
   }, [meeting, viewer, capabilities]);
@@ -283,6 +290,20 @@ export default function MeetingDetailPage() {
     if (ok !== null) setUndoStartOpen(false);
   };
   const undoWarning = undoStartWarning(meeting, now);
+
+  const doUndoEnd = async () => {
+    if (!actor) return;
+    const result = await run(() => undoEndMeeting(actor, meeting.id, undoEndTo, { settings }), {
+      success: undoEndTo === 'Scheduled' ? 'End undone, meeting is scheduled again' : 'End undone, meeting is in progress again',
+      failure: 'Could not undo the end',
+    });
+    if (!result) return;
+    setUndoEndOpen(false);
+    for (const warning of result.warnings) {
+      toast({ title: 'One thing to know', description: warning, duration: 12_000 });
+    }
+  };
+  const endWarning = undoEndWarning(meeting, undoEndTo, now);
 
   const doCancel = async () => {
     if (!actor) return;
@@ -559,6 +580,21 @@ export default function MeetingDetailPage() {
                     <CalendarPlus className="h-3.5 w-3.5" />
                     Schedule follow-up
                   </Link>
+                </Button>
+              )}
+              {verdicts?.undoEnd.allowed && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setUndoEndTo('Scheduled');
+                    setUndoEndOpen(true);
+                  }}
+                  disabled={isBusy}
+                  className="gap-1.5"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                  Undo end
                 </Button>
               )}
             </div>
@@ -1026,6 +1062,65 @@ export default function MeetingDetailPage() {
             <Button onClick={() => void doUndoStart()} disabled={isBusy} className="gap-2">
               <Undo2 className="h-4 w-4" />
               Undo start
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={undoEndOpen} onOpenChange={setUndoEndOpen}>
+        <DialogContent size="md" className="gap-4">
+          <DialogHeader>
+            <DialogTitle>Undo the end?</DialogTitle>
+            <DialogDescription>
+              The meeting is opened again and its remaining reminders are set again. Nobody is notified
+              now, and anything already recorded, such as attendance or notes, is kept.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3">
+            <div>
+              <Label className="mb-1 block text-xs">What happened?</Label>
+              <div className="flex flex-wrap gap-1.5">
+                <Button
+                  size="sm"
+                  variant={undoEndTo === 'Scheduled' ? 'default' : 'outline'}
+                  className={cn('text-xs', undoEndTo !== 'Scheduled' && 'bg-white')}
+                  aria-pressed={undoEndTo === 'Scheduled'}
+                  onClick={() => setUndoEndTo('Scheduled')}
+                >
+                  It has not taken place
+                </Button>
+                <Button
+                  size="sm"
+                  variant={undoEndTo === 'In Progress' ? 'default' : 'outline'}
+                  className={cn('text-xs', undoEndTo !== 'In Progress' && 'bg-white')}
+                  aria-pressed={undoEndTo === 'In Progress'}
+                  onClick={() => setUndoEndTo('In Progress')}
+                >
+                  It is still going on
+                </Button>
+              </div>
+              <p className="mt-1.5 text-xs text-muted-foreground">
+                {undoEndTo === 'Scheduled'
+                  ? 'It goes back to Scheduled, and its start is cleared too.'
+                  : 'It goes back to In Progress, and the timer counts from when it started.'}
+              </p>
+            </div>
+
+            {endWarning && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+                <p className="text-xs text-amber-900">{endWarning}</p>
+              </div>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setUndoEndOpen(false)} disabled={isBusy}>
+              Keep it completed
+            </Button>
+            <Button onClick={() => void doUndoEnd()} disabled={isBusy} className="gap-2">
+              <Undo2 className="h-4 w-4" />
+              Undo end
             </Button>
           </DialogFooter>
         </DialogContent>
