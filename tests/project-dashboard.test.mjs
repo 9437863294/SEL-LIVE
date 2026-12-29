@@ -7,6 +7,7 @@ import { attentionLines, dayText, moneyMonths } from '../src/lib/project-dashboa
 import {
   controlFigures, creditFigures, foldLines, guaranteeFigures, licenceFigures, orderFigures, paperFigures, policyFigures, siteLabourFigures, spendFigures, staffFigures, tripFigures, vehicleFigures,
 } from '../src/lib/project-dashboard/figures.ts';
+import { cardRows, cardsBeside } from '../src/lib/project-dashboard/layout.ts';
 import { belongsTo, divisionOf } from '../src/lib/project-dashboard/links.ts';
 import { headsOfAccount, projectReader } from '../src/lib/project-dashboard/project-reader.ts';
 import { executionStatus, scopesTotal, supplyStatus } from '../src/lib/project-dashboard/scopes.ts';
@@ -145,6 +146,13 @@ test('the head of account comes from the request, whatever project that was rais
   const ask = queries(docs, 'p1');
   assert.deepEqual([...(await headsOfAccount(project(), ask, ['DEP/1', 'DEP/2', 'DEP/2']))], [['DEP/1', 'Material'], ['DEP/2', 'Labour']]);
   assert.deepEqual(ask.asked.filter(([, , op]) => op === 'in').map(([, , , values]) => values), [['DEP/2']], 'only the ones not already read are asked for');
+});
+
+test('cards fill their rows: no row of the dashboard ends in a hole', () => {
+  assert.deepEqual([0, 1, 4, 5, 6, 7, 8].map((count) => cardRows(count, 4)), [[], [1], [4], [3, 2], [3, 3], [4, 3], [4, 4]]);
+  assert.deepEqual([4, 7, 8].map((count) => cardRows(count, 3)), [[2, 2], [3, 2, 2], [3, 3, 2]]);
+  assert.deepEqual(cardsBeside(5, 3), [3, 3, 3, 2, 2]);
+  for (let count = 1; count <= 8; count += 1) for (const most of [2, 3, 4]) assert.equal(cardsBeside(count, most).length, count);
 });
 
 test('folding keeps the total', () => {

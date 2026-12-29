@@ -9,7 +9,7 @@
  * link away. Each section is asked for on its own and answers to its own module's rights.
  */
 
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -25,13 +25,13 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { attentionLines, dayText, moneyMonths, pmLink, type BillPages } from '@/lib/project-dashboard/attention';
-import { SECTION_NAMES, SOON_DAYS, foldLines, shown, type DashboardSections, type NextDate, type Part, type ProjectChoice, type SectionName } from '@/lib/project-dashboard/figures';
+import { SECTION_NAMES, SOON_DAYS, foldLines, shown, type DashboardSections, type ProjectChoice, type SectionName } from '@/lib/project-dashboard/figures';
 import { scopesTotal } from '@/lib/project-dashboard/scopes';
-import { projectSlugCanonical } from '@/lib/project-slug';
 import { cn } from '@/lib/utils';
 
 import { useProjectChoices, useProjectSections, type Loaded, type Sections } from './api';
-import { Closed, FigureLines, FixLink, Nothing, PartView, ScopeCard, SectionPanel } from './parts';
+import { Panels } from './panels';
+import { Closed, Nothing, ScopeCard } from './parts';
 
 /* The chart library is most of the page's script, so it comes in its own chunk, behind the figures. */
 const loadCharts = () => import('@/components/bill-tracking/dashboard-charts');
@@ -55,7 +55,6 @@ const never = () => () => undefined;
 
 const count = (value: number) => value.toLocaleString('en-IN');
 const many = (value: number, one: string, more = `${one}s`) => `${count(value)} ${value === 1 ? one : more}`;
-const nextText = (next: NextDate | null): ReactNode => (next ? <span title={`${next.what}: ${many(next.days, 'day')} left`}>{dayText(next.date)}</span> : '—');
 
 /* ── The headline ────────────────────────────────────────────────────────────────────────────── */
 
@@ -225,272 +224,6 @@ function Charts({ sections, projectId, opens }: { sections: Sections; projectId:
           </ChartPanel>
         </>
       ) : null}
-    </div>
-  );
-}
-
-/* ── What stands behind the project ──────────────────────────────────────────────────────────── */
-
-/** A panel links to its register only for somebody who may open it. */
-const openTo = (part: Part<unknown> | undefined, href: string | undefined) => (shown(part) !== null ? href : undefined);
-
-function Panels({ sections, onRetry }: { sections: Sections; onRetry: () => void }) {
-  const { guarantees, insurance, vehicles, people, orders, spend, overview } = sections;
-  const mappingId = overview.data?.mappingId;
-  return (
-    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-      <SectionPanel title="Bank guarantees and LCs" description="Guarantees and letters of credit whose Project names this project." href={openTo(guarantees.data?.guarantees, '/bank-guarantee/register') ?? openTo(guarantees.data?.credits, '/letter-of-credit/register')} section={guarantees} onRetry={onRetry}>
-        {(data) => (
-          <>
-            <PartView part={data.guarantees} title="Bank guarantees">
-              {(figures) =>
-                figures.running || figures.requests ? (
-                  <FigureLines
-                    lines={[
-                      { label: 'Running', value: <Amount value={figures.amount} compact />, note: count(figures.running) },
-                      ...foldLines(figures.purposes, 3, 'Other purposes').map((line) => ({ label: line.label, value: <Amount value={line.amount} compact className="font-normal" />, note: count(line.count) })),
-                      { label: 'Margin blocked', value: <Amount value={figures.margin} compact /> },
-                      figures.expired > 0 && { label: 'Expired', value: count(figures.expired), tone: 'danger' },
-                      { label: `Expiring in ${SOON_DAYS} days`, value: count(figures.soon), tone: figures.soon ? 'warning' : undefined },
-                      { label: 'Next expiry', value: nextText(figures.next) },
-                      figures.requests > 0 && { label: 'Requested, not issued', value: <Amount value={figures.requested} compact />, note: count(figures.requests) },
-                    ]}
-                  />
-                ) : (
-                  <Nothing>No bank guarantee names this project.</Nothing>
-                )
-              }
-            </PartView>
-            <PartView part={data.credits} title="Letters of credit">
-              {(figures) =>
-                figures.running ? (
-                  <FigureLines
-                    lines={[
-                      { label: 'Running', value: <Amount value={figures.amount} compact />, note: count(figures.running) },
-                      { label: 'Accepted, not paid', value: <Amount value={figures.outstanding} compact />, tone: figures.overdue ? 'danger' : undefined, note: figures.overdue ? `${count(figures.overdue)} overdue` : undefined },
-                      { label: 'Next payment', value: nextText(figures.next) },
-                    ]}
-                  />
-                ) : (
-                  <Nothing>No letter of credit is running.</Nothing>
-                )
-              }
-            </PartView>
-          </>
-        )}
-      </SectionPanel>
-
-      <SectionPanel title="Insurance and licences" description="Policies on this project in Insurance, and the licences held for it. The insurance of its vehicles is under Vehicles." href={openTo(insurance.data?.policies, '/insurance/project/all-policies')} section={insurance} onRetry={onRetry}>
-        {(data) => (
-          <>
-            <PartView part={data.policies} title="Policies">
-              {(figures) =>
-                figures.inForce || figures.expired ? (
-                  <FigureLines
-                    lines={[
-                      { label: 'In force', value: count(figures.inForce) },
-                      { label: 'Sum insured', value: figures.sumInsured > 0 ? <Amount value={figures.sumInsured} compact /> : 'Not recorded' },
-                      { label: 'Premium', value: figures.premium > 0 ? <Amount value={figures.premium} compact /> : 'Not recorded' },
-                      figures.expired > 0 && { label: 'Expired', value: count(figures.expired), tone: 'danger' },
-                      { label: `Expiring in ${SOON_DAYS} days`, value: count(figures.soon), tone: figures.soon ? 'warning' : undefined },
-                      { label: 'Next expiry', value: nextText(figures.next) },
-                    ]}
-                  />
-                ) : (
-                  <Nothing>No policy names this project.</Nothing>
-                )
-              }
-            </PartView>
-            <PartView part={data.licences} title="Licences">
-              {(figures) =>
-                figures.inForce || figures.expired ? (
-                  <FigureLines
-                    lines={[
-                      { label: 'In force', value: count(figures.inForce) },
-                      { label: 'To renew', value: count(figures.toRenew), tone: figures.expired ? 'danger' : figures.toRenew ? 'warning' : undefined, note: figures.expired ? `${count(figures.expired)} expired` : undefined },
-                      { label: 'Next expiry', value: nextText(figures.next) },
-                    ]}
-                  />
-                ) : (
-                  <Nothing>No licence is recorded for this project.</Nothing>
-                )
-              }
-            </PartView>
-          </>
-        )}
-      </SectionPanel>
-
-      <SectionPanel title="Vehicles" description="Vehicles assigned to this project in Vehicle Master. Running means Active or Rented there. Sold and scrapped ones are left out. Trips are company-vehicle trips charged to the project this month; km and cost count once a trip is settled." href={openTo(vehicles.data?.vehicles, '/vehicle-management/vehicle-master')} section={vehicles} onRetry={onRetry}>
-        {(data) => (
-          <>
-            <PartView part={data.vehicles}>
-              {(figures) =>
-                figures.total ? (
-                  <FigureLines
-                    lines={[
-                      { label: 'Running', value: count(figures.active), note: `of ${count(figures.total)}` },
-                      ...foldLines(figures.types, 3, 'Other types').map((line) => ({ label: line.label, value: <span className="font-normal">{count(line.count)}</span> })),
-                      { label: 'Under maintenance', value: count(figures.maintenance), tone: figures.maintenance ? 'warning' : undefined },
-                      { label: 'On a trip now', value: count(figures.onTrip) },
-                    ]}
-                  />
-                ) : (
-                  <Nothing>No vehicle is assigned to this project.</Nothing>
-                )
-              }
-            </PartView>
-            <PartView part={data.papers} title="Papers">
-              {(figures) => (
-                <FigureLines
-                  lines={[
-                    figures.insured !== null && { label: 'Insured', value: count(figures.insured) },
-                    figures.uninsured !== null && figures.uninsured > 0 && { label: 'Not insured', value: count(figures.uninsured), tone: 'danger' },
-                    { label: 'Expired or missing, all papers', value: count(figures.expired + figures.missing), tone: figures.expired + figures.missing ? 'danger' : undefined },
-                    { label: `Expiring in ${SOON_DAYS} days`, value: count(figures.soon), tone: figures.soon ? 'warning' : undefined },
-                  ]}
-                />
-              )}
-            </PartView>
-            <PartView part={data.trips} title="Trips this month">
-              {(figures) => (
-                <FigureLines
-                  lines={[
-                    { label: 'Trips', value: count(figures.month), note: figures.now ? `${count(figures.now)} under way` : undefined },
-                    { label: 'Km', value: count(Math.round(figures.km)) },
-                    { label: 'Cost charged', value: <Amount value={figures.cost} compact /> },
-                  ]}
-                />
-              )}
-            </PartView>
-          </>
-        )}
-      </SectionPanel>
-
-      <SectionPanel title="People" description="Employees whose greytHR project value is linked to this project on Employee › Category. People on site are the labour counted in the last daily report." href={openTo(people.data?.staff, '/employee/current')} section={people} onRetry={onRetry}>
-        {(data) => (
-          <>
-            <PartView part={data.staff} title="Employees">
-              {(figures) =>
-                data.match === 'none' ? (
-                  <Nothing>
-                    No greytHR project value is linked to this project, so its employees cannot be counted. <FixLink href="/employee/category">Link it</FixLink>
-                  </Nothing>
-                ) : (
-                  <>
-                    <FigureLines
-                      lines={[
-                        { label: 'Working', value: count(figures.working) },
-                        ...foldLines(figures.departments, 5, 'Other departments').map((line) => ({ label: line.label, value: <span className="font-normal">{count(line.count)}</span> })),
-                      ]}
-                    />
-                    {data.match === 'name' ? (
-                      <p className="mt-2 text-xs text-amber-700">
-                        Matched by name only. <FixLink href="/employee/category">Link it</FixLink> to be sure.
-                      </p>
-                    ) : null}
-                  </>
-                )
-              }
-            </PartView>
-            <PartView part={data.labour} title="On site">
-              {(figures) => (figures ? <FigureLines lines={[{ label: 'People on site', value: count(figures.people), note: dayText(figures.date) }]} /> : <Nothing>No daily report has counted people yet.</Nothing>)}
-            </PartView>
-            <PartView part={data.vacancies} title="Hiring">
-              {(figures) => <FigureLines lines={[{ label: 'Positions to fill', value: count(figures.positions), note: figures.requirements ? many(figures.requirements, 'requirement') : undefined }]} />}
-            </PartView>
-          </>
-        )}
-      </SectionPanel>
-
-      <SectionPanel title="Purchase orders" description="Orders issued to vendors: the items added up, before discount, charges and GST." href={openTo(orders.data?.orders, pmLink(mappingId, 'purchase-orders'))} section={orders} onRetry={onRetry}>
-        {(data) => (
-          <PartView part={data.orders}>
-            {(figures) =>
-              figures.count || figures.drafts ? (
-                <FigureLines
-                  lines={[
-                    { label: 'Ordered', value: <Amount value={figures.value} compact />, note: count(figures.count) },
-                    { label: 'Received at site', value: <Amount value={figures.received} compact /> },
-                    { label: 'Still to come', value: <Amount value={Math.max(0, figures.value - figures.received)} compact /> },
-                    { label: 'Past delivery date', value: count(figures.late), tone: figures.late ? 'warning' : undefined },
-                    figures.drafts > 0 && { label: 'Drafts, not issued', value: count(figures.drafts) },
-                  ]}
-                />
-              ) : (
-                <Nothing>No purchase order on this project yet.</Nothing>
-              )
-            }
-          </PartView>
-        )}
-      </SectionPanel>
-
-      <SectionPanel title="Subcontractors" description="Work orders given to subcontractors, and their bills still in approval." href={openTo(orders.data?.workOrders, overview.data ? `/subcontractors-management/${projectSlugCanonical(overview.data.project.name)}` : undefined)} section={orders} onRetry={onRetry}>
-        {(data) => (
-          <>
-            <PartView part={data.workOrders}>
-              {(figures) =>
-                figures.count ? (
-                  <FigureLines
-                    lines={[
-                      { label: 'Work orders', value: <Amount value={figures.value} compact />, note: count(figures.count) },
-                      { label: 'Billed by them', value: <Amount value={figures.billed} compact /> },
-                      { label: 'Left to bill', value: <Amount value={figures.balance} compact /> },
-                    ]}
-                  />
-                ) : (
-                  <Nothing>No work order on this project yet.</Nothing>
-                )
-              }
-            </PartView>
-            <PartView part={data.bills} title="Bills in approval">
-              {(figures) => <FigureLines lines={[{ label: 'Net payable', value: <Amount value={figures.pendingAmount} compact />, note: many(figures.pending, 'bill') }]} />}
-            </PartView>
-          </>
-        )}
-      </SectionPanel>
-
-      <SectionPanel title="Site account" description="The site's own cash: what it received from head office and what it has spent. The money sent is already in Spent above, so this is not added to it." href={openTo(spend.data?.site, '/site-account-statement')} section={spend} onRetry={onRetry}>
-        {(data) => (
-          <PartView part={data.site}>
-            {(figures) =>
-              figures ? (
-                <FigureLines
-                  lines={[
-                    { label: 'Received by the site', value: <Amount value={figures.received} compact /> },
-                    { label: 'Spent by the site', value: <Amount value={figures.spent} compact /> },
-                    { label: 'In hand', value: <Amount value={figures.balance} compact signed />, tone: figures.balance < 0 ? 'danger' : 'good' },
-                    { label: 'Last expense', value: dayText(figures.lastSpent) || '—' },
-                  ]}
-                />
-              ) : (
-                <Nothing>No site account is set up for this project.</Nothing>
-              )
-            }
-          </PartView>
-        )}
-      </SectionPanel>
-
-      <SectionPanel title="Risks, quality and safety" description="Open records in Project Controls." href={openTo(overview.data?.controls, pmLink(mappingId, 'controls'))} section={overview} onRetry={onRetry}>
-        {(data) => (
-          <>
-            <PartView part={data.controls}>
-              {(figures) =>
-                figures.kinds.length || figures.nextMilestone || figures.lateMilestones ? (
-                  <FigureLines
-                    lines={[
-                      ...figures.kinds.map((kind) => ({ label: `${kind.kind}, open`, value: count(kind.open), note: kind.overdue ? `${count(kind.overdue)} overdue` : undefined, tone: kind.overdue ? ('warning' as const) : undefined })),
-                      { label: 'Next milestone', value: nextText(figures.nextMilestone) },
-                      figures.lateMilestones > 0 && { label: 'Milestones missed', value: count(figures.lateMilestones), tone: 'danger' },
-                    ]}
-                  />
-                ) : (
-                  <Nothing>Nothing is recorded in Project Controls.</Nothing>
-                )
-              }
-            </PartView>
-          </>
-        )}
-      </SectionPanel>
     </div>
   );
 }

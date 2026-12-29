@@ -1,22 +1,20 @@
 'use client';
 
 /**
- * The pieces of the Project Dashboard: a panel for one module's figures, its lines, and the cards of
- * Supply, Civil and Erection. The panel frame, the figure strip and the money format are the app's.
+ * The pieces of the Project Dashboard: a card for one module's figures, the lines of the modules with
+ * none, and the cards of Supply, Civil and Erection. The frame and the money format are the app's.
  */
 
 import Link from 'next/link';
-import { AlertTriangle, CheckCircle2, Lock } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, CircleDashed, Lock, type LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { ChartPanel } from '@/components/bill-tracking/chart-panel';
 import { Amount, BtError, percentText } from '@/components/bill-tracking/bt-ui';
+import { StatusBadge } from '@/components/shared/status-badge';
 import { Skeleton } from '@/components/ui/skeleton';
-import type { Part } from '@/lib/project-dashboard/figures';
 import type { ScopeStatus } from '@/lib/project-dashboard/scopes';
 import { cn } from '@/lib/utils';
-
-import type { Loaded } from './api';
 
 /** Why a part has no figures: the right that shows them. */
 export function Closed({ needs }: { needs: string }) {
@@ -32,75 +30,156 @@ export function Nothing({ children }: { children: ReactNode }) {
   return <p className="text-sm text-muted-foreground">{children}</p>;
 }
 
-export interface FigureLine {
+/* ── A card of one module's figures ──────────────────────────────────────────────────────────── */
+
+export interface Fact {
   label: string;
   value: ReactNode;
-  /** A short fact after the label: "3 requests". */
+  /** A short fact after the value: "214 km". */
   note?: string;
-  tone?: 'danger' | 'warning' | 'good';
+  tone?: 'danger' | 'warning';
+  /** Said on hover, where the value alone does not say why. */
+  title?: string;
 }
 
-const TONE = { danger: 'text-rose-700', warning: 'text-amber-700', good: 'text-emerald-700' } as const;
+/** What a card says, in the same places on every card: one figure, one bar, up to three facts. */
+export interface CardBody {
+  icon: LucideIcon;
+  figure: ReactNode;
+  /** What the figure is, after it: "running", "ordered". */
+  unit: string;
+  detail?: ReactNode;
+  badge?: { tone: 'danger' | 'warning' | 'success'; text: string };
+  bar?: ReactNode;
+  facts: readonly Fact[];
+  /** Rows of the project this person may not see. */
+  leftOut?: number;
+}
 
-export function FigureLines({ lines }: { lines: readonly (FigureLine | null | false)[] }) {
+const FACT_TONE = { danger: 'text-rose-700', warning: 'text-amber-700' } as const;
+
+function Facts({ facts }: { facts: readonly Fact[] }) {
   return (
-    <dl className="space-y-1.5 text-sm">
-      {lines.map((line) =>
-        line ? (
-          <div key={line.label} className="flex items-baseline justify-between gap-3">
-            <dt className="min-w-0">
-              {line.label}
-              {line.note ? <span className="ml-1 text-xs text-muted-foreground">({line.note})</span> : null}
-            </dt>
-            <dd className={cn('shrink-0 text-right font-semibold tabular-nums', line.tone && TONE[line.tone])}>{line.value}</dd>
-          </div>
-        ) : null,
-      )}
+    <dl className={cn('mt-auto grid divide-x divide-slate-100 border-t border-slate-100 pt-3', facts.length === 2 ? 'grid-cols-2' : 'grid-cols-3')}>
+      {facts.map((fact) => (
+        <div key={fact.label} className="min-w-0 px-3 first:pl-0 last:pr-0" title={fact.title}>
+          <dt className="text-xs leading-tight text-muted-foreground">{fact.label}</dt>
+          <dd className={cn('mt-0.5 text-sm font-semibold tabular-nums', fact.tone && FACT_TONE[fact.tone])}>
+            {fact.value}
+            {fact.note ? <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">{fact.note}</span> : null}
+          </dd>
+        </div>
+      ))}
     </dl>
   );
 }
 
-/** A heading inside a panel that holds two modules' figures. */
-function PartTitle({ children }: { children: ReactNode }) {
-  return <h3 className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-slate-500">{children}</h3>;
+export interface Slice {
+  label: string;
+  /** What the slice's width is measured by. */
+  size: number;
+  value: ReactNode;
+  className: string;
 }
 
-/** One part of a panel: its figures, the right it takes, or a word about rows left out. */
-export function PartView<T>({ part, title, children }: { part: Part<T>; title?: string; children: (figures: T) => ReactNode }) {
+/* Bill Tracking's validated three in their fixed order, then grey for the rest. */
+const SLICE_COLOURS = ['bg-[#2a78d6] dark:bg-[#3987e5]', 'bg-[#1baf7a] dark:bg-[#199e70]', 'bg-[#eb6834] dark:bg-[#d95926]', 'bg-slate-400'] as const;
+/** Slices a bar shows: three named ones and the rest together. */
+export const SLICES = SLICE_COLOURS.length;
+export const sliceColour = (index: number): string => SLICE_COLOURS[Math.min(index, SLICES - 1)]!;
+
+/** One whole and what it is made of. The names and figures are under it, so colour never says it alone. */
+export function SplitBar({ slices }: { slices: readonly Slice[] }) {
+  const here = slices.filter((slice) => slice.size > 0);
+  if (!here.length) return null;
   return (
     <div>
-      {title ? <PartTitle>{title}</PartTitle> : null}
-      {part.state === 'closed' ? (
-        <Closed needs={part.needs} />
-      ) : (
-        <>
-          {children(part.figures)}
-          {part.leftOut > 0 ? <p className="mt-2 text-xs text-amber-700">{part.leftOut.toLocaleString('en-IN')} more record{part.leftOut === 1 ? ' is' : 's are'} not open to you, so not counted here.</p> : null}
-        </>
-      )}
+      <div className="flex h-2 gap-0.5 overflow-hidden rounded-full" aria-hidden="true">
+        {here.map((slice) => (
+          <div key={slice.label} className={cn('min-w-1 basis-0', slice.className)} style={{ flexGrow: slice.size }} />
+        ))}
+      </div>
+      <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+        {here.map((slice) => (
+          <li key={slice.label} className="flex min-w-0 items-center gap-1.5">
+            <span className={cn('h-2 w-2 shrink-0 rounded-full', slice.className)} aria-hidden="true" />
+            <span className="min-w-0 truncate text-muted-foreground" title={slice.label}>{slice.label}</span>
+            <span className="shrink-0 font-semibold tabular-nums">{slice.value}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
 
-/** A panel whose section is on its way, failed, or here. */
-export function SectionPanel<T>({ title, description, href, linkLabel, section, onRetry, children }: { title: string; description?: string; href?: string; linkLabel?: string; section: Loaded<T>; onRetry: () => void; children: (data: T) => ReactNode }) {
+/** A module's card: what it says, or its place while that is on its way or could not be read. */
+export function FigureCard({ title, description, href, body, error, onRetry, className }: { title: string; description?: string; href?: string; body: CardBody | null; error?: string | null; onRetry: () => void; className?: string }) {
+  const Icon = body?.icon;
   return (
-    <ChartPanel title={title} description={description} href={href} linkLabel={linkLabel} bodyClassName="space-y-4">
-      {section.data ? (
-        <>
-          {section.error ? <BtError message={`Not refreshed: ${section.error}`} onRetry={onRetry} /> : null}
-          {children(section.data)}
-        </>
-      ) : section.error ? (
-        <BtError message={section.error} onRetry={onRetry} />
-      ) : (
-        <div className="space-y-2.5" role="status" aria-label={`Loading ${title}`}>
-          {[0, 1, 2, 3].map((line) => (
-            <Skeleton key={line} className="h-4 w-full" />
-          ))}
-        </div>
-      )}
-    </ChartPanel>
+    <div className={cn('flex min-w-0 [&>section]:w-full', className)}>
+      <ChartPanel title={title} description={description} href={href} bodyClassName="flex flex-col gap-3">
+        {error ? <BtError message={body ? `Not refreshed: ${error}` : error} onRetry={onRetry} /> : null}
+        {body && Icon ? (
+          <>
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700" aria-hidden="true">
+                <Icon className="h-5 w-5" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <p className="min-w-0">
+                    <span className="text-xl font-semibold leading-tight tabular-nums">{body.figure}</span> <span className="text-sm text-muted-foreground">{body.unit}</span>
+                  </p>
+                  {body.badge ? <StatusBadge tone={body.badge.tone}>{body.badge.text}</StatusBadge> : null}
+                </div>
+                {body.detail ? <div className="text-xs text-muted-foreground">{body.detail}</div> : null}
+              </div>
+            </div>
+            {body.bar}
+            {body.leftOut ? <p className="text-xs text-amber-700">{body.leftOut.toLocaleString('en-IN')} more record{body.leftOut === 1 ? ' is' : 's are'} not open to you, so not counted here.</p> : null}
+            <Facts facts={body.facts} />
+          </>
+        ) : error ? null : (
+          <div className="space-y-4" role="status" aria-label={`Loading ${title}`}>
+            <Skeleton className="h-10 w-2/3" />
+            <Skeleton className="h-4 w-full" />
+            <Skeleton className="h-10 w-full" />
+          </div>
+        )}
+      </ChartPanel>
+    </div>
+  );
+}
+
+export interface QuietLine {
+  key: string;
+  title: string;
+  text: ReactNode;
+  closed: boolean;
+  href?: string;
+}
+
+/** The modules with nothing to draw, a line each: nothing recorded, or not open to this person. */
+export function QuietLines({ lines }: { lines: readonly QuietLine[] }) {
+  if (!lines.length) return null;
+  return (
+    <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white shadow-sm" aria-label="Nothing to show">
+      {lines.map((line) => {
+        const Icon = line.closed ? Lock : CircleDashed;
+        return (
+          <li key={line.key} className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 px-4 py-2 text-[12.5px]">
+            <Icon className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
+            <span className="font-semibold">{line.title}</span>
+            <span className="min-w-0 text-muted-foreground">{line.text}</span>
+            {line.href ? (
+              <Link href={line.href} className="ml-auto shrink-0 font-medium text-emerald-700 hover:underline" aria-label={`Open ${line.title}`}>
+                Open
+              </Link>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -112,7 +191,7 @@ const SCOPE_WORDS = {
   erection: { title: 'Erection', done: 'Work done', agreed: 'Certified by the client' },
 } as const;
 
-function ShareBar({ label, amount, percent, className }: { label: string; amount: number; percent: number | null; className: string }) {
+export function ShareBar({ label, amount, percent, className }: { label: string; amount: number; percent: number | null; className: string }) {
   return (
     <div>
       <div className="flex items-baseline justify-between gap-3 text-xs">
@@ -164,7 +243,7 @@ export function ScopeCard({ scope, href }: { scope: ScopeStatus; href?: string }
   );
 }
 
-/** The small link under a panel's part, to the page that puts right what it says. */
+/** A small link in a sentence, to the page that puts right what it says. */
 export function FixLink({ href, children }: { href: string; children: ReactNode }) {
   return (
     <Link href={href} className="font-medium text-emerald-700 hover:underline">
