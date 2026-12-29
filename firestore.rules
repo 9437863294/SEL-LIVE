@@ -70,6 +70,10 @@ service cloud.firestore {
         'hotelSavedViews', 'hotelSchedules', 'hotelSettings', 'hotelStockBalances', 'hotelStockDocuments',
         'hotelStockItems', 'hotelStockLedger', 'hotelTransfers', 'hotelUploads', 'hotelVendorProfiles',
         'hotelVerifications', 'hotelWarrantyClaims', 'hotelWorkOrders',
+        // Labour Compliance (src/lib/compliance): wages, identity numbers and submitted registers. Only
+        // /api/compliance reads or writes them; a pack's subcollections are closed with it.
+        'compliancePrincipals', 'compliancePurchaseOrders', 'complianceDeployments', 'compliancePeople',
+        'compliancePacks', 'complianceFiles', 'complianceHistory', 'complianceSettings',
         // Master Drawing List: every read and write goes through /api/master-drawing-list on the
         // Admin SDK (src/lib/master-drawing-list/server), which recalculates each item's status.
         'mdl_imports', 'mdl_items', 'mdl_projects', 'mdl_settings',

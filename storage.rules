@@ -132,6 +132,15 @@ service firebase.storage {
       allow read, write: if false;
     }
 
+    // Labour Compliance registers and proofs: compliance/{poId}/{yyyy-mm}/…
+    //
+    // Written and read only by the server (Admin SDK) through /api/compliance, which checks the
+    // caller's Labour Compliance permissions. The registers print wages and Aadhaar numbers, so the
+    // prefix is closed to clients and kept out of the catch-all below.
+    match /compliance/{allPaths=**} {
+      allow read, write: if false;
+    }
+
     // HR candidate resumes: hr-resumes/{organizationId}/{resumeId} (src/lib/hr-resume.ts).
     //
     // Written and read only by the server (Admin SDK): the Add candidate dialog uploads through
@@ -182,6 +191,7 @@ service firebase.storage {
         && !allPaths.matches('hotel/.*')
         && !allPaths.matches('master-drawing-list/.*')
         && !allPaths.matches('hr-resumes/.*')
+        && !allPaths.matches('compliance/.*')
         && !allPaths.matches('branding/.*')
         && !allPaths.matches('profile-photos/.*')
         && !allPaths.matches('organizations/[^/]+/fixed-deposits/.*')

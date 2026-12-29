@@ -94,6 +94,8 @@
     "server-monitoring:jobs": "node scripts/server-monitoring-jobs.mjs",
     "typecheck:server-monitoring": "tsc -p tsconfig.server-monitoring.json",
     "test:server-monitoring": "node --experimental-strip-types --import ./tests/helpers/server-module-hooks.mjs --test tests/server-monitoring-domain.test.mjs tests/server-monitoring-flow.test.mjs tests/server-monitoring-app.test.mjs tests/server-monitoring-ops.test.mjs",
+    "test:compliance": "node --experimental-strip-types --test tests/compliance-golden.test.mjs tests/compliance-domain.test.mjs && node --no-warnings --experimental-transform-types --import ./tests/helpers/server-module-hooks.mjs --test tests/compliance-flow.test.mjs",
+    "typecheck:compliance": "tsc -p tsconfig.compliance.json",
     "test:hotel": "node --experimental-strip-types --import ./tests/helpers/server-module-hooks.mjs --test tests/hotel-domain.test.mjs tests/hotel-flow.test.mjs",
     "test:fleet": "node --experimental-strip-types --import ./tests/helpers/server-module-hooks.mjs --test tests/fleet-domain.test.mjs tests/fleet-flow.test.mjs tests/fleet-jobs.test.mjs tests/employee-projects.test.mjs tests/trip-tracking.test.mjs tests/view-as.test.mjs",
     "typecheck:driver-management": "tsc -p tsconfig.driver-management.json",

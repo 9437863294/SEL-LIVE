@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "incremental": false
+  },
+  "include": [
+    "node_modules/next/types/global.d.ts",
+    "node_modules/next/image-types/global.d.ts",
+    "src/env.d.ts",
+    "src/lib/compliance/**/*.ts",
+    "src/app/api/compliance/**/*.ts",
+    "src/app/(protected)/hr/compliance/**/*.tsx",
+    "src/components/hr/compliance/**/*.ts",
+    "src/components/hr/compliance/**/*.tsx"
+  ],
+  "exclude": []
+}

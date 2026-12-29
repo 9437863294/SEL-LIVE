@@ -796,6 +796,53 @@ export const fetchEmployeeMuster = (
     config: options.config,
   });
 
+/** One line of one person's payslip: `BASIC`, `PF`, `GROSS`… */
+export interface GreytHRSalaryLine {
+  employeeNo?: string | null;
+  employeeName?: string | null;
+  itemName?: string | null;
+  description?: string | null;
+  amount?: number | string | null;
+  /** `INCOME`, `DEDUCT` or something else (totals, employer share). */
+  type?: string | null;
+}
+
+/**
+ * `/payroll/v2/employees/salary/statement/{YYYY-MM-01}` — every payslip line of a month.
+ *
+ * Paged by hand rather than with `fetchAllPages`: this endpoint's envelope has not been confirmed to
+ * carry `hasNext`, and stopping after one page would silently leave people unpaid. So it asks from
+ * page 0 until a page is empty. If the endpoint turns out to count from 1 and answers page 0 with
+ * page 1's rows, the repeat is dropped. A month with no payroll answers 404, which is no lines.
+ */
+export async function fetchSalaryStatement(
+  month: string,
+  options: { size?: number; config?: GreytHRConfig } = {},
+): Promise<{ rows: GreytHRSalaryLine[]; complete: boolean }> {
+  if (!/^\d{4}-\d{2}$/.test(month)) throw new Error(`"${month}" is not a YYYY-MM month.`);
+  const rows: GreytHRSalaryLine[] = [];
+  let previous = '';
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    let json: GreytHRPagedResponse<GreytHRSalaryLine>;
+    try {
+      json = await greytHRRequest<GreytHRPagedResponse<GreytHRSalaryLine>>(`/payroll/v2/employees/salary/statement/${month}-01`, {
+        label: 'salary statement', config: options.config, query: { page, size: options.size ?? 500 },
+      });
+    } catch (error) {
+      if (error instanceof GreytHRError && error.status === 404) return { rows, complete: true };
+      throw error;
+    }
+    const batch = Array.isArray(json?.data) ? json.data : [];
+    if (!batch.length) return { rows, complete: true };
+    const signature = JSON.stringify(batch);
+    if (signature !== previous) rows.push(...batch);
+    previous = signature;
+    if (json.pages?.hasNext === false) return { rows, complete: true };
+    await sleep(INTER_REQUEST_DELAY_MS);
+  }
+  return { rows, complete: false };
+}
+
 /* ------------------------------------------------------------------------------------------------
  * Single employee
  * ---------------------------------------------------------------------------------------------- */

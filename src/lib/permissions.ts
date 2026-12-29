@@ -386,6 +386,10 @@ export const permissionModules = {
     Referrals: ["View", "Refer", "Process", "Approve Reward", "Delete"],
     Agencies: ["View", "Add", "Edit", "Deactivate", "Delete", "View Performance"],
     "Recruitment Cost": ["View", "Add", "Edit", "Delete", "Export"],
+    // The monthly statutory registers per purchase order (src/lib/compliance). `View` shows wages;
+    // `Download Registers` gives the files, which print Aadhaar numbers in full, and `View Aadhaar`
+    // unmasks one on screen. `Manage Setup` is the POs, deployments and settings.
+    "Labour Compliance": ["View", "Edit", "Generate", "Download Registers", "Submit", "Reopen", "Manage Setup", "View Aadhaar"],
     Reports: ["View", "Export", "View Sensitive Data"],
     Settings: [
       "View",
