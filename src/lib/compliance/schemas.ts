@@ -16,6 +16,9 @@ const optionalDate = (label: string) => z.string().refine((value) => value === '
 const money = (label: string, max = 100_000_000) => z.number({ required_error: `${label} is required.`, invalid_type_error: `${label} must be a number.` }).finite(`${label} must be a number.`).min(0, `${label} cannot be negative.`).max(max, `${label} is too large.`);
 const percent = (label: string) => money(label, 100);
 const id = z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/, 'That record is not valid.');
+/** A record picked from a list. */
+const picked = (message: string) => z.string().trim().min(1, message).max(200).regex(/^[A-Za-z0-9_-]+$/, message);
+const person = picked('Choose a person.');
 export const monthSchema = z.string().refine(isMonth, 'Choose a month.');
 
 export const principalSchema = z.object({
@@ -58,7 +61,7 @@ const orderFields = z.object({
   poNumber: needed('PO number', 80),
   title: needed('Title'),
   shortName: needed('Short name for files', 60),
-  principalId: id,
+  principalId: picked('Choose the principal employer.'),
   placeOfWork: text('Place of work', 300),
   contractor: text('Contractor name and address', 500),
   establishment: needed('Establishment name'),
@@ -115,15 +118,15 @@ export const personSchema = z.object(Object.fromEntries(PERSON_FIELDS.map((field
 /* ── the month ── */
 
 export const incidentSchemas = {
-  ot: z.object({ employeeId: id, date: date('Date'), hours: money('Hours', 24).positive('Hours must be more than zero.'), rate: money('Normal rate', 100_000), otRate: money('Overtime rate', 100_000).positive('The overtime rate must be more than zero.') }).strict(),
+  ot: z.object({ employeeId: person, date: date('Date'), hours: money('Hours', 24).positive('Hours must be more than zero.'), rate: money('Normal rate', 100_000), otRate: money('Overtime rate', 100_000).positive('The overtime rate must be more than zero.') }).strict(),
   fines: z.object({
-    employeeId: id, kind: z.enum(['fine', 'damage', 'advance']), date: date('Date'), particulars: needed('Particulars', 300), showedCause: text('Whether the worker showed cause', 120).default(''),
+    employeeId: person, kind: z.enum(['fine', 'damage', 'advance']), date: date('Date'), particulars: needed('Particulars', 300), showedCause: text('Whether the worker showed cause', 120).default(''),
     amount: money('Amount').positive('The amount must be more than zero.'), recFirst: optionalDate('First instalment').default(''), recLast: optionalDate('Last instalment').default(''), remarks: text('Remarks', 300).default(''),
   }).strict().refine((value) => !value.recFirst || !value.recLast || value.recLast >= value.recFirst, { message: 'The last instalment is before the first.', path: ['recLast'] }),
   accidents: z.object({ name: needed('Injured person'), date: date('Date of accident'), reportDate: optionalDate('Date of report').default(''), nature: needed('Nature of accident', 400), returnDate: optionalDate('Date of return').default(''), daysAbsent: text('Days absent', 20).default('') })
     .strict().refine((value) => !value.returnDate || value.returnDate >= value.date, { message: 'The person cannot return before the accident.', path: ['returnDate'] }),
   compoff: z.object({
-    employeeId: id, relay: text('Group or relay', 60).default(''), order: text('Exempting order', 120).default(''), quarter: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+    employeeId: person, relay: text('Group or relay', 60).default(''), order: text('Exempting order', 120).default(''), quarter: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
     lost: text('Rest days lost', 120).default(''), given: text('Compensatory holidays given', 120).default(''), carried: text('Carried to next year', 60).default(''), remarks: text('Remarks', 300).default(''),
   }).strict(),
 } as const;
@@ -149,5 +152,5 @@ export const settingsSchema = z.object({
   attendance: z.record(z.string().trim().min(1).max(20), z.enum(DAY_CODES)),
   payItems: z.record(z.string().trim().min(1).max(120), z.enum(PAY_COLUMNS as [PayColumn, ...PayColumn[]])),
   challanReading: z.boolean(),
-  dueSoonDays: z.number().int().min(0).max(28),
-}).strict();
+  dueSoonDays: z.number().int('Use whole days.').min(0).max(28, 'At most 28 days.'),
+}).strict().partial();

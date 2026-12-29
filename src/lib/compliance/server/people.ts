@@ -85,12 +85,12 @@ export async function personDetail(context: ComplianceContext, employeeId: strin
   if (!facts) throw new ComplianceError('That person was not found in the employee list.', 404);
   if (showAadhaar) logAfter(context, 'Viewed Aadhaar', employeeId, facts.name);
   const shown = (value: string | undefined) => (showAadhaar ? value ?? '' : maskAadhaar(value ?? ''));
-  const { aadhaar: typedAadhaar, ...typed } = facts.typed;
+  const typed: PersonFacts['typed'] = { ...facts.typed, ...(hasPersonValue(facts.typed.aadhaar) ? { aadhaar: shown(facts.typed.aadhaar) } : {}) };
   return {
     person: {
       ...facts,
       greythr: { ...facts.greythr, aadhaar: shown(facts.greythr.aadhaar) },
-      typed: hasPersonValue(typedAadhaar) ? { ...typed, aadhaar: shown(typedAadhaar) } : typed,
+      typed,
       value: { ...facts.value, aadhaar: shown(facts.value.aadhaar) },
     },
   };

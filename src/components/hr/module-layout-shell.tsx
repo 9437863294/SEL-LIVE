@@ -17,6 +17,7 @@ import {
   ListChecks,
   Plus,
   Settings,
+  ShieldCheck,
   Sparkles,
   Target,
   UserPlus,
@@ -84,6 +85,9 @@ const navItems: NavItem[] = [
   { id: 'referrals', href: '/hr/referrals', label: 'Employee Referrals', resource: 'Referrals', icon: Handshake, tone: 'pink', group: 'talent' },
   { id: 'agencies', href: '/hr/agencies', label: 'Recruitment Agencies', resource: 'Agencies', icon: Banknote, tone: 'slate', group: 'talent' },
 
+  // Its purchase orders open from inside it, and its settings are a tab of HR Settings.
+  { id: 'compliance', href: '/hr/compliance', label: 'Labour Compliance', resource: 'Labour Compliance', icon: ShieldCheck, tone: 'indigo', group: 'compliance' },
+
   { id: 'reports', href: '/hr/reports', label: 'Reports', resource: 'Reports', icon: FileText, tone: 'stone', group: 'reports' },
   { id: 'settings', href: '/hr/settings', label: 'Settings', resource: 'Settings', icon: Settings, tone: 'zinc', group: 'settings' },
 ];
@@ -94,10 +98,11 @@ const GROUP_LABELS: Record<string, string> = {
   manpower: 'Manpower',
   recruitment: 'Recruitment',
   talent: 'Talent',
+  compliance: 'Compliance',
   reports: 'Reports',
   settings: 'Settings',
 };
-const GROUP_ORDER = ['overview', 'manpower', 'recruitment', 'talent', 'reports', 'settings'];
+const GROUP_ORDER = ['overview', 'manpower', 'recruitment', 'talent', 'compliance', 'reports', 'settings'];
 
 /**
  * Two screens are open to anyone who can see the module, for the same reason the travel module opens

@@ -42,7 +42,7 @@ export async function settingsFor(context: ComplianceContext): Promise<Complianc
 export async function saveSettings(context: ComplianceContext, body: unknown) {
   need(context, 'setup');
   const input = parse(settingsSchema, body);
-  // Field by field, so a mapping taken off really goes; what greytHR has sent is left alone.
+  // Each section sends its own part, whole, so a mapping taken off really goes; the rest is left alone.
   const ref = col('settings').doc(context.organizationId);
   await db().runTransaction(async (tx) => {
     const before = (await tx.get(ref)).data() ?? {};

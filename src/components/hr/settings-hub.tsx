@@ -33,6 +33,7 @@ import { HrChipToggle } from './hr-multi-picker';
 import { HR_CTC_BASES } from '@/lib/hr-ctc';
 import { cn } from '@/lib/utils';
 import { HrHeroBanner } from './hr-hero';
+import { ComplianceSettingsTab } from './compliance/settings';
 
 /** Who an escalation level can notify, in words. */
 const ESCALATION_AUDIENCES = [
@@ -61,7 +62,7 @@ const ESCALATION_AUDIENCES = [
 type SectionKey = keyof HrSettings;
 
 const TABS = [
-  'general', 'automation', 'masters', 'approvals', 'fields', 'compensation', 'sla', 'offers', 'letter', 'appointment', 'documents', 'interviews', 'referrals', 'notifications', 'deleted',
+  'general', 'automation', 'masters', 'approvals', 'fields', 'compensation', 'sla', 'offers', 'letter', 'appointment', 'documents', 'interviews', 'referrals', 'notifications', 'compliance', 'deleted',
 ] as const;
 type TabKey = (typeof TABS)[number];
 
@@ -80,6 +81,7 @@ export default function HrSettingsHub() {
   const [draft, setDraft] = useState<HrSettings>(settings);
   const [savingSection, setSavingSection] = useState<string | null>(null);
   const [tab, setTab] = useState<TabKey>(tabFromHash);
+  const [complianceOpened, setComplianceOpened] = useState(() => tabFromHash() === 'compliance');
 
   useEffect(() => {
     setDraft(settings);
@@ -87,6 +89,7 @@ export default function HrSettingsHub() {
 
   const changeTab = (value: string) => {
     setTab(value as TabKey);
+    if (value === 'compliance') setComplianceOpened(true);
     window.history.replaceState(null, '', `#${value}`);
   };
 
@@ -156,8 +159,17 @@ export default function HrSettingsHub() {
           <TabsTrigger value="interviews">Interviews</TabsTrigger>
           <TabsTrigger value="referrals">Referrals</TabsTrigger>
           <TabsTrigger value="notifications">Notifications</TabsTrigger>
+          {permissions.can('Manage Setup', 'Labour Compliance') && <TabsTrigger value="compliance">Labour compliance</TabsTrigger>}
           <TabsTrigger value="deleted">Deleted records</TabsTrigger>
         </TabsList>
+
+        {/* ── Labour compliance ── kept by the server, not in HR's settings document */}
+        {/* Loaded when first opened, then kept, so moving between tabs does not lose what is typed. */}
+        {complianceOpened && (
+          <TabsContent value="compliance" forceMount className="data-[state=inactive]:hidden">
+            <ComplianceSettingsTab />
+          </TabsContent>
+        )}
 
         {/* ── General ── */}
         <TabsContent value="general">

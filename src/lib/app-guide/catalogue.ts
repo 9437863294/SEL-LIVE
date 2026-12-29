@@ -442,6 +442,8 @@ export const APP_GUIDE: readonly GuideModule[] = [
     ['/talent-pool', 'Talent Pool', 'Good candidates kept for later.', 'Talent Pool'],
     ['/referrals', 'Employee Referrals', 'Candidates referred by employees.', 'Referrals'],
     ['/agencies', 'Recruitment Agencies', 'Agencies and their terms.', 'Agencies'],
+    ['/compliance', 'Labour Compliance', 'Monthly statutory registers for each purchase order: muster roll, Form D, PF and ESI challans, BAMS submission.', 'Labour Compliance'],
+    ['/compliance/orders', 'Compliance purchase orders', 'Purchase orders, who is deployed on them, minimum wages and the documents each one needs.', 'Labour Compliance:Manage Setup', SETUP],
     ['/reports', 'Reports', 'All HR reports.', 'Reports', REPORT],
     ['/reports/open-positions', 'Open Position Report', 'Positions still to be filled.', 'Reports', REPORT],
     ['/reports/requirement-ageing', 'Requirement Ageing', 'How long positions have been open.', 'Reports', REPORT],

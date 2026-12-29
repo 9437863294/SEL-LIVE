@@ -10,7 +10,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { dayCodes, halves, monthShare, windowDays } from '../attendance';
 import { BLOCKING, checklistProgress, packProblems, type Problem, type Progress } from '../checks';
-import { daysBetween, dueDate, firstDay, lastDay, monthLabel, pad, touchesMonth } from '../dates';
+import { daysBetween, dmy, dueDate, firstDay, lastDay, monthLabel, pad, touchesMonth } from '../dates';
 import { rateFor } from '../defaults';
 import { prepare, r2, type Prepared, type RegisterInput, type RegisterPerson, type RegisterRow } from '../engine';
 import { readPayslip } from '../pay';
@@ -378,7 +378,7 @@ async function perform(context: ComplianceContext, order: ComplianceOrder, month
         if (!pack || !isLocked(pack.status)) throw new ComplianceError('This month is not submitted.', 409);
         tx.set(ref, clean({ ...pack, status: 'draft', submission: null, verification: null, totals: null, ...stampEdit(context) }));
         tx.delete(packData(order.id, month, 'frozen'));
-        const was = pack.submission ? `Submitted ${pack.submission.date}${pack.submission.reference ? `, ${pack.submission.reference}` : ''}. ` : '';
+        const was = pack.submission ? `Submitted ${dmy(pack.submission.date)}${pack.submission.reference ? `, ${pack.submission.reference}` : ''}. ` : '';
         tx.set(col('history').doc(), historyEntry(context, { orderId: order.id, packId: ref.id, month, action: 'Reopened', detail: `${was}Reason: ${input.reason}` }));
       });
       logAfter(context, 'Reopened', packId(order.id, month), `${order.shortName} ${monthLabel(month)}`, { reason: input.reason });

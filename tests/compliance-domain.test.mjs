@@ -13,6 +13,7 @@ import { maskAadhaar, personSex } from '../src/lib/compliance/person.ts';
 import { ageAt } from '../src/lib/compliance/registers.ts';
 import { incidentSchemas, orderPatchSchema, packActionSchema, personSchema, profileSchema } from '../src/lib/compliance/schemas.ts';
 import { COMPLIANCE_ACTIONS, COMPLIANCE_COLLECTIONS, parsePackId } from '../src/lib/compliance/types.ts';
+import { readDate, readPaste } from '../src/lib/compliance/utr-paste.ts';
 import { permissionModules } from '../src/lib/permissions.ts';
 import { readFileSync } from 'node:fs';
 
@@ -140,6 +141,19 @@ test('what the browser may send', () => {
   assert.match(message(profileSchema, [...profile, profile[0]]), /twice/);
   assert.deepEqual(parsePackId('abc123_2026-06'), { orderId: 'abc123', month: '2026-06' });
   for (const bad of ['abc_2026-13', '../x_2026-06', 'abc', 'a/b_2026-06']) assert.equal(parsePackId(bad), null, bad);
+});
+
+test('bank transaction IDs pasted from Excel', () => {
+  const people = [{ id: '1', empId: 'E101', name: 'Anil Das' }, { id: '2', empId: 'E102', name: 'Bina Rao' }, { id: '3', empId: 'T7', name: 'Sahu' }, { id: '4', empId: 'T8', name: 'Sahu' }];
+  const text = ['Emp\tUTR\tDate', 'E101\tSBIN126187654321\t05-07-2026', '1\tBina  Rao\t12345678901\tUTIB0R52026\t5-Jul-26', 'Sahu\tHDFC0000012345', 'E999\tHDFC0000012346', '', 'T7, 2026-07-06, 998877665544'].join('\r\n');
+  const { rows, unmatched } = readPaste(text, people);
+  assert.deepEqual(rows, [
+    { employeeId: '1', utr: 'SBIN126187654321', payDate: '2026-07-05' },
+    { employeeId: '2', utr: 'UTIB0R52026', payDate: '2026-07-05' },
+    { employeeId: '3', utr: '998877665544', payDate: '2026-07-06' },
+  ]);
+  assert.equal(unmatched.length, 3, 'the heading, two people of one name, and a number not on this PO');
+  assert.equal(readDate('31-02-2026'), '');
 });
 
 test('a challan reading is checked before the form sees it', () => {
