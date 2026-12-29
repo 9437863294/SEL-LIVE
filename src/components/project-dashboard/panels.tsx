@@ -11,6 +11,7 @@ import { AlertTriangle, HardHat, Landmark, ShieldCheck, ShoppingCart, Truck, Use
 import type { ReactNode } from 'react';
 
 import { Amount } from '@/components/bill-tracking/bt-ui';
+import { formatINRCompact } from '@/lib/bill-tracking/money';
 import { dayText, pmLink } from '@/lib/project-dashboard/attention';
 import { SOON_DAYS, foldLines, shown, type DashboardSections, type Line, type NextDate, type Part } from '@/lib/project-dashboard/figures';
 import { cardsBeside } from '@/lib/project-dashboard/layout';
@@ -28,12 +29,17 @@ type Said = { card: CardBody } | { line: ReactNode; closed: boolean };
 
 const nothing = (line: ReactNode): Said => ({ line, closed: false });
 const needsOf = (part: Part<unknown>): string => (part.state === 'closed' ? part.needs : '');
-const closedTo = (part: Part<unknown>): Said => ({ line: `Not open to you. It takes ${needsOf(part)}.`, closed: true });
-const leftOutOf = (...parts: Part<unknown>[]): number => parts.reduce((total, part) => total + (part.state === 'shown' ? part.leftOut : 0), 0);
+const closedTo = (...parts: Part<unknown>[]): Said => ({ line: `Not open to you. It takes ${parts.map(needsOf).filter(Boolean).join(' or ')}.`, closed: true });
+const leftOutOf = (part: Part<unknown>): number => (part.state === 'shown' ? part.leftOut : 0);
+/** The closed ones of a card's parts, with the right each takes. */
+const closedOf = (parts: Record<string, Part<unknown>>): string[] => Object.entries(parts).flatMap(([name, part]) => (part.state === 'closed' ? [`${name} (${part.needs})`] : []));
 
-/** A fact from a part of its own, or a word that the part is not open. */
-const factOf = <T,>(part: Part<T>, label: string, say: (figures: T) => Omit<Fact, 'label'>): Fact =>
-  part.state === 'closed' ? { label, value: <Quiet>Not open</Quiet>, title: `It takes ${part.needs}.` } : { label, ...say(part.figures) };
+/** A fact from a part of its own: what is left out of it is said beside it, and a closed part says so. */
+const factOf = <T,>(part: Part<T>, label: string, say: (figures: T) => Omit<Fact, 'label'> & { label?: string }): Fact => {
+  if (part.state === 'closed') return { label, value: <Quiet>Not open</Quiet> };
+  const fact = say(part.figures);
+  return { label, ...fact, note: [fact.note, part.leftOut ? `${count(part.leftOut)} not open to you` : ''].filter(Boolean).join(', ') || undefined };
+};
 
 const Quiet = ({ children }: { children: ReactNode }) => <span className="font-normal text-muted-foreground">{children}</span>;
 
@@ -55,15 +61,20 @@ function guarantees({ guarantees: bank, credits }: DashboardSections['guarantees
   if (bgs && (bgs.running || bgs.requests)) {
     return {
       card: {
-        icon: Landmark, leftOut: leftOutOf(bank, credits),
+        icon: Landmark, leftOut: leftOutOf(bank), closed: closedOf({ 'Letters of credit': credits }),
         figure: <Amount value={bgs.running ? bgs.amount : bgs.requested} compact />, unit: bgs.running ? 'in guarantees' : 'asked for, not issued yet',
-        detail: [bgs.running ? `${count(bgs.running)} running` : '', bgs.requests ? `${count(bgs.requests)} requested` : ''].filter(Boolean).join(', '),
+        detail: [bgs.running ? `${count(bgs.running)} running` : '', bgs.requests ? `${count(bgs.requests)} requested${bgs.running ? ` for ${formatINRCompact(bgs.requested)}` : ''}` : ''].filter(Boolean).join(', '),
         badge: bgs.running ? standing(bgs.expired, bgs.soon, 'All in force') : undefined,
         bar: <SplitBar slices={byLine(bgs.purposes, 'Other purposes', (line) => <Amount value={line.amount} compact />, (line) => line.amount)} />,
         facts: [
           { label: 'Margin blocked', value: <Amount value={bgs.margin} compact /> },
           nextFact('Next expiry', bgs.next),
-          factOf(credits, 'Letters of credit', (figures) => (figures.running ? { value: <Amount value={figures.amount} compact />, note: figures.overdue ? `${count(figures.overdue)} overdue` : `${count(figures.running)} running`, tone: figures.overdue ? 'danger' : undefined } : { value: <Quiet>None</Quiet> })),
+          factOf(credits, 'Letters of credit', (figures) =>
+            !figures.running
+              ? { value: <Quiet>None</Quiet> }
+              : figures.outstanding > 0
+                ? { label: 'LCs to pay', value: <Amount value={figures.outstanding} compact />, note: figures.overdue ? `${count(figures.overdue)} overdue` : figures.next ? `due ${dayText(figures.next.date)}` : undefined, tone: figures.overdue ? 'danger' : undefined }
+                : { value: <Amount value={figures.amount} compact />, note: `${count(figures.running)} running` }),
         ],
       },
     };
@@ -71,16 +82,16 @@ function guarantees({ guarantees: bank, credits }: DashboardSections['guarantees
   if (lcs?.running) {
     return {
       card: {
-        icon: Landmark, leftOut: leftOutOf(bank, credits),
+        icon: Landmark, leftOut: leftOutOf(credits), closed: closedOf({ 'Bank guarantees': bank }), href: '/letter-of-credit/register',
         figure: <Amount value={lcs.amount} compact />, unit: 'in letters of credit', detail: `${count(lcs.running)} running`,
         badge: lcs.overdue ? { tone: 'danger', text: `${count(lcs.overdue)} overdue` } : undefined,
         facts: [{ label: 'Accepted, not paid', value: <Amount value={lcs.outstanding} compact /> }, nextFact('Next payment', lcs.next), factOf(bank, 'Bank guarantees', () => ({ value: <Quiet>None</Quiet> }))],
       },
     };
   }
-  if (!bgs && !lcs) return closedTo(bank);
-  if (bgs && lcs) return nothing('No bank guarantee or letter of credit names this project.');
-  return nothing(bgs ? 'No bank guarantee names this project. Letters of credit are not open to you.' : 'No letter of credit is running. Bank guarantees are not open to you.');
+  if (!bgs && !lcs) return closedTo(bank, credits);
+  if (bgs && lcs) return nothing('No bank guarantee or letter of credit is running for this project.');
+  return nothing(bgs ? `No bank guarantee is running for this project. Letters of credit take ${needsOf(credits)}.` : `No letter of credit is running for this project. Bank guarantees take ${needsOf(bank)}.`);
 }
 
 function insurance({ policies, licences }: DashboardSections['insurance']): Said {
@@ -89,59 +100,76 @@ function insurance({ policies, licences }: DashboardSections['insurance']): Said
   const licenceFact = factOf(licences, 'Licences', (figures) =>
     figures.expired ? { value: `${count(figures.expired)} expired`, tone: 'danger' } : figures.toRenew ? { value: `${count(figures.toRenew)} to renew`, tone: 'warning', title: `${count(figures.inForce)} in force` } : figures.inForce ? { value: `${count(figures.inForce)} in force` } : { value: <Quiet>None</Quiet> });
   if (cover && (cover.inForce || cover.expired)) {
+    // A licence that has run out is not left beside a green word about the policies.
+    const lapsed = !cover.expired && !cover.soon && papers?.expired ? papers.expired : 0;
     return {
       card: {
-        icon: ShieldCheck, leftOut: leftOutOf(policies, licences),
+        icon: ShieldCheck, leftOut: leftOutOf(policies), closed: closedOf({ Licences: licences }),
         figure: cover.sumInsured > 0 ? <Amount value={cover.sumInsured} compact /> : count(cover.inForce), unit: cover.sumInsured > 0 ? 'insured' : cover.inForce === 1 ? 'policy in force' : 'policies in force',
-        detail: cover.sumInsured > 0 ? `On ${many(cover.inForce, 'policy', 'policies')}` : 'No sum insured is recorded',
-        badge: standing(cover.expired, cover.soon, 'All in force'),
+        detail: cover.sumInsured > 0 ? `On ${many(cover.inForce, 'policy', 'policies')}` : cover.inForce ? 'No sum insured is recorded' : undefined,
+        badge: lapsed ? { tone: 'danger', text: `${many(lapsed, 'licence')} expired` } : standing(cover.expired, cover.soon, 'Policies in force'),
         bar: (
           <SplitBar
             slices={[
-              { label: 'In force', size: cover.inForce - cover.soon, value: count(cover.inForce - cover.soon), className: 'bg-emerald-600' },
+              { label: cover.soon ? 'Not expiring soon' : 'In force', size: cover.inForce - cover.soon, value: count(cover.inForce - cover.soon), className: 'bg-emerald-600' },
               { label: `Expiring in ${SOON_DAYS} days`, size: cover.soon, value: count(cover.soon), className: 'bg-amber-500' },
               { label: 'Expired', size: cover.expired, value: count(cover.expired), className: 'bg-rose-600' },
             ]}
           />
         ),
-        facts: [{ label: 'Premium', value: cover.premium > 0 ? <Amount value={cover.premium} compact /> : <Quiet>Not recorded</Quiet> }, nextFact('Next expiry', cover.next), licenceFact],
+        facts: [{ label: 'Premium', value: cover.premium > 0 ? <Amount value={cover.premium} compact /> : <Quiet>{cover.inForce ? 'Not recorded' : 'None'}</Quiet> }, nextFact('Next expiry', cover.next), licenceFact],
       },
     };
   }
   if (papers && (papers.inForce || papers.expired)) {
     return {
       card: {
-        icon: ShieldCheck, leftOut: leftOutOf(policies, licences),
-        figure: count(papers.inForce), unit: papers.inForce === 1 ? 'licence in force' : 'licences in force', badge: standing(papers.expired, papers.toRenew, 'All in force'),
+        icon: ShieldCheck, leftOut: leftOutOf(licences), closed: closedOf({ Policies: policies }), href: '/insurance/licences',
+        figure: count(papers.inForce), unit: papers.inForce === 1 ? 'licence in force' : 'licences in force',
+        // Each licence has a renewal window of its own, so this is not "in 30 days".
+        badge: papers.toRenew && !papers.expired ? { tone: 'warning', text: `${count(papers.toRenew)} to renew` } : standing(papers.expired, 0, 'All in force'),
         facts: [{ label: 'To renew', value: count(papers.toRenew) }, nextFact('Next expiry', papers.next), factOf(policies, 'Policies', () => ({ value: <Quiet>None</Quiet> }))],
       },
     };
   }
-  if (!cover && !papers) return closedTo(policies);
-  if (cover && papers) return nothing('No policy or licence names this project.');
-  return nothing(cover ? 'No policy names this project. Licences are not open to you.' : 'No licence names this project. Policies are not open to you.');
+  if (!cover && !papers) return closedTo(policies, licences);
+  if (cover && papers) return nothing('No policy or licence is in force for this project.');
+  return nothing(cover ? `No policy is in force for this project. Licences take ${needsOf(licences)}.` : `No licence is in force for this project. Policies take ${needsOf(policies)}.`);
 }
 
 function vehicles({ vehicles: fleet, papers, trips }: DashboardSections['vehicles']): Said {
   const held = shown(fleet);
   const tripFact = factOf(trips, 'Trips this month', (figures) => ({
-    value: count(figures.month), note: figures.month ? `${count(Math.round(figures.km))} km` : undefined, title: figures.month ? 'Company-vehicle trips charged to this project. Km count once a trip is settled.' : undefined,
+    value: count(figures.month), note: figures.month ? `${count(Math.round(figures.km))} km, ${formatINRCompact(figures.cost)}` : undefined, title: figures.month ? 'Company-vehicle trips charged to this project. Km and cost count once a trip is settled.' : undefined,
   }));
+  const due = shown(papers);
+  const lapsed = due ? due.expired + due.missing : 0;
+  const insuredFact = factOf(papers, 'Insured', (figures) => (figures.insured === null || figures.uninsured === null ? { value: <Quiet>Not open</Quiet> } : { value: `${count(figures.insured)} of ${count(figures.insured + figures.uninsured)}`, tone: figures.uninsured ? 'danger' : undefined }));
+  // Papers this person may not see can be the ones that have lapsed, so nothing is called in order then.
+  const isWhole = due?.insured !== null && leftOutOf(papers) === 0;
+  const paperBadge: CardBody['badge'] = due?.uninsured ? { tone: 'danger', text: `${count(due.uninsured)} not insured` } : lapsed ? { tone: 'danger', text: `${many(lapsed, 'paper')} due` } : due?.soon ? { tone: 'warning', text: `${count(due.soon)} expiring in ${SOON_DAYS} days` } : due && isWhole ? { tone: 'success', text: 'Papers in order' } : undefined;
   if (held?.total) {
-    const due = shown(papers);
-    const lapsed = due ? due.expired + due.missing : 0;
     return {
       card: {
-        icon: Truck, leftOut: leftOutOf(fleet, trips),
+        icon: Truck, leftOut: leftOutOf(fleet), closed: closedOf({ Papers: papers, Trips: trips }),
         figure: count(held.active), unit: 'running',
         detail: [`Of ${count(held.total)} assigned`, held.maintenance ? `${count(held.maintenance)} under maintenance` : '', held.onTrip ? `${count(held.onTrip)} on a trip now` : ''].filter(Boolean).join(', '),
-        badge: due?.uninsured ? { tone: 'danger', text: `${count(due.uninsured)} not insured` } : lapsed ? { tone: 'danger', text: `${many(lapsed, 'paper')} due` } : due?.soon ? { tone: 'warning', text: `${count(due.soon)} expiring in ${SOON_DAYS} days` } : due ? { tone: 'success', text: 'Papers in order' } : undefined,
+        badge: paperBadge,
         bar: <SplitBar slices={byLine(held.types, 'Other types', (line) => count(line.count), (line) => line.count)} />,
         facts: [
-          factOf(papers, 'Insured', (figures) => (figures.insured === null || figures.uninsured === null ? { value: <Quiet>Not open</Quiet> } : { value: `${count(figures.insured)} of ${count(figures.insured + figures.uninsured)}`, tone: figures.uninsured ? 'danger' : undefined })),
+          { ...insuredFact, note: undefined },
           factOf(papers, 'Papers due', (figures) => ({ value: count(figures.expired + figures.missing), note: figures.soon ? `+${count(figures.soon)} soon` : undefined, tone: figures.expired + figures.missing ? 'danger' : undefined, title: `Expired or not recorded: ${count(figures.expired + figures.missing)}. Expiring in ${SOON_DAYS} days: ${count(figures.soon)}.` })),
           tripFact,
         ],
+      },
+    };
+  }
+  // Somebody who keeps the papers and not the register still sees how the papers stand.
+  if (due && (lapsed || due.soon || due.insured)) {
+    return {
+      card: {
+        icon: Truck, leftOut: leftOutOf(papers), closed: closedOf({ Vehicles: fleet, Trips: trips }), figure: count(lapsed), unit: lapsed === 1 ? 'vehicle paper due' : 'vehicle papers due', detail: 'Expired or not recorded', badge: paperBadge,
+        facts: [{ ...insuredFact, note: undefined }, { label: `Expiring in ${SOON_DAYS} days`, value: count(due.soon), tone: due.soon ? 'warning' : undefined }, tripFact],
       },
     };
   }
@@ -149,7 +177,7 @@ function vehicles({ vehicles: fleet, papers, trips }: DashboardSections['vehicle
   if (travelled?.month) {
     return {
       card: {
-        icon: Truck, leftOut: leftOutOf(trips), figure: count(travelled.month), unit: travelled.month === 1 ? 'trip this month' : 'trips this month', detail: held ? 'No vehicle is assigned to this project' : 'Its vehicles are not open to you',
+        icon: Truck, leftOut: leftOutOf(trips), closed: closedOf({ Vehicles: fleet }), figure: count(travelled.month), unit: travelled.month === 1 ? 'trip this month' : 'trips this month', detail: held ? 'No vehicle is assigned to this project' : undefined,
         facts: [{ label: 'Km', value: count(Math.round(travelled.km)) }, { label: 'Cost charged', value: <Amount value={travelled.cost} compact /> }],
       },
     };
@@ -161,6 +189,8 @@ function people({ staff, labour, vacancies, match }: DashboardSections['people']
   const working = shown(staff);
   const site = shown(labour);
   const hiring = factOf(vacancies, 'Positions to fill', (figures) => ({ value: count(figures.positions), note: figures.requirements ? many(figures.requirements, 'requirement') : undefined }));
+  const onSite = factOf(labour, 'People on site', (figures) => (figures ? { value: count(figures.people), note: dayText(figures.date), title: 'Labour counted in the last daily report' } : { value: <Quiet>Not counted</Quiet> }));
+  const employees = factOf(staff, 'Employees', () => (match === 'none' ? { value: <FixLink href="/employee/category">Link greytHR</FixLink>, title: 'No greytHR project value is linked to this project, so its employees cannot be counted.' } : { value: '0' }));
   const unlinked = (
     <>
       No greytHR project value is linked to this project, so its employees cannot be counted. <FixLink href="/employee/category">Link it</FixLink>
@@ -169,34 +199,43 @@ function people({ staff, labour, vacancies, match }: DashboardSections['people']
   if (working?.working) {
     return {
       card: {
-        icon: Users, leftOut: leftOutOf(staff),
+        icon: Users, leftOut: leftOutOf(staff), closed: closedOf({ 'People on site': labour, Hiring: vacancies }),
         figure: count(working.working), unit: working.working === 1 ? 'employee' : 'employees',
         detail: match === 'name' ? <span className="text-amber-700">Matched by name only. <FixLink href="/employee/category">Link it</FixLink> to be sure.</span> : `In ${many(working.departments.length, 'department')}`,
         bar: <SplitBar slices={byLine(working.departments, 'Other departments', (line) => count(line.count), (line) => line.count)} />,
-        facts: [factOf(labour, 'People on site', (figures) => (figures ? { value: count(figures.people), note: dayText(figures.date), title: 'Labour counted in the last daily report' } : { value: <Quiet>Not counted</Quiet> })), hiring],
+        facts: [onSite, hiring],
       },
     };
   }
   if (site) {
     return {
       card: {
-        icon: Users, figure: count(site.people), unit: 'people on site', detail: `Labour in the daily report of ${dayText(site.date)}`,
-        facts: [factOf(staff, 'Employees', () => (match === 'none' ? { value: <FixLink href="/employee/category">Link greytHR</FixLink>, title: 'No greytHR project value is linked to this project, so its employees cannot be counted.' } : { value: '0' })), hiring],
+        icon: Users, leftOut: leftOutOf(labour), closed: closedOf({ Employees: staff, Hiring: vacancies }), figure: count(site.people), unit: 'people on site', detail: `Labour in the daily report of ${dayText(site.date)}`,
+        facts: [employees, hiring],
+      },
+    };
+  }
+  const open = shown(vacancies);
+  if (open?.positions) {
+    return {
+      card: {
+        icon: Users, leftOut: leftOutOf(vacancies), closed: closedOf({ Employees: staff, 'People on site': labour }), figure: count(open.positions), unit: open.positions === 1 ? 'position to fill' : 'positions to fill', detail: `On ${many(open.requirements, 'requirement')}`,
+        facts: [employees, onSite],
       },
     };
   }
   if (!working) return closedTo(staff);
-  return nothing(match === 'none' ? unlinked : 'No employee is working on this project in greytHR, and no daily report has counted people.');
+  return nothing(match === 'none' ? unlinked : `No employee is working on this project in greytHR.${labour.state === 'shown' ? ' No daily report has counted people.' : ''}`);
 }
 
 function purchaseOrders({ orders }: DashboardSections['orders']): Said {
   const placed = shown(orders);
   if (!placed) return closedTo(orders);
-  if (!placed.count && !placed.drafts) return nothing('No purchase order on this project yet.');
+  if (!placed.count && !placed.drafts) return nothing('No purchase order is issued or in draft for this project.');
   return {
     card: {
       icon: ShoppingCart, leftOut: leftOutOf(orders),
-      figure: <Amount value={placed.value} compact />, unit: 'ordered', detail: many(placed.count, 'order'),
+      figure: <Amount value={placed.value} compact />, unit: 'ordered', detail: placed.count ? many(placed.count, 'order') : 'None issued yet',
       badge: placed.late ? { tone: 'warning', text: `${count(placed.late)} late` } : undefined,
       bar: <ShareBar label="Received at site" amount={placed.received} percent={placed.value > 0 ? (placed.received / placed.value) * 100 : null} className="bg-blue-600" />,
       facts: [
@@ -214,7 +253,7 @@ function subcontractors({ workOrders, bills }: DashboardSections['orders']): Sai
   if (given?.count) {
     return {
       card: {
-        icon: HardHat, leftOut: leftOutOf(workOrders, bills),
+        icon: HardHat, leftOut: leftOutOf(workOrders), closed: closedOf({ Bills: bills }),
         figure: <Amount value={given.value} compact />, unit: 'in work orders', detail: many(given.count, 'work order'),
         bar: <ShareBar label="Billed by them" amount={given.billed} percent={given.value > 0 ? (given.billed / given.value) * 100 : null} className="bg-blue-600" />,
         facts: [{ label: 'Left to bill', value: <Amount value={given.balance} compact /> }, factOf(bills, 'Bills in approval', (figures) => ({ value: figures.pending ? <Amount value={figures.pendingAmount} compact /> : <Quiet>None</Quiet>, note: figures.pending ? many(figures.pending, 'bill') : undefined, title: 'Net payable on bills not approved yet' }))],
@@ -222,9 +261,9 @@ function subcontractors({ workOrders, bills }: DashboardSections['orders']): Sai
     };
   }
   if (waiting?.pending) {
-    return { card: { icon: HardHat, leftOut: leftOutOf(bills), figure: <Amount value={waiting.pendingAmount} compact />, unit: 'in bills to approve', facts: [{ label: 'Bills', value: count(waiting.pending) }, factOf(workOrders, 'Work orders', () => ({ value: <Quiet>None</Quiet> }))] } };
+    return { card: { icon: HardHat, leftOut: leftOutOf(bills), closed: closedOf({ 'Work orders': workOrders }), figure: <Amount value={waiting.pendingAmount} compact />, unit: 'in bills to approve', facts: [{ label: 'Bills', value: count(waiting.pending) }, factOf(workOrders, 'Work orders', () => ({ value: <Quiet>None</Quiet> }))] } };
   }
-  return given ? nothing('No work order on this project yet.') : closedTo(workOrders);
+  return given ? nothing('No work order is running on this project.') : closedTo(workOrders, bills);
 }
 
 function siteAccount({ site }: DashboardSections['spend']): Said {
@@ -245,7 +284,7 @@ function siteAccount({ site }: DashboardSections['spend']): Said {
 function risks({ controls }: DashboardSections['overview']): Said {
   const found = shown(controls);
   if (!found) return closedTo(controls);
-  if (!found.kinds.length && !found.nextMilestone && !found.lateMilestones) return nothing('Nothing is recorded in Project Controls.');
+  if (!found.kinds.length && !found.nextMilestone && !found.lateMilestones) return nothing('Nothing is open in Project Controls.');
   const open = found.kinds.reduce((total, kind) => total + kind.open, 0);
   const overdue = found.kinds.reduce((total, kind) => total + kind.overdue, 0);
   const kinds = found.kinds.map((kind) => ({ label: kind.kind, count: kind.open, amount: kind.open })).sort((a, b) => b.count - a.count);

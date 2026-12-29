@@ -52,8 +52,12 @@ export interface CardBody {
   badge?: { tone: 'danger' | 'warning' | 'success'; text: string };
   bar?: ReactNode;
   facts: readonly Fact[];
-  /** Rows of the project this person may not see. */
+  /** Rows of the figure this person may not see. */
   leftOut?: number;
+  /** The rights of the card's closed parts, by the name of the part. */
+  closed?: readonly string[];
+  /** The register behind this figure, where it is not the panel's own. */
+  href?: string;
 }
 
 const FACT_TONE = { danger: 'text-rose-700', warning: 'text-amber-700' } as const;
@@ -117,7 +121,7 @@ export function FigureCard({ title, description, href, body, error, onRetry, cla
   const Icon = body?.icon;
   return (
     <div className={cn('flex min-w-0 [&>section]:w-full', className)}>
-      <ChartPanel title={title} description={description} href={href} bodyClassName="flex flex-col gap-3">
+      <ChartPanel title={title} description={description} href={body?.href ?? href} bodyClassName="flex flex-col gap-3">
         {error ? <BtError message={body ? `Not refreshed: ${error}` : error} onRetry={onRetry} /> : null}
         {body && Icon ? (
           <>
@@ -137,6 +141,7 @@ export function FigureCard({ title, description, href, body, error, onRetry, cla
             </div>
             {body.bar}
             {body.leftOut ? <p className="text-xs text-amber-700">{body.leftOut.toLocaleString('en-IN')} more record{body.leftOut === 1 ? ' is' : 's are'} not open to you, so not counted here.</p> : null}
+            {body.closed?.length ? <p className="text-xs text-muted-foreground">Not open to you: {body.closed.join(', ')}.</p> : null}
             <Facts facts={body.facts} />
           </>
         ) : error ? null : (
