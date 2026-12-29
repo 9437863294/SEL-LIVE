@@ -371,6 +371,20 @@ export function CalendarBoardIcon(props: ModuleIconProps) {
   );
 }
 
+/** Project Dashboard — a board of figures: a dial over three rising bars. */
+export function ProjectBoardIcon(props: ModuleIconProps) {
+  return (
+    <Base {...props}>
+      <rect x="3" y="3.5" width="18" height="17" rx="2.5" />
+      <path d="M6.5 11a3.5 3.5 0 0 1 7 0" />
+      <path d="M10 11 11.6 8.9" />
+      <line x1="7" y1="17" x2="7" y2="15" />
+      <line x1="12" y1="17" x2="12" y2="14" />
+      <line x1="17" y1="17" x2="17" y2="8" />
+    </Base>
+  );
+}
+
 /** Server Monitoring — two rack units, the upper one showing a pulse. */
 export function ServerRackIcon(props: ModuleIconProps) {
   return (

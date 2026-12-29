@@ -230,6 +230,11 @@ export class FakeFirestore {
   collection(name) {
     return new CollectionRef(this, name);
   }
+  /** A document by its whole path: `projects/p1/bills/b1`. */
+  doc(path) {
+    const at = path.lastIndexOf('/');
+    return new DocRef(this, path.slice(0, at), path.slice(at + 1));
+  }
   getAll(...refs) {
     return Promise.all(refs.map((ref) => ref.get()));
   }

@@ -13,15 +13,15 @@ import { cn } from '@/lib/utils';
 /** Every dashboard chart is this tall, so two side by side end together and neither card is half empty. */
 export const CHART_HEIGHT = 'h-64';
 
-export function ChartPanel({ title, description, children, footer, aside, href, linkLabel = 'View all', bodyClassName }: { title: string; description?: string; children: React.ReactNode; footer?: React.ReactNode; /** A short fact at the right of the title ("20 bills"). */ aside?: React.ReactNode; /** The page behind the panel. */ href?: string; linkLabel?: string; bodyClassName?: string }) {
+export function ChartPanel({ title, description, children, footer, aside, href, linkLabel = 'View all', bodyClassName, as: Heading = 'h2' }: { title: string; description?: string; children: React.ReactNode; footer?: React.ReactNode; /** A short fact at the right of the title ("20 bills"). */ aside?: React.ReactNode; /** The page behind the panel. */ href?: string; linkLabel?: string; bodyClassName?: string; /** `h3` for a panel under a section title of its own. */ as?: 'h2' | 'h3' }) {
   return (
     <section className="flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white shadow-sm">
       <header className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
         {/* The page title is the one h1, so panels are h2. */}
-        <h2 className="flex min-w-0 items-center gap-1.5 text-sm font-semibold text-slate-800">
+        <Heading className="flex min-w-0 items-center gap-1.5 text-sm font-semibold text-slate-800">
           {title}
           {description ? <InfoTip label={`About “${title}”`}>{description}</InfoTip> : null}
-        </h2>
+        </Heading>
         {aside || href ? (
           <div className="flex shrink-0 items-center gap-3 text-xs text-slate-500">
             {aside}

@@ -135,7 +135,7 @@ const expenseRequests: DataSource = {
 /* ── Daily Requisition ───────────────────────────────────────────────────────────────────────── */
 
 /** The pages that show the whole register: the dashboard's `canView`, and Manage Documents. */
-const DR_REGISTER = ['Entry Sheet', 'Reports', 'Receiving at Finance', 'GST & TDS Verification', 'Processed for Payment', 'Manage Documents'].map((page) => `Daily Requisition.${page}`);
+export const DR_REGISTER = ['Entry Sheet', 'Reports', 'Receiving at Finance', 'GST & TDS Verification', 'Processed for Payment', 'Manage Documents'].map((page) => `Daily Requisition.${page}`);
 
 const dailyRequisitions: DataSource = {
   id: 'daily_requisitions',

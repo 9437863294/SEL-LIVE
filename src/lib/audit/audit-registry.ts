@@ -50,7 +50,7 @@ const EXTRA_MODULES: Array<{ name: string; route: string | null; permissionModul
 ];
 
 /** Permission-catalogue modules that are not places where records change. */
-const NOT_A_MODULE = new Set(['Module Hub', 'Site Fund Requisition', 'Application Update Status']);
+const NOT_A_MODULE = new Set(['Module Hub', 'Site Fund Requisition', 'Application Update Status', 'Project Dashboard']);
 
 export const moduleSlug = (name: string): string =>
   name

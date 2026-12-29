@@ -767,6 +767,12 @@ export const permissionModules = {
     ],
     Settings: ["View", "Edit", "Manage Projects", "Manage Properties", "Create Item", "Edit Item", "Create Location", "Edit Location"],
   },
+  // /project-dashboard: one project read from every module (src/lib/project-dashboard). "View Module"
+  // opens the page, app-wide or for one project; each section then answers to its own module's right.
+  // Nobody holds it until it is ticked.
+  "Project Dashboard": {
+    "View Module": [],
+  },
   "Project Management": {
     "View Module": [],
     // "Break Down" splits a contract line into the sub-items procurement and subcontracts actually

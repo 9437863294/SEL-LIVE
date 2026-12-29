@@ -268,6 +268,7 @@ export function DprFindingsList({
   empty,
   title = "Worth checking",
   info,
+  total,
 }: {
   findings: readonly DprFinding[];
   /** What a clean result means, said on one line. */
@@ -275,6 +276,8 @@ export function DprFindingsList({
   title?: string;
   /** What the findings are drawn from, behind an (i) beside the title. */
   info?: ReactNode;
+  /** How many there are in all, when only the first of them are given. */
+  total?: number;
 }) {
   return (
     <section aria-label={title} className="overflow-hidden rounded-2xl border border-border/60 bg-card shadow-sm">
@@ -283,7 +286,11 @@ export function DprFindingsList({
         <span className="text-sm font-bold">{title}</span>
         {info ? <InfoTip label={`About ${title.toLowerCase()}`}>{info}</InfoTip> : null}
         <span className="text-xs text-muted-foreground">
-          {findings.length === 0 ? "nothing stands out" : `${findings.length} finding${findings.length === 1 ? "" : "s"}`}
+          {findings.length === 0
+            ? "nothing stands out"
+            : total !== undefined && total > findings.length
+              ? `${findings.length} of ${total} findings`
+              : `${findings.length} finding${findings.length === 1 ? "" : "s"}`}
         </span>
       </div>
       {findings.length === 0 ? (

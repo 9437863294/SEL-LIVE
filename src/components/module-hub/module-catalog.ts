@@ -7,6 +7,7 @@
  */
 
 import { useMemo } from "react";
+import { useAuth } from "@/components/auth/AuthProvider";
 import { useModules } from "@/context/ModuleContext";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { useAppearance } from "@/components/theme/ThemeProvider";
@@ -47,6 +48,7 @@ export const moduleIcons: Record<string, string> = {
   "Hotel Management": "Hotel",
   "Application Update Status": "Workflow",
   "Server Monitoring": "ServerRack",
+  "Project Dashboard": "ProjectBoard",
 };
 
 /**
@@ -70,6 +72,8 @@ export const moduleDescriptions: Record<string, string> = {
     "Who added, changed and deleted what, in every module: activity by module, page, person and record.",
   "Server Monitoring":
     "How the servers behind SEL Live are doing: load, response times, instances, database operations and traffic.",
+  "Project Dashboard":
+    "One project on one page: billed, received and spent, work done, bank guarantees, insurance, vehicles and people.",
   "Mail Hub":
     "Your mailboxes and shared team inboxes, linked to projects, vendors, POs and approvals.",
   "Office Hub":
@@ -259,6 +263,8 @@ export function moduleHref(moduleTitle: string): string {
 export function usePermittedModules(): Module[] {
   const { modules, isLoading } = useModules();
   const { can, canInAnyPmProject, isLoading: authLoading } = useAuthorization();
+  const { effectiveAccess } = useAuth();
+  const grantedProjectIds = effectiveAccess?.projectIds;
 
   return useMemo(() => {
     if (isLoading || authLoading) {
@@ -275,6 +281,13 @@ export function usePermittedModules(): Module[] {
         // Project Management honours per-project grants: View Module on any one project is a
         // way in, and the landing page then offers only that person’s projects.
         if (moduleName === "Project Management") return canInAnyPmProject("View Module", moduleName);
+        // The Project Dashboard may be granted for one project alone; it then offers only that one.
+        if (moduleName === "Project Dashboard") {
+          return (
+            can("View Module", moduleName) ||
+            (grantedProjectIds ?? []).some((projectId) => can("View Module", moduleName, projectId))
+          );
+        }
         return can("View Module", moduleName);
       },
     );
@@ -303,6 +316,7 @@ export function usePermittedModules(): Module[] {
     isLoading,
     can,
     canInAnyPmProject,
+    grantedProjectIds,
     authLoading,
   ]);
 }

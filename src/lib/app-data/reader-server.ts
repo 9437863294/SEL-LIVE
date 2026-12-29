@@ -51,7 +51,8 @@ function makeRoom(now: number): void {
   }
 }
 
-function readAll(key: string, name: string, query: Query, fields: readonly string[]): Promise<RawDoc[]> {
+/** One query's documents, kept for a minute under `key`. Also what the Project Dashboard asks for one project's rows with. */
+export function readAll(key: string, name: string, query: Query, fields: readonly string[]): Promise<RawDoc[]> {
   const now = Date.now();
   const found = kept.get(key);
   if (found && now - found.at <= KEEP_MS) return found.docs;

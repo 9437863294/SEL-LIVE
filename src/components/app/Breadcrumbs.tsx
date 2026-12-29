@@ -40,6 +40,7 @@ export const MODULE_LABELS: Record<string, string> = {
   mail: 'Mail Hub',
   'my-work': 'My Work',
   'office-hub': 'Office Hub',
+  'project-dashboard': 'Project Dashboard',
   'project-management': 'Project Management',
   'recurring-payments': 'Recurring Payments',
   'bill-tracking': 'Bill Tracking',
