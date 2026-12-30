@@ -37,22 +37,23 @@ import {
 } from "@/lib/bank-guarantee-config";
 import {
   BG_FORMS,
-  BG_FORM_KEYS,
   BG_LISTS,
-  BG_LIST_KEYS,
-  bgColumnRules,
-  bgFieldRule,
-  trimBGColumns,
+  columnRulesOf,
+  fieldRuleOf,
   trimBGFields,
+  trimColumnsOf,
+  trimFieldsOf,
+  type BGColumnDef,
   type BGColumnRule,
+  type BGFieldDef,
   type BGFieldRule,
-  type BGFormKey,
-  type BGListKey,
+  type OwnFields,
+  type SavedColumns,
 } from "@/lib/bank-guarantee-fields";
 import { cn } from "@/lib/utils";
 
 /** A few choices side by side, one of them on. */
-function Choice<T extends string>({
+export function Choice<T extends string>({
   label,
   value,
   options,
@@ -104,32 +105,78 @@ const stateOf = (rule: BGFieldRule): FieldState =>
 const FIELDS = ["fields", "columns"] as const;
 export function FieldControlSettings() {
   const { draft, stored, change } = useBGDraft(FIELDS);
-  const [form, setForm] = useState<BGFormKey>("request");
-  const [list, setList] = useState<BGListKey>("guarantees");
+  const tidy = trimBGFields(draft.fields);
+  return (
+    <SettingsPage
+      title="Field Control"
+      draft={{ fields: tidy, columns: draft.columns }}
+      dirty={
+        JSON.stringify(tidy) !== JSON.stringify(trimBGFields(stored.fields)) ||
+        JSON.stringify(draft.columns) !== JSON.stringify(stored.columns)
+      }
+    >
+      <FieldControlEditor
+        forms={BG_FORMS}
+        lists={BG_LISTS}
+        fields={draft.fields}
+        columns={draft.columns}
+        onChange={change}
+      />
+    </SettingsPage>
+  );
+}
+type Forms<F extends string> = Record<F, { title: string; fields: BGFieldDef[] }>;
+type Lists<L extends string> = Record<
+  L,
+  { title: string; columns: BGColumnDef[] }
+>;
+type OwnForms<F extends string> = Partial<Record<F, OwnFields>>;
+type OwnLists<L extends string> = Partial<Record<L, SavedColumns>>;
+/** The fields of a module's forms and the columns of its registers, one form or register at a time. */
+export function FieldControlEditor<F extends string, L extends string>({
+  forms,
+  lists,
+  fields,
+  columns: chosen,
+  onChange: change,
+}: {
+  forms: Forms<F>;
+  lists: Lists<L>;
+  fields: OwnForms<F>;
+  columns: OwnLists<L>;
+  onChange: (changes: {
+    fields?: OwnForms<F>;
+    columns?: OwnLists<L>;
+  }) => void;
+}) {
+  const [form, setForm] = useState(() => Object.keys(forms)[0] as F);
+  const [list, setList] = useState(() => Object.keys(lists)[0] as L);
   // Kept as it is typed, spaces and all, and tidied only for saving.
   const [names, setNames] = useState<Record<string, string>>({});
-  const tidy = trimBGFields(draft.fields);
+  const tidy = trimFieldsOf(forms, fields);
   const setField = (key: string, changes: Partial<BGFieldRule>) =>
     change({
       fields: {
-        ...draft.fields,
+        ...fields,
         [form]: {
-          ...draft.fields[form],
-          [key]: { ...draft.fields[form]?.[key], ...changes },
+          ...fields[form],
+          [key]: { ...fields[form]?.[key], ...changes },
         },
-      },
+      } as OwnForms<F>,
     });
-  const about = BG_FORMS[form];
+  const about = forms[form];
   const rules = about.fields.map((field) =>
-    bgFieldRule(draft.fields, form, field.key),
+    fieldRuleOf(about.fields, fields[form], field.key),
   );
 
-  const columns = bgColumnRules(draft.columns, list);
-  const defs = BG_LISTS[list].columns;
+  const defs = lists[list].columns;
+  const columns = columnRulesOf(defs, chosen[list]);
   const setColumns = (rows: BGColumnRule[]) => {
-    const { [list]: _was, ...rest } = draft.columns;
-    const kept = trimBGColumns(list, rows);
-    change({ columns: kept ? { ...rest, [list]: kept } : rest });
+    const { [list]: _was, ...rest } = chosen;
+    const kept = trimColumnsOf(defs, rows);
+    change({
+      columns: (kept ? { ...rest, [list]: kept } : rest) as OwnLists<L>,
+    });
   };
   const patchColumn = (key: string, changes: Partial<BGColumnRule>) =>
     setColumns(
@@ -173,166 +220,161 @@ export function FieldControlSettings() {
   );
 
   return (
-    <SettingsPage
-      title="Field Control"
-      draft={{ fields: tidy, columns: draft.columns }}
-      dirty={
-        JSON.stringify(tidy) !== JSON.stringify(trimBGFields(stored.fields)) ||
-        JSON.stringify(draft.columns) !== JSON.stringify(stored.columns)
-      }
-    >
-      <Tabs defaultValue="fields" className="space-y-4">
-        <TabsList>
-          <TabsTrigger value="fields">Form fields</TabsTrigger>
-          <TabsTrigger value="columns">Register columns</TabsTrigger>
-        </TabsList>
-        <TabsContent value="fields">
-          <TableCard
-            title={about.title}
-            scroll="natural"
-            description={`${rules.filter((rule) => rule.visible).length} of ${rules.length} fields shown, ${rules.filter((rule) => rule.required).length} required`}
-            actions={picker(
-              "Form",
-              form,
-              BG_FORM_KEYS.map((key) => [key, BG_FORMS[key].title] as const),
-              setForm,
-              {
-                disabled: !tidy[form],
-                run: () => {
-                  const { [form]: _gone, ...rest } = draft.fields;
-                  change({ fields: rest });
-                },
+    <Tabs defaultValue="fields" className="space-y-4">
+      <TabsList>
+        <TabsTrigger value="fields">Form fields</TabsTrigger>
+        <TabsTrigger value="columns">Register columns</TabsTrigger>
+      </TabsList>
+      <TabsContent value="fields">
+        <TableCard
+          title={about.title}
+          scroll="natural"
+          description={`${rules.filter((rule) => rule.visible).length} of ${rules.length} fields shown, ${rules.filter((rule) => rule.required).length} required`}
+          actions={picker(
+            "Form",
+            form,
+            (Object.keys(forms) as F[]).map(
+              (key) => [key, forms[key].title] as const,
+            ),
+            setForm,
+            {
+              disabled: !tidy[form],
+              run: () => {
+                const { [form]: _gone, ...rest } = fields;
+                change({ fields: rest as OwnForms<F> });
               },
-            )}
-          >
-            <ul className="divide-y">
-              {about.fields.map((field, index) => (
-                <li
-                  key={field.key}
-                  className="flex flex-col gap-2 px-4 py-2.5 sm:flex-row sm:items-center sm:gap-4 sm:px-5"
-                >
-                  <Input
-                    aria-label={`Name of ${field.label}`}
-                    className="h-9 sm:max-w-xs"
-                    placeholder={field.label}
-                    value={
-                      draft.fields[form]?.[field.key]?.label ?? field.label
-                    }
-                    onChange={(event) =>
-                      setField(field.key, { label: event.target.value })
+            },
+          )}
+        >
+          <ul className="divide-y">
+            {about.fields.map((field, index) => (
+              <li
+                key={field.key}
+                className="flex flex-col gap-2 px-4 py-2.5 sm:flex-row sm:items-center sm:gap-4 sm:px-5"
+              >
+                <Input
+                  aria-label={`Name of ${field.label}`}
+                  className="h-9 sm:max-w-xs"
+                  placeholder={field.label}
+                  value={
+                    fields[form]?.[field.key]?.label ?? field.label
+                  }
+                  onChange={(event) =>
+                    setField(field.key, { label: event.target.value })
+                  }
+                />
+                <span className="hidden min-w-0 flex-1 truncate text-xs text-muted-foreground sm:block">
+                  {rules[index].label !== field.label
+                    ? `Was “${field.label}”`
+                    : ""}
+                </span>
+                {field.locked ? (
+                  <Locked>Always required</Locked>
+                ) : (
+                  <Choice
+                    label={field.label}
+                    value={stateOf(rules[index])}
+                    options={STATES}
+                    onChange={(state) =>
+                      setField(field.key, {
+                        visible: state !== "hidden",
+                        required: state === "required",
+                      })
                     }
                   />
-                  <span className="hidden min-w-0 flex-1 truncate text-xs text-muted-foreground sm:block">
-                    {rules[index].label !== field.label
-                      ? `Was “${field.label}”`
-                      : ""}
+                )}
+              </li>
+            ))}
+          </ul>
+        </TableCard>
+      </TabsContent>
+      <TabsContent value="columns">
+        <TableCard
+          title={lists[list].title}
+          scroll="natural"
+          description={`${columns.filter((row) => row.visible).length} of ${columns.length} columns shown, in this order`}
+          actions={picker(
+            "Register",
+            list,
+            (Object.keys(lists) as L[]).map(
+              (key) => [key, lists[key].title] as const,
+            ),
+            setList,
+            {
+              disabled: !chosen[list],
+              run: () => {
+                const { [list]: _gone, ...rest } = chosen;
+                setNames({});
+                change({ columns: rest as OwnLists<L> });
+              },
+            },
+          )}
+        >
+          <ol className="divide-y">
+            {columns.map((row, index) => {
+              const def = defs.find((entry) => entry.key === row.key)!;
+              const id = `${list}-${row.key}`;
+              return (
+                <li
+                  key={row.key}
+                  className="flex flex-wrap items-center gap-2 px-4 py-2.5 sm:flex-nowrap sm:gap-4 sm:px-5"
+                >
+                  <span className="flex shrink-0 gap-0.5">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8"
+                      aria-label={`Move ${row.label} earlier`}
+                      disabled={index === 0}
+                      onClick={() => move(index, -1)}
+                    >
+                      <ArrowUp className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8"
+                      aria-label={`Move ${row.label} later`}
+                      disabled={index === columns.length - 1}
+                      onClick={() => move(index, 1)}
+                    >
+                      <ArrowDown className="h-4 w-4" />
+                    </Button>
                   </span>
-                  {field.locked ? (
-                    <Locked>Always required</Locked>
+                  <Input
+                    aria-label={`Name of ${def.label}`}
+                    className="h-9 min-w-0 flex-1 sm:max-w-xs"
+                    placeholder={def.label}
+                    value={names[id] ?? row.label}
+                    onChange={(event) => {
+                      const label = event.target.value;
+                      setNames((now) => ({ ...now, [id]: label }));
+                      patchColumn(row.key, { label });
+                    }}
+                  />
+                  <span className="hidden min-w-0 flex-1 truncate text-xs text-muted-foreground sm:block">
+                    {row.label !== def.label ? `Was “${def.label}”` : ""}
+                  </span>
+                  {def.locked ? (
+                    <Locked>Always shown</Locked>
                   ) : (
-                    <Choice
-                      label={field.label}
-                      value={stateOf(rules[index])}
-                      options={STATES}
-                      onChange={(state) =>
-                        setField(field.key, {
-                          visible: state !== "hidden",
-                          required: state === "required",
-                        })
+                    <Switch
+                      aria-label={`Show ${def.label}`}
+                      checked={row.visible}
+                      onCheckedChange={(visible) =>
+                        patchColumn(row.key, { visible })
                       }
                     />
                   )}
                 </li>
-              ))}
-            </ul>
-          </TableCard>
-        </TabsContent>
-        <TabsContent value="columns">
-          <TableCard
-            title={BG_LISTS[list].title}
-            scroll="natural"
-            description={`${columns.filter((row) => row.visible).length} of ${columns.length} columns shown, in this order`}
-            actions={picker(
-              "Register",
-              list,
-              BG_LIST_KEYS.map((key) => [key, BG_LISTS[key].title] as const),
-              setList,
-              {
-                disabled: !draft.columns[list],
-                run: () => {
-                  const { [list]: _gone, ...rest } = draft.columns;
-                  setNames({});
-                  change({ columns: rest });
-                },
-              },
-            )}
-          >
-            <ol className="divide-y">
-              {columns.map((row, index) => {
-                const def = defs.find((entry) => entry.key === row.key)!;
-                const id = `${list}-${row.key}`;
-                return (
-                  <li
-                    key={row.key}
-                    className="flex flex-wrap items-center gap-2 px-4 py-2.5 sm:flex-nowrap sm:gap-4 sm:px-5"
-                  >
-                    <span className="flex shrink-0 gap-0.5">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-8 w-8"
-                        aria-label={`Move ${row.label} earlier`}
-                        disabled={index === 0}
-                        onClick={() => move(index, -1)}
-                      >
-                        <ArrowUp className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-8 w-8"
-                        aria-label={`Move ${row.label} later`}
-                        disabled={index === columns.length - 1}
-                        onClick={() => move(index, 1)}
-                      >
-                        <ArrowDown className="h-4 w-4" />
-                      </Button>
-                    </span>
-                    <Input
-                      aria-label={`Name of ${def.label}`}
-                      className="h-9 min-w-0 flex-1 sm:max-w-xs"
-                      placeholder={def.label}
-                      value={names[id] ?? row.label}
-                      onChange={(event) => {
-                        const label = event.target.value;
-                        setNames((now) => ({ ...now, [id]: label }));
-                        patchColumn(row.key, { label });
-                      }}
-                    />
-                    <span className="hidden min-w-0 flex-1 truncate text-xs text-muted-foreground sm:block">
-                      {row.label !== def.label ? `Was “${def.label}”` : ""}
-                    </span>
-                    {def.locked ? (
-                      <Locked>Always shown</Locked>
-                    ) : (
-                      <Switch
-                        aria-label={`Show ${def.label}`}
-                        checked={row.visible}
-                        onCheckedChange={(visible) =>
-                          patchColumn(row.key, { visible })
-                        }
-                      />
-                    )}
-                  </li>
-                );
-              })}
-            </ol>
-          </TableCard>
-        </TabsContent>
-      </Tabs>
-    </SettingsPage>
+              );
+            })}
+          </ol>
+        </TableCard>
+      </TabsContent>
+    </Tabs>
   );
 }
 const Locked = ({ children }: { children: ReactNode }) => (
@@ -345,7 +387,7 @@ const Locked = ({ children }: { children: ReactNode }) => (
 /* ── Data Control ───────────────────────────────────────────────────────────────────────────── */
 
 /** One rule with its control at the end of the line. */
-const Line = ({
+export const Line = ({
   label,
   tip,
   children,
@@ -362,7 +404,7 @@ const Line = ({
     {children}
   </div>
 );
-const Amount = ({
+export const Amount = ({
   label,
   value,
   onChange,

@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "incremental": false
+  },
+  "include": [
+    "next-env.d.ts",
+    "src/app/(protected)/fixed-deposit/**/*.ts",
+    "src/app/(protected)/fixed-deposit/**/*.tsx",
+    "src/components/fixed-deposit/**/*.ts",
+    "src/components/fixed-deposit/**/*.tsx",
+    "src/lib/fixed-deposit*.ts",
+    "src/lib/fd-import-export.ts",
+    "src/app/api/fixed-deposit/**/*.ts",
+    "src/lib/access-control.ts",
+    "src/lib/app-guide/catalogue.ts"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
+}

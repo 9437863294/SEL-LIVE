@@ -49,17 +49,16 @@ import { logUserActivity } from '@/lib/activity-logger';
 import {
   ACTIVE_ASSIGNMENT_STATUSES,
   FD_COLLECTIONS,
-  RESERVED_ASSIGNMENT_STATUSES,
   assignmentOutstanding,
-  assignmentOutstanding as outstanding,
-  calculateEligibleValue,
   daysUntil,
-  deriveOperationalStatus,
   escapeCsv,
+  fdFigures,
   fdStatusLabel,
+  fdToday,
   financialYearForDate,
   formatFdCurrency,
   toDate,
+  toDateInput,
   type FDAssignment,
   type FixedDeposit,
 } from '@/lib/fixed-deposit';
@@ -178,25 +177,19 @@ export default function FDExportWorkspace() {
 
   useEffect(() => { if (!authLoading && canView) void load(); else if (!authLoading) setLoading(false); }, [authLoading, canView, load]);
 
-  /** Utilisation is recomputed from assignment records, matching the register's own view. */
+  /** The register's own figures, so that the two always agree. */
   const rows = useMemo<FdExportRow[]>(() => deposits.map((fd) => {
-    const linked = assignments.filter((item) => item.fdId === fd.id);
-    const active = linked.filter((item) => ACTIVE_ASSIGNMENT_STATUSES.includes(item.status));
-    const reservedRows = linked.filter((item) => RESERVED_ASSIGNMENT_STATUSES.includes(item.status));
-    const bg = active.filter((item) => item.instrumentType === 'BG').reduce((total, item) => total + outstanding(item), 0);
-    const lc = active.filter((item) => item.instrumentType === 'LC').reduce((total, item) => total + outstanding(item), 0);
-    const reserved = reservedRows.reduce((total, item) => total + outstanding(item), 0);
-    const eligible = Number(fd.eligibleValue || calculateEligibleValue(fd.principalAmount, fd.eligibleMarginPercentage || 100));
-    const available = Math.max(0, Number((eligible - bg - lc - reserved).toFixed(2)));
+    const active = assignments.filter((item) => item.fdId === fd.id && ACTIVE_ASSIGNMENT_STATUSES.includes(item.status));
+    const figures = fdFigures(fd);
     return {
       ...fd,
-      computedStatus: deriveOperationalStatus({ ...fd, bgUtilizedAmount: bg, lcUtilizedAmount: lc, reservedAmount: reserved, totalUtilizedAmount: bg + lc, availableAmount: available }),
-      computedEligible: eligible,
-      computedBg: bg,
-      computedLc: lc,
-      computedReserved: reserved,
-      computedUtilised: Number((bg + lc + reserved).toFixed(2)),
-      computedAvailable: available,
+      computedStatus: figures.status,
+      computedEligible: figures.eligible,
+      computedBg: figures.bg,
+      computedLc: figures.lc,
+      computedReserved: figures.reserved,
+      computedUtilised: figures.used,
+      computedAvailable: figures.available,
       daysToMaturity: daysUntil(fd.maturityDate),
       financialYear: financialYearForDate(fd.valueDate),
       assignmentCount: active.length,
@@ -286,7 +279,7 @@ export default function FDExportWorkspace() {
     setUtilisation('ALL'); setMaturityFrom(''); setMaturityTo('');
   };
 
-  const fileStem = `fd-export-${new Date().toISOString().slice(0, 10)}`;
+  const fileStem = `fd-export-${fdToday()}`;
   const sheetCount = sheets.length + ALWAYS_ON_SHEETS.length;
   const canDownload = canExport && Boolean(filtered.length) && Boolean(columns.length);
 
@@ -489,7 +482,7 @@ export default function FDExportWorkspace() {
       columns.map((column) => column.header),
       ...filtered.map((row) => columns.map((column) => {
         const value = column.value(row);
-        return value instanceof Date ? value.toISOString().slice(0, 10) : value;
+        return value instanceof Date ? toDateInput(value) : value;
       })),
     ].map((line) => line.map(escapeCsv).join(',')).join('\r\n');
     // BOM so Excel opens rupee amounts and holder names in UTF-8 rather than ANSI.
@@ -621,8 +614,8 @@ export default function FDExportWorkspace() {
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Balance &amp; maturity window</p>
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                 <div className="space-y-1.5"><Label className="text-xs">Utilisation</Label><Select value={utilisation} onValueChange={setUtilisation}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{UTILISATION_FILTERS.map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent></Select></div>
-                <div className="space-y-1.5"><Label className="text-xs">Maturity from</Label><Input type="date" value={maturityFrom} onChange={(event) => setMaturityFrom(event.target.value)} /></div>
-                <div className="space-y-1.5"><Label className="text-xs">Maturity to</Label><Input type="date" value={maturityTo} onChange={(event) => setMaturityTo(event.target.value)} /></div>
+                <div className="space-y-1.5"><Label htmlFor="fd-export-from" className="text-xs">Maturity from</Label><Input id="fd-export-from" type="date" value={maturityFrom} onChange={(event) => setMaturityFrom(event.target.value)} /></div>
+                <div className="space-y-1.5"><Label htmlFor="fd-export-to" className="text-xs">Maturity to</Label><Input id="fd-export-to" type="date" value={maturityTo} onChange={(event) => setMaturityTo(event.target.value)} /></div>
               </div>
             </div>
 

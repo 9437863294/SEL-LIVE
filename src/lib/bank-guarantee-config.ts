@@ -716,7 +716,12 @@ export function stagesProblem(stages: BGApprovalStage[]): string | null {
 const spell = (days: number) => (days === 1 ? "1 day" : `${days} days`);
 /** Why this date is outside the window, or null. Days are written "2026-12-30". */
 export function dateWindowProblem(
-  data: BGDataControl,
+  data: {
+    dateWindow: Pick<
+      BGDataControl["dateWindow"],
+      "enabled" | "backDays" | "aheadDays"
+    >;
+  },
   what: string,
   date: string,
   today: string,

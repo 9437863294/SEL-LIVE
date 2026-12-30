@@ -49,6 +49,8 @@ const STUBS = {
     export async function getCompanyProfile() { return { legalName: 'SEL Test Ltd', addressLines: [] }; }
   `,
   '@/lib/notifications-server': `
+    // Nobody holds a role unless the test says who: globalThis.__roles = { Accounts: ['u1'] }.
+    export async function resolveRoleRecipientsServer(roles) { return roles.flatMap((role) => globalThis.__roles?.[role] ?? []); }
     export async function dispatchNotificationServer(recipients, payload) { (globalThis.__notices ??= []).push({ ...payload, userIds: recipients.userIds ?? [] }); return (recipients.userIds ?? []).length; }
     export async function dispatchNotificationOnce(recipients, payload, dedupeKey) { const sent = (globalThis.__sentKeys ??= new Set()); if (sent.has(dedupeKey)) return 0; sent.add(dedupeKey); (globalThis.__notices ??= []).push({ ...payload, userIds: recipients.userIds ?? [], dedupeKey }); return (recipients.userIds ?? []).length; }
   `,

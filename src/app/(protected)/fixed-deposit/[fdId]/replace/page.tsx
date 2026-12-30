@@ -1,2 +1,15 @@
-import FDReplacementWorkspace from '@/components/fixed-deposit/replacement-workspace';
-export default async function FDReplacePage({ params, searchParams }: { params: Promise<{ fdId: string }>; searchParams: Promise<{ assignmentId?: string }> }) { const [{ fdId }, query] = await Promise.all([params, searchParams]); return <FDReplacementWorkspace oldFdId={fdId} initialAssignmentId={query.assignmentId || ''} />; }
+import FDLifecycleWorkspace from '@/components/fixed-deposit/lifecycle-workspace';
+
+export default async function FDReplacePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ assignmentId?: string }>;
+}) {
+  const { assignmentId } = await searchParams;
+  return (
+    <FDLifecycleWorkspace
+      kind="replacements"
+      initialAssignmentId={assignmentId}
+    />
+  );
+}

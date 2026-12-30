@@ -1,22 +1,287 @@
-'use client';
+"use client";
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
-import { collection, getDocs, query, where } from 'firebase/firestore';
-import { Check, ExternalLink, Loader2, RefreshCw, ShieldAlert, X } from 'lucide-react';
-import { db } from '@/lib/firebase'; import { useAuth } from '@/components/auth/AuthProvider'; import { useAuthorization } from '@/hooks/useAuthorization'; import { useToast } from '@/hooks/use-toast';
-import { FD_COLLECTIONS, fdStatusLabel, formatFdCurrency, toDate, type FDApprovalRecord } from '@/lib/fixed-deposit';
-import { approveFdRenewal, completeFdReplacement, decideAssignment, decideFixedDepositApproval, decideFdClosure, decideReleaseRequest, rejectFdRenewal, rejectFdReplacement, type FDActor } from '@/lib/fixed-deposit-service';
-import { Button } from '@/components/ui/button'; import { Badge } from '@/components/ui/badge'; import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'; import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'; import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { PageHeader } from '@/components/shared/page-header'; import { TableCard } from '@/components/shared/table-card'; import { FilterBar } from '@/components/shared/filter-bar';
+/** Everything of the module that waits for approval, with what is asked for and whose turn it is. */
+
+import { useMemo, useState } from "react";
+import {
+  BG_LIST,
+  BG_PINNED,
+  BGDenied,
+  BGLoading,
+  BGNotice,
+  RefreshButton,
+  type Row,
+} from "@/components/bank-guarantee/bg-kit";
+import { SearchSelect } from "@/components/bill-tracking/bt-pickers";
+import { DailyStatStrip } from "@/components/daily-requisition/module-shell";
+import {
+  FDDecisionButtons,
+  useFDDecisions,
+} from "@/components/fixed-deposit/fd-decisions";
+import {
+  FDFailed,
+  LINK,
+  Money,
+  fdColumns,
+  useFD,
+  useFDRecords,
+} from "@/components/fixed-deposit/fd-kit";
+import { CellLink, DataList } from "@/components/shared/data-list";
+import { FilterBar } from "@/components/shared/filter-bar";
+import { PageHeader } from "@/components/shared/page-header";
+import { TableCard } from "@/components/shared/table-card";
+import {
+  FD_COLLECTIONS,
+  FD_PERMISSION_MODULE,
+  daysBetween,
+  fdToday,
+  formatFdCurrency,
+  formatFdDate,
+  toDate,
+  toDateInput,
+  type FDApprovalRecord,
+} from "@/lib/fixed-deposit";
+import { FD_STEPS, FD_STEP_NAMES } from "@/lib/fixed-deposit-config";
+
+/** Where each kind of request is kept, and the statuses in which it still waits. */
+const RECORDS = {
+  FD: [FD_COLLECTIONS.deposits, "approvalStatus", ["PENDING"]],
+  ASSIGNMENT: [FD_COLLECTIONS.assignments, "status", ["RESERVED", "PENDING_APPROVAL"]],
+  RELEASE: [FD_COLLECTIONS.releases, "status", ["PENDING_APPROVAL", "REQUESTED"]],
+  RENEWAL: [FD_COLLECTIONS.renewals, "status", ["PENDING_APPROVAL", "REQUESTED"]],
+  CLOSURE: [FD_COLLECTIONS.closures, "status", ["PENDING_APPROVAL", "REQUESTED"]],
+  REPLACEMENT: [FD_COLLECTIONS.replacements, "status", ["PENDING_APPROVAL", "REQUESTED"]],
+} as const;
+const NAMES = [
+  FD_COLLECTIONS.approvals,
+  ...Object.values(RECORDS).map(([name]) => name),
+];
+type Waiting = FDApprovalRecord & { record: Row; summary: string; days: number };
 
 export default function FDApprovalWorkspace() {
-  const { user } = useAuth(); const { can, isLoading: authLoading } = useAuthorization(); const { toast } = useToast(); const organizationId = user?.organizationId || 'default'; const actor: FDActor | null = user ? { userId: user.id, userName: user.name, role: user.role, organizationId } : null;
-  const canView = can('View', 'Fixed Deposit Management.Approvals'); const canApprove = can('Approve', 'Fixed Deposit Management.Approvals'); const canReject = can('Reject', 'Fixed Deposit Management.Approvals');
-  const [items, setItems] = useState<FDApprovalRecord[]>([]); const [loading, setLoading] = useState(true); const [working, setWorking] = useState(''); const [type, setType] = useState('ALL'); const [search, setSearch] = useState('');
-  const load = useCallback(async () => { setLoading(true); try { const snapshot = await getDocs(query(collection(db, FD_COLLECTIONS.approvals), where('organizationId', '==', organizationId))); setItems(snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as FDApprovalRecord))); } catch { toast({ title: 'Unable to load approvals', variant: 'destructive' }); } finally { setLoading(false); } }, [organizationId, toast]); useEffect(() => { if (!authLoading && canView) void load(); else if (!authLoading) setLoading(false); }, [authLoading, canView, load]);
-  const pending = useMemo(() => items.filter((item) => item.status === 'PENDING' && (type === 'ALL' || item.recordType === type) && `${item.recordType} ${item.requestedByName} ${item.requiredRole}`.toLowerCase().includes(search.toLowerCase())).sort((a, b) => (toDate(a.requestedAt)?.getTime() || 0) - (toDate(b.requestedAt)?.getTime() || 0)), [items, search, type]);
-  const decide = async (item: FDApprovalRecord, action: 'APPROVE' | 'REJECT') => { if (!actor) return; const comments = window.prompt(`${action === 'APPROVE' ? 'Approval' : 'Rejection'} comments / bank reference`) || ''; if ((item.recordType === 'REPLACEMENT') && action === 'APPROVE' && !comments) return toast({ title: 'Bank confirmation is required', variant: 'destructive' }); setWorking(item.id); try { if (item.recordType === 'FD') await decideFixedDepositApproval(item.recordId, action, comments, actor); else if (item.recordType === 'ASSIGNMENT') await decideAssignment(item.recordId, action, comments, actor); else if (item.recordType === 'RELEASE') await decideReleaseRequest(item.recordId, action, comments, actor); else if (item.recordType === 'RENEWAL') { if (action === 'APPROVE') await approveFdRenewal(item.recordId, comments, actor); else await rejectFdRenewal(item.recordId, comments, actor); } else if (item.recordType === 'CLOSURE') await decideFdClosure(item.recordId, action, comments, actor); else if (item.recordType === 'REPLACEMENT') { if (action === 'APPROVE') await completeFdReplacement(item.recordId, comments, actor); else await rejectFdReplacement(item.recordId, comments, actor); } toast({ title: `${fdStatusLabel(item.recordType)} ${action.toLowerCase()}d` }); await load(); } catch (error) { toast({ title: 'Approval action failed', description: error instanceof Error ? error.message : '', variant: 'destructive' }); } finally { setWorking(''); } };
-  if (authLoading || loading) return <div className="flex min-h-[45vh] items-center justify-center"><Loader2 className="h-7 w-7 animate-spin" /></div>; if (!canView) return <Card><CardHeader><CardTitle>Access Denied</CardTitle></CardHeader><CardContent className="flex justify-center"><ShieldAlert className="h-12 w-12" /></CardContent></Card>;
-  return <div className="space-y-4"><PageHeader title="FD Approval Queue" description="Maker-checker control for deposits and every lifecycle request." actions={<Button variant="outline" size="icon" onClick={() => void load()}><RefreshCw className="h-4 w-4" /></Button>} /><TableCard title="Pending requests" description="Self-approval and role thresholds are enforced by the transaction service." count={pending.length} noun="request" toolbar={<FilterBar search={{ value: search, onChange: setSearch, placeholder: 'Search requester or role' }} activeCount={type !== 'ALL' ? 1 : 0} onClear={() => { setSearch(''); setType('ALL'); }}><Select value={type} onValueChange={setType}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">All Request Types</SelectItem>{['FD','ASSIGNMENT','RELEASE','RENEWAL','CLOSURE','REPLACEMENT'].map((value) => <SelectItem key={value} value={value}>{fdStatusLabel(value)}</SelectItem>)}</SelectContent></Select></FilterBar>}><Table><TableHeader><TableRow><TableHead>Request</TableHead><TableHead>Requested By</TableHead><TableHead>Required Approver</TableHead><TableHead className="text-right">Amount</TableHead><TableHead>Age</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader><TableBody>{pending.map((item) => { const age = Math.max(0, Math.floor((Date.now() - (toDate(item.requestedAt)?.getTime() || Date.now())) / 86400000)); return <TableRow key={item.id}><TableCell><Badge variant="outline">{fdStatusLabel(item.recordType)}</Badge><p className="mt-1 text-xs text-muted-foreground">{item.recordId.slice(0, 12)}</p></TableCell><TableCell>{item.requestedByName}<p className="text-xs text-muted-foreground">{toDate(item.requestedAt)?.toLocaleString('en-IN')}</p></TableCell><TableCell>{item.requiredRole}</TableCell><TableCell className="whitespace-nowrap text-right tabular-nums">{formatFdCurrency(item.amount)}</TableCell><TableCell className="whitespace-nowrap"><span className={age >= 3 ? 'font-semibold text-rose-700' : ''}>{age} day{age === 1 ? '' : 's'}</span></TableCell><TableCell><div className="flex justify-end gap-1">{item.fdId && <Button asChild size="icon" variant="ghost"><Link href={`/fixed-deposit/${item.fdId}`}><ExternalLink className="h-4 w-4" /></Link></Button>}{canApprove && <Button size="icon" variant="ghost" className="text-emerald-700" disabled={Boolean(working)} onClick={() => void decide(item, 'APPROVE')}>{working === item.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}</Button>}{canReject && <Button size="icon" variant="ghost" className="text-rose-700" disabled={Boolean(working)} onClick={() => void decide(item, 'REJECT')}><X className="h-4 w-4" /></Button>}</div></TableCell></TableRow>; })}{!pending.length && <TableRow><TableCell colSpan={6} className="h-28 text-center text-muted-foreground">No pending approvals for this filter.</TableCell></TableRow>}</TableBody></Table></TableCard></div>;
+  const { may, settings, waiting } = useFD();
+  const decisionsOf = useFDDecisions();
+  const mayView = may("View", "Approvals");
+  const { rows, loading, failed, busy, reload } = useFDRecords(
+    NAMES,
+    !waiting && mayView,
+  );
+  const [search, setSearch] = useState("");
+  const [step, setStep] = useState("");
+
+  const list = useMemo<Waiting[]>(
+    () =>
+      rows<FDApprovalRecord>(FD_COLLECTIONS.approvals)
+        .filter(
+          (item) =>
+            item.module === FD_PERMISSION_MODULE && item.status === "PENDING",
+        )
+        .flatMap((item) => {
+          const [name, field, open] = RECORDS[item.recordType];
+          const record = rows(name).find((row) => row.id === item.recordId);
+          // One whose BG was issued, or that was withdrawn since, waits for nobody.
+          if (
+            !record ||
+            !(open as readonly string[]).includes(String(record[field])) ||
+            (record.approvalId && record.approvalId !== item.id)
+          )
+            return [];
+          return [
+            {
+              ...item,
+              record,
+              summary:
+                item.summary ||
+                [
+                  record.instrumentNumber &&
+                    `${record.instrumentType} ${record.instrumentNumber}`,
+                  record.partyName || record.bankName,
+                ]
+                  .filter(Boolean)
+                  .join(", ") ||
+                "-",
+              days: daysBetween(toDateInput(item.requestedAt), fdToday()),
+            },
+          ];
+        })
+        .sort(
+          (a, b) =>
+            (toDate(a.requestedAt)?.getTime() || 0) -
+            (toDate(b.requestedAt)?.getTime() || 0),
+        ),
+    [rows],
+  );
+  if (waiting) return <BGLoading />;
+  if (!mayView) return <BGDenied what="see pending approvals" />;
+
+  const refOf = (item: Waiting) => ({
+    step: item.recordType,
+    recordId: item.recordId,
+    createdBy: String(item.record.createdBy || ""),
+    approval: item,
+    summary: item.summary,
+  });
+  const numberOf = (item: Waiting) =>
+    String(item.record.fdNumber || item.record.oldFdNumber || "");
+  const term = search.trim().toLowerCase();
+  const shown = list.filter(
+    (item) =>
+      (!step || item.recordType === step) &&
+      (!term ||
+        `${numberOf(item)} ${item.summary} ${item.requestedByName}`
+          .toLowerCase()
+          .includes(term)),
+  );
+  const mine = list.filter((item) =>
+    decisionsOf(refOf(item)).some(({ action }) => action !== "WITHDRAW"),
+  );
+
+  const columns = fdColumns<Waiting>(settings.columns, "approvals", [
+    {
+      key: "what",
+      header: "Request",
+      cell: (item) => FD_STEP_NAMES[item.recordType],
+    },
+    {
+      key: "fd",
+      header: "FD number",
+      mobile: "title",
+      cell: (item) => (
+        <CellLink
+          href={`/fixed-deposit/${item.fdId || item.recordId}`}
+          className={LINK}
+        >
+          {numberOf(item) || "Open"}
+        </CellLink>
+      ),
+    },
+    { key: "detail", header: "Details", cell: (item) => item.summary },
+    {
+      key: "amount",
+      header: "Amount",
+      align: "right",
+      cell: (item) => <Money value={item.amount} />,
+    },
+    { key: "by", header: "Asked by", cell: (item) => item.requestedByName || "-" },
+    {
+      key: "asked",
+      header: "Asked on",
+      cell: (item) => formatFdDate(item.requestedAt),
+    },
+    {
+      key: "days",
+      header: "Days waiting",
+      align: "right",
+      cell: (item) => (
+        <span
+          className={
+            settings.reminders.waitingDays &&
+            item.days >= settings.reminders.waitingDays
+              ? "font-medium text-rose-700"
+              : undefined
+          }
+        >
+          {item.days}
+        </span>
+      ),
+    },
+    {
+      key: "stage",
+      header: "Waiting for",
+      cell: (item) => item.stage || item.requiredRole || "Approval",
+    },
+    {
+      key: "decide",
+      header: "Decide",
+      align: "right",
+      className: BG_PINNED,
+      mobile: "footer",
+      cell: (item) => (
+        <span className="inline-flex justify-end gap-1">
+          <FDDecisionButtons compact request={refOf(item)} onDone={reload} />
+        </span>
+      ),
+    },
+  ]);
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title="Pending FD Approvals"
+        actions={<RefreshButton busy={busy} onClick={reload} />}
+      />
+      {!settings.approvalRequired && (
+        <BGNotice>
+          Approval is turned off in FD Settings, so nothing new will come here.
+          Requests already waiting can still be decided.
+        </BGNotice>
+      )}
+      {failed ? (
+        <FDFailed onRetry={reload} />
+      ) : loading ? (
+        <BGLoading />
+      ) : (
+        <>
+          <DailyStatStrip
+            items={[
+              { label: "Waiting for approval", value: list.length },
+              { label: "Waiting for you", value: mine.length },
+              {
+                label: "Amount",
+                value: formatFdCurrency(
+                  list.reduce((sum, item) => sum + Number(item.amount || 0), 0),
+                ),
+              },
+            ]}
+          />
+          <TableCard
+            className={BG_LIST}
+            title="Requests waiting for approval"
+            count={shown.length}
+            total={list.length}
+            noun="request"
+            toolbar={
+              <FilterBar
+                search={{
+                  value: search,
+                  onChange: setSearch,
+                  placeholder: "Search FD, BG or LC, person…",
+                }}
+                activeCount={step ? 1 : 0}
+                onClear={() => {
+                  setSearch("");
+                  setStep("");
+                }}
+              >
+                <SearchSelect
+                  aria-label="Request"
+                  value={step}
+                  onChange={setStep}
+                  emptyLabel="All requests"
+                  options={FD_STEPS.map(([value]) => ({
+                    value,
+                    label: FD_STEP_NAMES[value],
+                  }))}
+                />
+              </FilterBar>
+            }
+          >
+            <DataList
+              frameless
+              dense
+              rows={shown}
+              columns={columns}
+              empty={
+                <p className="p-8 text-center text-sm text-muted-foreground">
+                  {list.length
+                    ? "No request matches."
+                    : "Nothing is waiting for approval."}
+                </p>
+              }
+            />
+          </TableCard>
+        </>
+      )}
+    </div>
+  );
 }

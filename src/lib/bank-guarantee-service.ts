@@ -27,6 +27,7 @@ import {
 } from "@/lib/fixed-deposit";
 import {
   createFdAssignments,
+  linkMarginToBg,
   type AssignmentInstrumentInput,
 } from "@/lib/fixed-deposit-service";
 import {
@@ -1348,37 +1349,7 @@ export async function reserveBGFdMargin(
     { ...instrument, instrumentType: "BG", reserveOnly: !issued },
     actor,
   );
-  if (issued) {
-    // Everything held for it, not only what was added now.
-    const linked = roundBg(
-      (
-        await getDocs(
-          query(
-            collection(db, FD_COLLECTIONS.assignments),
-            where("instrumentId", "==", input.instrumentId),
-          ),
-        )
-      ).docs
-        .map((entry) => ({ id: entry.id, ...entry.data() }) as FDAssignment)
-        .filter((entry) => HOLDING_FD.includes(entry.status))
-        .reduce((sum, entry) => sum + assignmentOutstanding(entry), 0),
-    );
-    await runTransaction(db, async (transaction) => {
-      const ref = doc(db, BG_COLLECTIONS.guarantees, input.instrumentId);
-      const snapshot = await transaction.get(ref);
-      if (!snapshot.exists()) return;
-      // The amount typed in when it was added may already include this deposit.
-      transaction.update(ref, {
-        fdMarginAmount: Math.max(
-          Number(snapshot.data().fdMarginAmount || 0),
-          linked,
-        ),
-        updatedBy: actor.userId,
-        updatedByName: actor.userName,
-        updatedAt: now(),
-      });
-    });
-  }
+  if (issued) await linkMarginToBg(input.instrumentId, actor);
   return created;
 }
 

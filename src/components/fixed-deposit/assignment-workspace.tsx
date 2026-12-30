@@ -1,24 +1,40 @@
 "use client";
 
+/** Which deposits back which BG or LC, and the moves from one deposit to another. */
+
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { collection, getDocs, query, where } from "firebase/firestore";
+import { useMemo, useState } from "react";
+import { Plus } from "lucide-react";
 import {
-  AlertTriangle,
-  Check,
-  Eye,
-  Link2,
-  Loader2,
-  Plus,
-  RefreshCw,
-  ShieldAlert,
-  X,
-} from "lucide-react";
-import { db } from "@/lib/firebase";
-import { useAuth } from "@/components/auth/AuthProvider";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import { useToast } from "@/hooks/use-toast";
-import type { BankAccount, Project } from "@/lib/types";
+  BG_LIST,
+  BG_PINNED,
+  BGDenied,
+  BGLoading,
+  BGNotice,
+  RefreshButton,
+} from "@/components/bank-guarantee/bg-kit";
+import { SearchSelect } from "@/components/bill-tracking/bt-pickers";
+import { DailyStatStrip } from "@/components/daily-requisition/module-shell";
+import FDAssignmentDialog from "@/components/fixed-deposit/assignment-dialog";
+import { FDDecisionButtons } from "@/components/fixed-deposit/fd-decisions";
+import {
+  FDFailed,
+  FDStatus,
+  LINK,
+  Money,
+  fdColumns,
+  useFD,
+  useFDAction,
+  useFDRecords,
+} from "@/components/fixed-deposit/fd-kit";
+import FDLifecycleWorkspace from "@/components/fixed-deposit/lifecycle-workspace";
+import { CellLink, DataList } from "@/components/shared/data-list";
+import { FilterBar } from "@/components/shared/filter-bar";
+import { PageHeader } from "@/components/shared/page-header";
+import { TableCard } from "@/components/shared/table-card";
+import { Button } from "@/components/ui/button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { isClosedBg } from "@/lib/bank-guarantee";
 import {
   ACTIVE_ASSIGNMENT_STATUSES,
   FD_COLLECTIONS,
@@ -26,979 +42,378 @@ import {
   assignmentOutstanding,
   fdStatusLabel,
   formatFdCurrency,
+  formatFdDate,
   toDate,
+  type FDApprovalRecord,
   type FDAssignment,
   type FixedDeposit,
 } from "@/lib/fixed-deposit";
-import {
-  createFdAssignments,
-  decideAssignment,
-  type FDActor,
-} from "@/lib/fixed-deposit-service";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Textarea } from "@/components/ui/textarea";
-import { Switch } from "@/components/ui/switch";
-import { PageHeader } from "@/components/shared/page-header";
-import { TableCard } from "@/components/shared/table-card";
-import { FilterBar } from "@/components/shared/filter-bar";
-import { StatusBadge } from "@/components/shared/status-badge";
+import { needsApproval } from "@/lib/fixed-deposit-config";
+import { decideFDRequest } from "@/lib/fixed-deposit-service";
+import type { BankAccount, Project } from "@/lib/types";
 
-type Draft = {
-  instrumentType: "BG" | "LC";
-  instrumentId: string;
-  instrumentNumber: string;
-  bankId: string;
-  projectId: string;
-  partyName: string;
-  instrumentAmount: string;
-  marginPercentage: string;
-  assignmentDate: string;
-  obligationEndDate: string;
-  expectedReleaseDate: string;
-  purpose: string;
-  remarks: string;
-  reserveOnly: boolean;
-  exceptionApproved: boolean;
-  exceptionReason: string;
-};
-const today = () => new Date().toISOString().slice(0, 10);
-const blank = (): Draft => ({
-  instrumentType: "BG",
-  instrumentId: "",
-  instrumentNumber: "",
-  bankId: "",
-  projectId: "",
-  partyName: "",
-  instrumentAmount: "",
-  marginPercentage: "100",
-  assignmentDate: today(),
-  obligationEndDate: "",
-  expectedReleaseDate: "",
-  purpose: "",
-  remarks: "",
-  reserveOnly: true,
-  exceptionApproved: false,
-  exceptionReason: "",
-});
+const RECORDS = [
+  FD_COLLECTIONS.deposits,
+  FD_COLLECTIONS.assignments,
+  FD_COLLECTIONS.approvals,
+];
+const MASTERS = ["=bankAccounts", "=projects"];
+const GUARANTEES = [FD_COLLECTIONS.bg];
+const LETTERS = [FD_COLLECTIONS.lc];
+const ENDED_LC = ["CLOSED", "CANCELLED", "EXPIRED", "REJECTED", "SETTLED"];
 
-function Field({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="space-y-1.5">
-      <Label className="text-xs">{label}</Label>
-      {children}
-    </div>
-  );
-}
+/** What an assignment holds on its deposit now: nothing once it is over. */
+const heldNow = (item: FDAssignment) =>
+  [...ACTIVE_ASSIGNMENT_STATUSES, ...RESERVED_ASSIGNMENT_STATUSES].includes(
+    item.status,
+  )
+    ? assignmentOutstanding(item)
+    : 0;
 
 export default function FDAssignmentWorkspace({
   initialFdId,
 }: {
   initialFdId?: string;
 }) {
-  const { user } = useAuth();
-  const { can, isLoading: authLoading } = useAuthorization();
-  const { toast } = useToast();
-  const organizationId = user?.organizationId || "default";
-  const actor: FDActor | null = user
-    ? {
-        userId: user.id,
-        userName: user.name,
-        role: user.role,
-        organizationId,
-        organizationName: user.organizationName,
-      }
-    : null;
-  const canView = can("View", "Fixed Deposit Management.Assignments");
-  const canAdd = can("Add", "Fixed Deposit Management.Assignments");
-  const canApprove = can("Approve", "Fixed Deposit Management.Assignments");
-  const [fds, setFds] = useState<FixedDeposit[]>([]);
-  const [assignments, setAssignments] = useState<FDAssignment[]>([]);
-  const [banks, setBanks] = useState<BankAccount[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [lcs, setLcs] = useState<Record<string, any>[]>([]);
-  const [bgs, setBgs] = useState<Record<string, any>[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [working, setWorking] = useState(false);
-  const [dialogOpen, setDialogOpen] = useState(Boolean(initialFdId));
-  const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("ALL");
-  const [draft, setDraft] = useState<Draft>(blank);
-  const [selectedAmounts, setSelectedAmounts] = useState<
-    Record<string, string>
-  >(initialFdId ? { [initialFdId]: "" } : {});
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [fdSnap, assignmentSnap, bankSnap, projectSnap, lcSnap, bgSnap] =
-        await Promise.all([
-          getDocs(
-            query(
-              collection(db, FD_COLLECTIONS.deposits),
-              where("organizationId", "==", organizationId),
-            ),
-          ),
-          getDocs(
-            query(
-              collection(db, FD_COLLECTIONS.assignments),
-              where("organizationId", "==", organizationId),
-            ),
-          ),
-          getDocs(collection(db, "bankAccounts")),
-          getDocs(collection(db, "projects")),
-          getDocs(collection(db, FD_COLLECTIONS.lc)),
-          getDocs(collection(db, FD_COLLECTIONS.bg)),
-        ]);
-      setFds(
-        fdSnap.docs
-          .map((entry) => ({ id: entry.id, ...entry.data() }) as FixedDeposit)
-          .filter((fd) => !fd.isDeleted),
-      );
-      setAssignments(
-        assignmentSnap.docs.map(
-          (entry) => ({ id: entry.id, ...entry.data() }) as FDAssignment,
-        ),
-      );
-      setBanks(
-        bankSnap.docs
-          .map((entry) => ({ id: entry.id, ...entry.data() }) as BankAccount)
-          .filter((bank) => bank.status === "Active"),
-      );
-      setProjects(
-        projectSnap.docs
-          .map((entry) => ({ id: entry.id, ...entry.data() }) as Project)
-          .filter((project) => project.status === "Active"),
-      );
-      setLcs(lcSnap.docs.map((entry) => ({ id: entry.id, ...entry.data() })));
-      setBgs(
-        bgSnap.docs
-          .map(
-            (entry) =>
-              ({ id: entry.id, ...entry.data() }) as Record<string, any>,
-          )
-          .filter((item) => item.organizationId === organizationId),
-      );
-    } catch (error) {
-      console.error(error);
-      toast({ title: "Unable to load assignments", variant: "destructive" });
-    } finally {
-      setLoading(false);
-    }
-  }, [organizationId, toast]);
-  useEffect(() => {
-    if (!authLoading && canView) void load();
-    else if (!authLoading) setLoading(false);
-  }, [authLoading, canView, load]);
-
-  const availableFds = useMemo(
-    () =>
-      fds.filter(
-        (fd) =>
-          ["ACTIVE", "PARTIALLY_UTILIZED", "MATURITY_APPROACHING"].includes(
-            fd.status,
-          ) &&
-          fd.approvalStatus === "APPROVED" &&
-          Number(fd.availableAmount) > 0,
-      ),
-    [fds],
-  );
-  const selectedBank = banks.find((bank) => bank.id === draft.bankId);
-  const selectedProject = projects.find(
-    (project) => project.id === draft.projectId,
-  );
-  const requiredMargin =
-    (Number(draft.instrumentAmount || 0) *
-      Number(draft.marginPercentage || 0)) /
-    100;
-  const selectedTotal = Object.values(selectedAmounts).reduce(
-    (total, value) => total + Number(value || 0),
-    0,
-  );
-  const visible = useMemo(
-    () =>
-      assignments
-        .filter(
-          (item) =>
-            (status === "ALL" || item.status === status) &&
-            `${item.fdNumber} ${item.instrumentNumber} ${item.bankName} ${item.projectName || ""} ${item.partyName || ""}`
-              .toLowerCase()
-              .includes(search.toLowerCase()),
-        )
-        .sort(
-          (a, b) =>
-            (toDate(b.createdAt)?.getTime() || 0) -
-            (toDate(a.createdAt)?.getTime() || 0),
-        ),
-    [assignments, search, status],
-  );
-
-  const selectLc = (id: string) => {
-    const lc = lcs.find((item) => item.id === id);
-    if (!lc) return;
-    const bank = banks.find(
-      (item) =>
-        item.id === lc.bankId ||
-        item.bankName.toLowerCase() === String(lc.bankName || "").toLowerCase(),
-    );
-    const project = projects.find(
-      (item) =>
-        item.id === lc.projectId ||
-        item.projectName.toLowerCase() ===
-          String(lc.projectName || "").toLowerCase(),
-    );
-    const expiry =
-      typeof lc.expiryDate?.toDate === "function"
-        ? lc.expiryDate.toDate().toISOString().slice(0, 10)
-        : String(lc.expiryDate || "");
-    const due =
-      typeof lc.actualDueDate?.toDate === "function"
-        ? lc.actualDueDate.toDate().toISOString().slice(0, 10)
-        : typeof lc.expectedDueDate?.toDate === "function"
-          ? lc.expectedDueDate.toDate().toISOString().slice(0, 10)
-          : String(lc.actualDueDate || lc.expectedDueDate || expiry);
-    setDraft((current) => ({
-      ...current,
-      instrumentId: id,
-      instrumentNumber: String(
-        lc.bankLcNumber || lc.internalReferenceNumber || "",
-      ),
-      bankId: bank?.id || String(lc.bankId || ""),
-      projectId: project?.id || String(lc.projectId || ""),
-      partyName: String(lc.vendorName || ""),
-      instrumentAmount: String(lc.openedAmount || ""),
-      obligationEndDate: due || expiry,
-      expectedReleaseDate: due || expiry,
-    }));
-  };
-  const selectBg = (id: string) => {
-    const bg = bgs.find((item) => item.id === id);
-    if (!bg) return;
-    const claim =
-      typeof bg.currentClaimExpiryDate?.toDate === "function"
-        ? bg.currentClaimExpiryDate.toDate().toISOString().slice(0, 10)
-        : String(bg.currentClaimExpiryDate || "");
-    setDraft((current) => ({
-      ...current,
-      instrumentId: id,
-      instrumentNumber: String(
-        bg.bankBgNumber || bg.internalReferenceNumber || "",
-      ),
-      bankId: String(bg.bankId || ""),
-      projectId: String(bg.projectId || ""),
-      partyName: String(bg.beneficiaryName || ""),
-      instrumentAmount: String(bg.currentAmount || bg.originalAmount || ""),
-      marginPercentage: String(bg.marginPercentage || current.marginPercentage),
-      obligationEndDate: claim,
-      expectedReleaseDate: claim,
-    }));
-  };
-  const toggleFd = (fdId: string) =>
-    setSelectedAmounts((current) =>
-      current[fdId] !== undefined
-        ? Object.fromEntries(
-            Object.entries(current).filter(([key]) => key !== fdId),
-          )
-        : { ...current, [fdId]: "" },
-    );
-
-  const save = async () => {
-    if (!actor) return;
-    setWorking(true);
-    try {
-      await createFdAssignments(
-        {
-          instrumentType: draft.instrumentType,
-          instrumentId: draft.instrumentId,
-          instrumentNumber: draft.instrumentNumber,
-          bankId: draft.bankId,
-          bankName: selectedBank?.bankName || "",
-          projectId: draft.projectId,
-          projectName: selectedProject?.projectName || "",
-          partyName: draft.partyName,
-          instrumentAmount: Number(draft.instrumentAmount),
-          marginPercentage: Number(draft.marginPercentage),
-          requiredMarginAmount: requiredMargin,
-          assignmentDate: draft.assignmentDate,
-          obligationEndDate: draft.obligationEndDate,
-          expectedReleaseDate: draft.expectedReleaseDate,
-          purpose: draft.purpose,
-          remarks: draft.remarks,
-          exceptionApproved: draft.exceptionApproved,
-          exceptionReason: draft.exceptionReason,
-          reserveOnly: draft.reserveOnly,
-          items: Object.entries(selectedAmounts).map(([fdId, amount]) => ({
-            fdId,
-            amount: Number(amount),
-          })),
-        },
-        actor,
-      );
-      toast({
-        title: draft.reserveOnly
-          ? "FD amount reserved"
-          : "FD assignment created",
-        description: `${formatFdCurrency(selectedTotal)} allocated to ${draft.instrumentType} ${draft.instrumentNumber}.`,
-      });
-      setDialogOpen(false);
-      setDraft(blank());
-      setSelectedAmounts({});
-      await load();
-    } catch (error) {
-      toast({
-        title: "Assignment failed",
-        description:
-          error instanceof Error
-            ? error.message
-            : "Please review the assignment.",
-        variant: "destructive",
-      });
-    } finally {
-      setWorking(false);
-    }
-  };
-  const decide = async (id: string, action: "APPROVE" | "REJECT") => {
-    if (!actor) return;
-    setWorking(true);
-    try {
-      await decideAssignment(id, action, "", actor);
-      toast({ title: `Assignment ${action.toLowerCase()}d` });
-      await load();
-    } catch (error) {
-      toast({
-        title: "Action failed",
-        description: error instanceof Error ? error.message : "",
-        variant: "destructive",
-      });
-    } finally {
-      setWorking(false);
-    }
-  };
-
-  if (authLoading || loading)
-    return (
-      <div className="flex min-h-[45vh] items-center justify-center">
-        <Loader2 className="h-7 w-7 animate-spin" />
-      </div>
-    );
-  if (!canView)
-    return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Access Denied</CardTitle>
-        </CardHeader>
-        <CardContent className="flex justify-center py-10">
-          <ShieldAlert className="h-12 w-12 text-destructive" />
-        </CardContent>
-      </Card>
-    );
-
+  const { may, waiting } = useFD();
+  if (waiting) return <BGLoading />;
+  if (!may("View", "Assignments"))
+    return <BGDenied what="see FD assignments" />;
   return (
-    <div className="space-y-4">
+    <Tabs defaultValue="assignments" className="space-y-4">
+      <Assignments initialFdId={initialFdId} />
+    </Tabs>
+  );
+}
+
+function Assignments({ initialFdId }: { initialFdId?: string }) {
+  const { actor, may, settings } = useFD();
+  const { rows, loading, failed, busy, reload } = useFDRecords(RECORDS);
+  const [adding, setAdding] = useState(Boolean(initialFdId));
+  const mayAdd = may("Add", "Assignments") || may("Assign", "Available FDs");
+  // Only for the form, so that the list never waits for them. One that cannot be read leaves its box empty.
+  const masters = useFDRecords(MASTERS, adding && mayAdd);
+  const bg = useFDRecords(GUARANTEES, adding && mayAdd);
+  const lc = useFDRecords(LETTERS, adding && mayAdd);
+  const { run, working } = useFDAction(reload);
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("");
+  const [bank, setBank] = useState("");
+
+  const assignments = useMemo(
+    () =>
+      rows<FDAssignment>(FD_COLLECTIONS.assignments).sort(
+        (a, b) =>
+          (toDate(b.createdAt)?.getTime() || 0) -
+          (toDate(a.createdAt)?.getTime() || 0),
+      ),
+    [rows],
+  );
+  const approvals = rows<FDApprovalRecord>(FD_COLLECTIONS.approvals);
+  const term = search.trim().toLowerCase();
+  const shown = assignments.filter(
+    (item) =>
+      (!status || item.status === status) &&
+      (!bank || item.bankName === bank) &&
+      (!term ||
+        `${item.fdNumber} ${item.instrumentNumber} ${item.bankName} ${item.projectName || ""} ${item.partyName || ""}`
+          .toLowerCase()
+          .includes(term)),
+  );
+  const inUse = assignments.filter((item) =>
+    ACTIVE_ASSIGNMENT_STATUSES.includes(item.status),
+  );
+  const reserved = assignments.filter((item) =>
+    RESERVED_ASSIGNMENT_STATUSES.includes(item.status),
+  );
+  const sum = (list: FDAssignment[]) =>
+    formatFdCurrency(list.reduce((total, item) => total + heldNow(item), 0));
+  const options = (values: string[]) =>
+    [...new Set(values.filter(Boolean))].sort();
+
+  const columns = fdColumns<FDAssignment>(settings.columns, "assignments", [
+    {
+      key: "fd",
+      header: "FD number",
+      mobile: "title",
+      cell: (item) => (
+        <CellLink href={`/fixed-deposit/${item.fdId}`} className={LINK}>
+          {item.fdNumber}
+        </CellLink>
+      ),
+    },
+    {
+      key: "bank",
+      header: "Bank",
+      className: "hidden 2xl:table-cell",
+      cell: (item) => item.bankName || "-",
+    },
+    { key: "kind", header: "BG or LC", cell: (item) => item.instrumentType },
+    {
+      key: "instrument",
+      header: "Number",
+      cell: (item) => item.instrumentNumber || "-",
+    },
+    { key: "party", header: "Party", cell: (item) => item.partyName || "-" },
+    {
+      key: "project",
+      header: "Project",
+      className: "hidden 2xl:table-cell",
+      cell: (item) => item.projectName || "-",
+    },
+    {
+      key: "assigned",
+      header: "Assigned",
+      align: "right",
+      cell: (item) => <Money value={item.assignmentAmount} />,
+    },
+    {
+      key: "held",
+      header: "Held now",
+      align: "right",
+      cell: (item) => <Money value={heldNow(item)} />,
+    },
+    {
+      key: "date",
+      header: "Assigned on",
+      cell: (item) => formatFdDate(item.assignmentDate),
+    },
+    {
+      key: "until",
+      header: "Needed until",
+      cell: (item) => formatFdDate(item.obligationEndDate),
+    },
+    {
+      key: "release",
+      header: "Expected release",
+      cell: (item) => formatFdDate(item.expectedReleaseDate),
+    },
+    {
+      key: "exception",
+      header: "Exception",
+      cell: (item) =>
+        item.exceptionApproved ? item.exceptionReason || "Yes" : "-",
+    },
+    { key: "by", header: "Added by", cell: (item) => item.createdByName || "-" },
+    {
+      key: "status",
+      header: "Status",
+      mobile: "aside",
+      cell: (item) => <FDStatus status={item.status} />,
+    },
+    {
+      key: "action",
+      header: "Action",
+      align: "right",
+      className: BG_PINNED,
+      mobile: "footer",
+      cell: (item) => {
+        const approval = approvals.find(
+          (row) => row.id === item.approvalId && row.status === "PENDING",
+        );
+        const active = ACTIVE_ASSIGNMENT_STATUSES.includes(item.status);
+        const held = RESERVED_ASSIGNMENT_STATUSES.includes(item.status);
+        return (
+          <span className="inline-flex justify-end gap-1.5 max-sm:flex-wrap">
+            {held && (approval || needsApproval(settings, "ASSIGNMENT")) && (
+              <FDDecisionButtons
+                compact
+                onDone={reload}
+                request={{
+                  step: "ASSIGNMENT",
+                  recordId: item.id,
+                  createdBy: item.createdBy,
+                  approval,
+                  summary: `${formatFdCurrency(item.assignmentAmount)} of FD ${item.fdNumber} to ${item.instrumentType} ${item.instrumentNumber}`,
+                }}
+              />
+            )}
+            {held &&
+              !approval &&
+              !needsApproval(settings, "ASSIGNMENT") &&
+              mayAdd && (
+                <>
+                  <Button
+                    size="sm"
+                    disabled={working}
+                    onClick={() =>
+                      void run(
+                        () =>
+                          decideFDRequest("ASSIGNMENT", item.id, "APPROVE", "", actor),
+                        "Put to use",
+                      )
+                    }
+                  >
+                    Put to Use
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={working}
+                    onClick={() =>
+                      void run(
+                        () =>
+                          decideFDRequest("ASSIGNMENT", item.id, "WITHDRAW", "", actor, { forOthers: true }),
+                        "Given back to the FD",
+                      )
+                    }
+                  >
+                    Give Back
+                  </Button>
+                </>
+              )}
+            {active && may("Request", "Releases") && (
+              <Button asChild size="sm" variant="outline">
+                <Link href={`/fixed-deposit/releases?assignmentId=${item.id}`}>
+                  Release
+                </Link>
+              </Button>
+            )}
+            {active && may("Request", "Replacements") && (
+              <Button asChild size="sm" variant="outline">
+                <Link
+                  href={`/fixed-deposit/${item.fdId}/replace?assignmentId=${item.id}`}
+                >
+                  Replace
+                </Link>
+              </Button>
+            )}
+          </span>
+        );
+      },
+    },
+  ]);
+
+  const formReady = !masters.loading && !bg.loading && !lc.loading;
+  return (
+    <>
       <PageHeader
         title="FD Assignments"
-        description="Reserve and assign one or more FDs against BG and LC instruments."
         actions={
           <>
-            {canAdd && (
-              <Button onClick={() => setDialogOpen(true)}>
+            {mayAdd && (
+              <Button onClick={() => setAdding(true)}>
                 <Plus className="mr-2 h-4 w-4" />
                 New Assignment
               </Button>
             )}
-            <Button variant="outline" size="icon" onClick={() => void load()}>
-              <RefreshCw className="h-4 w-4" />
-            </Button>
+            <RefreshButton busy={busy} onClick={reload} />
           </>
         }
       />
-      <div className="grid gap-3 sm:grid-cols-4">
-        {[
-          [
-            "Active",
-            assignments.filter((a) =>
-              ACTIVE_ASSIGNMENT_STATUSES.includes(a.status),
-            ).length,
-          ],
-          [
-            "Reserved",
-            assignments.filter((a) =>
-              RESERVED_ASSIGNMENT_STATUSES.includes(a.status),
-            ).length,
-          ],
-          [
-            "Released",
-            assignments.filter((a) => a.status === "RELEASED").length,
-          ],
-          [
-            "Active Amount",
-            formatFdCurrency(
-              assignments
-                .filter((a) => ACTIVE_ASSIGNMENT_STATUSES.includes(a.status))
-                .reduce((sum, a) => sum + assignmentOutstanding(a), 0),
-            ),
-          ],
-        ].map(([label, value]) => (
-          <Card key={String(label)}>
-            <CardContent className="p-4">
-              <p className="text-xs text-muted-foreground">{label}</p>
-              <p className="mt-1 text-xl font-bold">{value}</p>
-            </CardContent>
-          </Card>
-        ))}
-      </div>
-      <TableCard
-        title="Assignments"
-        count={visible.length}
-        total={assignments.length}
-        noun="assignment"
-        toolbar={
-          <FilterBar
-            search={{
-              value: search,
-              onChange: setSearch,
-              placeholder: "Search FD, instrument, bank, project…",
-            }}
-            activeCount={status !== "ALL" ? 1 : 0}
-            onClear={() => {
-              setSearch("");
-              setStatus("ALL");
-            }}
-          >
-          <Select value={status} onValueChange={setStatus}>
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="ALL">All statuses</SelectItem>
-              {[
-                "RESERVED",
-                "PENDING_APPROVAL",
-                "ACTIVE",
-                "PARTIALLY_RELEASED",
-                "RELEASED",
-                "REPLACED",
-                "CANCELLED",
-                "REJECTED",
-              ].map((value) => (
-                <SelectItem key={value} value={value}>
-                  {fdStatusLabel(value)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          </FilterBar>
-        }
-      >
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>FD</TableHead>
-                  <TableHead>Instrument</TableHead>
-                  <TableHead>Project / Party</TableHead>
-                  <TableHead className="text-right">Assigned</TableHead>
-                  <TableHead className="text-right">Active</TableHead>
-                  <TableHead>Expected Release</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {visible.map((item) => (
-                  <TableRow key={item.id}>
-                    <TableCell>
-                      <Link
-                        className="font-medium text-blue-700 hover:underline"
-                        href={`/fixed-deposit/${item.fdId}`}
-                      >
-                        {item.fdNumber}
-                      </Link>
-                      <p className="text-xs text-muted-foreground">
-                        {item.bankName}
-                      </p>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant="outline">{item.instrumentType}</Badge>{" "}
-                      {item.instrumentNumber}
-                    </TableCell>
-                    <TableCell>
-                      {item.projectName || "Unassigned"}
-                      <p className="text-xs text-muted-foreground">
-                        {item.partyName || "-"}
-                      </p>
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap text-right tabular-nums">
-                      {formatFdCurrency(item.assignmentAmount)}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap text-right tabular-nums">
-                      {formatFdCurrency(assignmentOutstanding(item))}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      {toDate(item.expectedReleaseDate)?.toLocaleDateString(
-                        "en-IN",
-                      ) || "-"}
-                    </TableCell>
-                    <TableCell>
-                      <StatusBadge status={item.status}>
-                        {fdStatusLabel(item.status)}
-                      </StatusBadge>
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex justify-end gap-1">
-                        <Button asChild size="icon" variant="ghost">
-                          <Link href={`/fixed-deposit/${item.fdId}`}>
-                            <Eye className="h-4 w-4" />
-                          </Link>
-                        </Button>
-                        {canApprove &&
-                          RESERVED_ASSIGNMENT_STATUSES.includes(
-                            item.status,
-                          ) && (
-                            <>
-                              <Button
-                                size="icon"
-                                variant="ghost"
-                                className="text-emerald-700"
-                                onClick={() => void decide(item.id, "APPROVE")}
-                              >
-                                <Check className="h-4 w-4" />
-                              </Button>
-                              <Button
-                                size="icon"
-                                variant="ghost"
-                                className="text-rose-700"
-                                onClick={() => void decide(item.id, "REJECT")}
-                              >
-                                <X className="h-4 w-4" />
-                              </Button>
-                            </>
-                          )}{" "}
-                        {ACTIVE_ASSIGNMENT_STATUSES.includes(item.status) && (
-                          <Button asChild size="sm" variant="ghost">
-                            <Link
-                              href={`/fixed-deposit/releases?assignmentId=${item.id}`}
-                            >
-                              Release
-                            </Link>
-                          </Button>
-                        )}
-                        <Button asChild size="sm" variant="ghost">
-                          <Link
-                            href={`/fixed-deposit/${item.fdId}/replace?assignmentId=${item.id}`}
-                          >
-                            Replace
-                          </Link>
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
-                {!visible.length && (
-                  <TableRow>
-                    <TableCell
-                      colSpan={8}
-                      className="h-28 text-center text-muted-foreground"
-                    >
-                      No assignments found.
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
-      </TableCard>
-
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-h-[94vh] max-w-5xl overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Assign FDs to BG or LC</DialogTitle>
-            <DialogDescription>
-              Amounts are reserved first when approval is required. Multiple FDs
-              may fund one instrument.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <Field label="Instrument Type">
-              <Select
-                value={draft.instrumentType}
-                onValueChange={(value: "BG" | "LC") =>
-                  setDraft({ ...blank(), instrumentType: value })
-                }
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="BG">Bank Guarantee</SelectItem>
-                  <SelectItem value="LC">Letter of Credit</SelectItem>
-                </SelectContent>
-              </Select>
-            </Field>
-            {draft.instrumentType === "BG" && (
-              <Field label="Existing BG">
-                <Select
-                  value={draft.instrumentId || "manual"}
-                  onValueChange={(value) =>
-                    value === "manual"
-                      ? setDraft((d) => ({ ...d, instrumentId: "" }))
-                      : selectBg(value)
-                  }
+      {failed ? (
+        <FDFailed onRetry={reload} />
+      ) : loading ? (
+        <BGLoading />
+      ) : (
+        <>
+          <DailyStatStrip
+            items={[
+              { label: "In use", value: inUse.length },
+              { label: "Amount in use", value: sum(inUse) },
+              { label: "Reserved", value: reserved.length },
+              { label: "Amount reserved", value: sum(reserved) },
+            ]}
+          />
+          <TabsList>
+            <TabsTrigger value="assignments">
+              Assignments ({assignments.length})
+            </TabsTrigger>
+            <TabsTrigger value="replacements">Replacements</TabsTrigger>
+          </TabsList>
+          <TabsContent value="assignments">
+            <TableCard
+              className={BG_LIST}
+              title="Assignments"
+              count={shown.length}
+              total={assignments.length}
+              noun="assignment"
+              toolbar={
+                <FilterBar
+                  search={{
+                    value: search,
+                    onChange: setSearch,
+                    placeholder: "Search FD, BG or LC, party, project…",
+                  }}
+                  activeCount={[status, bank].filter(Boolean).length}
+                  onClear={() => {
+                    setSearch("");
+                    setStatus("");
+                    setBank("");
+                  }}
                 >
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select BG or enter manually" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="manual">Manual entry</SelectItem>
-                    {bgs.map((bg) => (
-                      <SelectItem key={bg.id} value={bg.id}>
-                        {bg.bankBgNumber || bg.internalReferenceNumber || bg.id}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-            )}
-            {draft.instrumentType === "LC" && (
-              <Field label="Existing LC">
-                <Select
-                  value={draft.instrumentId || "manual"}
-                  onValueChange={(value) =>
-                    value === "manual"
-                      ? setDraft((d) => ({ ...d, instrumentId: "" }))
-                      : selectLc(value)
-                  }
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select LC or enter manually" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="manual">Manual entry</SelectItem>
-                    {lcs.map((lc) => (
-                      <SelectItem key={lc.id} value={lc.id}>
-                        {lc.bankLcNumber || lc.internalReferenceNumber || lc.id}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-            )}
-            <Field label={`${draft.instrumentType} Number *`}>
-              <Input
-                value={draft.instrumentNumber}
-                onChange={(e) =>
-                  setDraft((d) => ({ ...d, instrumentNumber: e.target.value }))
-                }
-              />
-            </Field>
-            <Field label="Bank *">
-              <Select
-                value={draft.bankId}
-                onValueChange={(value) =>
-                  setDraft((d) => ({ ...d, bankId: value }))
-                }
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder="Select bank" />
-                </SelectTrigger>
-                <SelectContent>
-                  {banks.map((bank) => (
-                    <SelectItem key={bank.id} value={bank.id}>
-                      {bank.bankName} · {bank.branch}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field label="Project">
-              <Select
-                value={draft.projectId || "none"}
-                onValueChange={(value) =>
-                  setDraft((d) => ({
-                    ...d,
-                    projectId: value === "none" ? "" : value,
-                  }))
-                }
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">Unassigned</SelectItem>
-                  {projects.map((project) => (
-                    <SelectItem key={project.id} value={project.id}>
-                      {project.projectName}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field
-              label={draft.instrumentType === "BG" ? "Beneficiary" : "Vendor"}
-            >
-              <Input
-                value={draft.partyName}
-                onChange={(e) =>
-                  setDraft((d) => ({ ...d, partyName: e.target.value }))
-                }
-              />
-            </Field>
-            <Field label="Instrument Amount">
-              <Input
-                type="number"
-                value={draft.instrumentAmount}
-                onChange={(e) =>
-                  setDraft((d) => ({ ...d, instrumentAmount: e.target.value }))
-                }
-              />
-            </Field>
-            <Field label="Required Margin %">
-              <Input
-                type="number"
-                value={draft.marginPercentage}
-                onChange={(e) =>
-                  setDraft((d) => ({ ...d, marginPercentage: e.target.value }))
-                }
-              />
-            </Field>
-            <Field label="Required Margin">
-              <Input value={formatFdCurrency(requiredMargin)} readOnly />
-            </Field>
-            <Field label="Assignment Date">
-              <Input
-                type="date"
-                value={draft.assignmentDate}
-                onChange={(e) =>
-                  setDraft((d) => ({ ...d, assignmentDate: e.target.value }))
-                }
-              />
-            </Field>
-            <Field
-              label={
-                draft.instrumentType === "BG"
-                  ? "Claim Expiry Date"
-                  : "LC Obligation End Date"
+                  <SearchSelect
+                    aria-label="Status"
+                    value={status}
+                    onChange={setStatus}
+                    emptyLabel="All statuses"
+                    options={options(assignments.map((item) => item.status)).map(
+                      (value) => ({
+                        value,
+                        label: fdStatusLabel(value),
+                      }),
+                    )}
+                  />
+                  <SearchSelect
+                    aria-label="Bank"
+                    value={bank}
+                    onChange={setBank}
+                    emptyLabel="All banks"
+                    options={options(
+                      assignments.map((item) => item.bankName),
+                    ).map((value) => ({ value, label: value }))}
+                  />
+                </FilterBar>
               }
             >
-              <Input
-                type="date"
-                value={draft.obligationEndDate}
-                onChange={(e) =>
-                  setDraft((d) => ({ ...d, obligationEndDate: e.target.value }))
+              <DataList
+                frameless
+                dense
+                rows={shown}
+                columns={columns}
+                empty={
+                  <p className="p-8 text-center text-sm text-muted-foreground">
+                    {assignments.length
+                      ? "No assignment matches."
+                      : "No FD is assigned to a BG or LC yet."}
+                  </p>
                 }
               />
-            </Field>
-            <Field label="Expected Release Date">
-              <Input
-                type="date"
-                value={draft.expectedReleaseDate}
-                onChange={(e) =>
-                  setDraft((d) => ({
-                    ...d,
-                    expectedReleaseDate: e.target.value,
-                  }))
-                }
-              />
-            </Field>
-            <div className="flex items-center gap-3 rounded-lg border p-3">
-              <Switch
-                checked={draft.reserveOnly}
-                onCheckedChange={(value) =>
-                  setDraft((d) => ({ ...d, reserveOnly: value }))
-                }
-              />
-              <div>
-                <p className="text-sm font-medium">Reserve first</p>
-                <p className="text-[11px] text-muted-foreground">
-                  Approval converts reservation to active assignment.
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-3 rounded-lg border p-3">
-              <Switch
-                checked={draft.exceptionApproved}
-                onCheckedChange={(value) =>
-                  setDraft((d) => ({ ...d, exceptionApproved: value }))
-                }
-              />
-              <div>
-                <p className="text-sm font-medium">Approved exception</p>
-                <p className="text-[11px] text-muted-foreground">
-                  Cross-bank or maturity exception.
-                </p>
-              </div>
-            </div>
-            {draft.exceptionApproved && (
-              <Field label="Exception reason">
-                <Input
-                  value={draft.exceptionReason}
-                  onChange={(e) =>
-                    setDraft((d) => ({ ...d, exceptionReason: e.target.value }))
-                  }
-                />
-              </Field>
-            )}
-            <div className="sm:col-span-2 lg:col-span-3">
-              <Field label="Remarks">
-                <Textarea
-                  value={draft.remarks}
-                  onChange={(e) =>
-                    setDraft((d) => ({ ...d, remarks: e.target.value }))
-                  }
-                />
-              </Field>
-            </div>
-          </div>
-          <TableCard
-            title="Available FD Allocation"
-            description={
-              <>
-                Required {formatFdCurrency(requiredMargin)} · Selected{" "}
-                {formatFdCurrency(selectedTotal)} · Balance{" "}
-                {formatFdCurrency(Math.max(0, requiredMargin - selectedTotal))}
-              </>
-            }
-          >
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead />
-                      <TableHead>FD</TableHead>
-                      <TableHead>Bank</TableHead>
-                      <TableHead>Maturity</TableHead>
-                      <TableHead className="text-right">Available</TableHead>
-                      <TableHead className="w-44">Assignment Amount</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {availableFds.map((fd) => {
-                      const selected = selectedAmounts[fd.id] !== undefined;
-                      const tooEarly =
-                        draft.obligationEndDate &&
-                        (toDate(fd.maturityDate)?.getTime() || 0) <
-                          new Date(
-                            `${draft.obligationEndDate}T23:59:59`,
-                          ).getTime();
-                      return (
-                        <TableRow
-                          key={fd.id}
-                          className={tooEarly ? "bg-rose-50/50" : ""}
-                        >
-                          <TableCell>
-                            <Checkbox
-                              checked={selected}
-                              onCheckedChange={() => toggleFd(fd.id)}
-                            />
-                          </TableCell>
-                          <TableCell>
-                            <p className="font-medium">{fd.fdNumber}</p>
-                            <p className="text-xs text-muted-foreground">
-                              {fd.holderName}
-                            </p>
-                          </TableCell>
-                          <TableCell>
-                            {fd.bankName}
-                            {fd.bankId !== draft.bankId && draft.bankId && (
-                              <Badge className="ml-1" variant="destructive">
-                                Cross-bank
-                              </Badge>
-                            )}
-                          </TableCell>
-                          <TableCell>
-                            {toDate(fd.maturityDate)?.toLocaleDateString(
-                              "en-IN",
-                            )}
-                            {tooEarly && (
-                              <p className="flex items-center text-[11px] text-rose-600">
-                                <AlertTriangle className="mr-1 h-3 w-3" />
-                                Before obligation end
-                              </p>
-                            )}
-                          </TableCell>
-                          <TableCell className="whitespace-nowrap text-right tabular-nums">
-                            {formatFdCurrency(fd.availableAmount)}
-                          </TableCell>
-                          <TableCell>
-                            <Input
-                              disabled={!selected}
-                              type="number"
-                              max={fd.availableAmount}
-                              value={selectedAmounts[fd.id] ?? ""}
-                              onChange={(e) =>
-                                setSelectedAmounts((current) => ({
-                                  ...current,
-                                  [fd.id]: e.target.value,
-                                }))
-                              }
-                            />
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                    {!availableFds.length && (
-                      <TableRow>
-                        <TableCell
-                          colSpan={6}
-                          className="h-24 text-center text-muted-foreground"
-                        >
-                          No eligible FDs available.
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  </TableBody>
-                </Table>
-          </TableCard>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setDialogOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={() => void save()}
-              disabled={working || !Object.keys(selectedAmounts).length}
-            >
-              {working && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              <Link2 className="mr-2 h-4 w-4" />
-              {draft.reserveOnly ? "Reserve FD Amount" : "Create Assignment"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </div>
+            </TableCard>
+          </TabsContent>
+          <TabsContent value="replacements">
+            {/* Finishing one moves an assignment, so the list and the figures above follow. */}
+            <FDLifecycleWorkspace
+              kind="replacements"
+              embedded
+              onChanged={reload}
+            />
+          </TabsContent>
+        </>
+      )}
+      {adding && mayAdd && !loading && !failed && formReady && (
+        <FDAssignmentDialog
+          initialFdId={initialFdId}
+          onClose={() => setAdding(false)}
+          onDone={reload}
+          deposits={rows<FixedDeposit>(FD_COLLECTIONS.deposits)}
+          assignments={assignments}
+          accounts={masters.rows<BankAccount>("bankAccounts")}
+          projects={masters.rows<Project>("projects")}
+          guarantees={bg
+            .rows(FD_COLLECTIONS.bg)
+            .filter((row) => !isClosedBg(row as never))}
+          letters={lc
+            .rows(FD_COLLECTIONS.lc)
+            .filter((row) => !ENDED_LC.includes(String(row.status)))}
+        />
+      )}
+      {(masters.failed || bg.failed || lc.failed) && adding && (
+        <BGNotice>
+          Some lists of the form could not be loaded. What they hold can be typed
+          in.
+        </BGNotice>
+      )}
+    </>
   );
 }

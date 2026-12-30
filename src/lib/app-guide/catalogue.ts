@@ -303,6 +303,12 @@ export const APP_GUIDE: readonly GuideModule[] = [
     ['/import', 'Import & Reconcile', 'Bring deposits in from Excel and match with the bank.', 'Import & Reconciliation'],
     ['/export', 'Export Centre', 'Download deposit data.', 'FD Register'],
     ['/settings', 'Settings', 'Fixed deposit settings.', 'Settings', SETUP],
+    ['/settings/approval', 'FD Approval Settings', 'Turn approval on or off, choose what needs it, set its stages and who approves.', 'Settings', SETUP],
+    ['/settings/data-control', 'FD Data Control', 'Checks on assignments, entry dates, editing and deleting, numbering and notices.', 'Settings', SETUP],
+    ['/settings/documents', 'FD Document Settings', 'Which documents each step asks for.', 'Settings', SETUP],
+    ['/settings/field-control', 'FD Field Control', 'Show, require or rename the fields of every fixed deposit form, and choose the columns of its registers.', 'Settings', SETUP],
+    ['/settings/lists', 'FD Lists', 'FD types, purposes, sources of funds, holder types and currencies.', 'Settings', SETUP],
+    ['/settings/reminders', 'FD Reminders', 'When maturity reminders are sent, and to whom.', 'Settings', SETUP],
   ], { entry: 'any' }),
 
   guide('Bank Guarantee Management', '/bank-guarantee', 'Bank guarantees: requests, issue, extension, expiry, claims and release.', [

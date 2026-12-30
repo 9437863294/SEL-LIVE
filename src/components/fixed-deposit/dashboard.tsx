@@ -45,6 +45,7 @@ import {
   calculateEligibleValue,
   deriveOperationalStatus,
   fdStatusLabel,
+  fdToday,
   financialYearForDate,
   formatFdCurrency,
   isActiveFd,
@@ -275,7 +276,7 @@ export default function FixedDepositDashboard() {
   const [assignments, setAssignments] = useState<FDAssignment[]>([]);
   const [closures, setClosures] = useState<FDClosure[]>([]);
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
-  const [asOn, setAsOn] = useState(() => new Date().toISOString().slice(0, 10));
+  const [asOn, setAsOn] = useState(fdToday);
   const [loaded, setLoaded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -384,8 +385,10 @@ export default function FixedDepositDashboard() {
 
   const activePrincipal = sum(activeDeposits.map((fd) => fd.principalAmount));
   const eligibleValue = sum(activeDeposits.map((fd) => Number(fd.eligibleValue || calculateEligibleValue(fd.principalAmount, fd.eligibleMarginPercentage || 100))));
-  const bgUtilized = sum(activeDeposits.map((fd) => valuesByFd.get(fd.id)?.bg || 0));
-  const lcUtilized = sum(activeDeposits.map((fd) => valuesByFd.get(fd.id)?.lc || 0));
+  // Used before the FD was imported: no assignment, and so no project, stands behind it.
+  const opening = (value?: number) => (filters.project.length ? 0 : Number(value || 0));
+  const bgUtilized = sum(activeDeposits.map((fd) => (valuesByFd.get(fd.id)?.bg || 0) + opening(fd.openingBgAmount)));
+  const lcUtilized = sum(activeDeposits.map((fd) => (valuesByFd.get(fd.id)?.lc || 0) + opening(fd.openingLcAmount)));
   const utilized = bgUtilized + lcUtilized;
   const reserved = sum(activeDeposits.map((fd) => valuesByFd.get(fd.id)?.reserved || 0));
   const available = Math.max(0, eligibleValue - utilized - reserved);

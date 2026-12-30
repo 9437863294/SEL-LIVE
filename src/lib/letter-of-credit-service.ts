@@ -16,6 +16,7 @@ import { db } from "@/lib/firebase";
 import {
   ACTIVE_ASSIGNMENT_STATUSES,
   FD_COLLECTIONS,
+  RESERVED_ASSIGNMENT_STATUSES,
   assignmentOutstanding,
   calculateAvailableAmount as calculateFdAvailableAmount,
   deriveOperationalStatus as deriveFdOperationalStatus,
@@ -24,6 +25,7 @@ import {
 } from "@/lib/fixed-deposit";
 import {
   createFdAssignments,
+  heldForInstrument,
   type AssignmentInstrumentInput,
 } from "@/lib/fixed-deposit-service";
 import {
@@ -656,9 +658,26 @@ export async function reserveLCFdMargin(
   },
   actor: LCActor,
 ) {
+  const alreadyHeld = heldForInstrument(
+    (
+      await getDocs(
+        query(
+          collection(db, FD_COLLECTIONS.assignments),
+          where("instrumentId", "==", input.requestId),
+        ),
+      )
+    ).docs.map((entry) => ({ id: entry.id, ...entry.data() }) as FDAssignment),
+  );
+  const total =
+    alreadyHeld +
+    input.items.reduce((sum, item) => sum + Number(item.amount || 0), 0);
   return createFdAssignments(
     {
       ...input,
+      alreadyHeld,
+      // Margin may be gathered in parts: opening the LC is what asks for all of it. More is refused here.
+      requiredMarginAmount:
+        total < input.requiredMarginAmount ? 0 : input.requiredMarginAmount,
       instrumentType: "LC",
       instrumentId: input.requestId,
       reserveOnly: true,
@@ -680,7 +699,12 @@ export async function openLetterOfCredit(
   );
   const reservations = reservationSnapshot.docs
     .map((entry) => ({ id: entry.id, ...entry.data() }) as FDAssignment)
-    .filter((item) => ["RESERVED", "PENDING_APPROVAL"].includes(item.status));
+    // Approved in Fixed Deposits, a hold is in use already. It is margin all the same.
+    .filter((item) =>
+      [...RESERVED_ASSIGNMENT_STATUSES, ...ACTIVE_ASSIGNMENT_STATUSES].includes(
+        item.status,
+      ),
+    );
 
   return runTransaction(db, async (transaction) => {
     const uniqueReference = doc(
@@ -938,11 +962,23 @@ export async function openLetterOfCredit(
       if (!fd)
         throw new Error(`Linked FD ${assignment.fdNumber} no longer exists.`);
       const amount = assignmentOutstanding(assignment);
+      const wasReserved = RESERVED_ASSIGNMENT_STATUSES.includes(
+        assignment.status,
+      );
+      if (
+        !wasReserved &&
+        !ACTIVE_ASSIGNMENT_STATUSES.includes(assignment.status)
+      )
+        throw new Error(
+          `The margin on FD ${assignment.fdNumber} has changed. Refresh the page.`,
+        );
       const nextReserved = Math.max(
         0,
-        round(Number(fd.reservedAmount || 0) - amount),
+        round(Number(fd.reservedAmount || 0) - (wasReserved ? amount : 0)),
       );
-      const nextLc = round(Number(fd.lcUtilizedAmount || 0) + amount);
+      const nextLc = round(
+        Number(fd.lcUtilizedAmount || 0) + (wasReserved ? amount : 0),
+      );
       const nextAvailable = calculateFdAvailableAmount(
         fd.eligibleValue,
         fd.bgUtilizedAmount,
@@ -956,6 +992,8 @@ export async function openLetterOfCredit(
         availableAmount: nextAvailable,
         totalUtilizedAmount: round(fd.bgUtilizedAmount + nextLc + nextReserved),
       };
+      // Carried on: two assignments may sit on one deposit.
+      fdById.set(fd.id, computedFd);
       transaction.update(assignmentRefs[index], {
         instrumentId: creditReference.id,
         instrumentNumber: input.bankLcNumber.trim(),

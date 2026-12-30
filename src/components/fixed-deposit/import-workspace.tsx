@@ -22,8 +22,8 @@ import { useAuthorization } from '@/hooks/useAuthorization';
 import { useToast } from '@/hooks/use-toast';
 import { logUserActivity } from '@/lib/activity-logger';
 import type { BankAccount, Project } from '@/lib/types';
+import { normaliseFDSettings, type FDSettings } from '@/lib/fixed-deposit-config';
 import {
-  DEFAULT_FD_SETTINGS,
   FD_COLLECTIONS,
   FD_SETTINGS_PATH,
   calculateAvailableAmount,
@@ -34,7 +34,6 @@ import {
   financialYearForDate,
   formatFdCurrency,
   type FixedDeposit,
-  type FixedDepositSettings,
 } from '@/lib/fixed-deposit';
 import {
   FD_IMPORT_FIELDS,
@@ -445,7 +444,7 @@ export default function FDImportWorkspace() {
   const [banks, setBanks] = useState<BankAccount[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [existingDeposits, setExistingDeposits] = useState<FixedDeposit[]>([]);
-  const [settings, setSettings] = useState<FixedDepositSettings>(DEFAULT_FD_SETTINGS);
+  const [settings, setSettings] = useState<FDSettings>(() => normaliseFDSettings(undefined));
 
   const workbookRef = useRef<Workbook | null>(null);
   const [fileName, setFileName] = useState('');
@@ -476,7 +475,7 @@ export default function FDImportWorkspace() {
       ]);
       setBanks(bankSnap.docs.map((entry) => ({ id: entry.id, ...entry.data() } as BankAccount)).filter((item) => item.status === 'Active').sort((a, b) => a.bankName.localeCompare(b.bankName)));
       setProjects(projectSnap.docs.map((entry) => ({ id: entry.id, ...entry.data() } as Project)).filter((item) => item.status === 'Active').sort((a, b) => a.projectName.localeCompare(b.projectName)));
-      setSettings(settingsSnap.exists() ? { ...DEFAULT_FD_SETTINGS, ...settingsSnap.data(), organizationId } as FixedDepositSettings : { ...DEFAULT_FD_SETTINGS, organizationId });
+      setSettings(normaliseFDSettings(settingsSnap.data(), organizationId));
       setExistingDeposits(depositSnap.docs.map((entry) => ({ id: entry.id, ...entry.data() } as FixedDeposit)).filter((item) => !item.isDeleted));
     } catch (error) {
       console.error('Unable to load FD import masters', error);
@@ -782,6 +781,9 @@ export default function FDImportWorkspace() {
             bankName: bank?.bankName || text(values, 'bankName'),
             bgUtilizedAmount: financials.openingBg,
             lcUtilizedAmount: financials.openingLc,
+            // No assignment stands behind these, so checking the balances must know of them.
+            openingBgAmount: financials.openingBg,
+            openingLcAmount: financials.openingLc,
             reservedAmount: 0,
             totalUtilizedAmount: roundTo(financials.openingBg + financials.openingLc, 2),
             availableAmount: financials.availableAmount,
@@ -1052,7 +1054,7 @@ export default function FDImportWorkspace() {
         </CardContent>
         <CardContent className="flex flex-wrap gap-2 border-t pt-4">
           <Button asChild className="bg-gradient-to-r from-cyan-600 to-blue-700"><Link href="/fixed-deposit/register"><Database className="mr-2 h-4 w-4" />Open FD Register</Link></Button>
-          {approvalMode === 'draft' && <Button variant="outline" asChild><Link href="/fixed-deposit/approvals">Review pending approvals</Link></Button>}
+          {approvalMode === 'draft' && <Button variant="outline" asChild><Link href="/fixed-deposit/register">Submit the drafts from the FD Register</Link></Button>}
           {outcome.skipped > 0 && canExportExceptions && <Button variant="outline" onClick={() => void exportExceptions()}><Download className="mr-2 h-4 w-4" />Export {outcome.skipped} skipped rows</Button>}
           <Button variant="outline" onClick={resetWizard}><RotateCcw className="mr-2 h-4 w-4" />Import another file</Button>
         </CardContent>

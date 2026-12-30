@@ -24,33 +24,31 @@ import {
 } from "@/lib/bank-guarantee-config";
 import { saveBGSettings } from "@/lib/bank-guarantee-service";
 
-/** One page's part of the settings, changed here and saved together. */
-export function useBGDraft<K extends keyof BGSettings>(keys: readonly K[]) {
-  const { settings } = useBG();
-  const pick = (from: BGSettings) =>
-    Object.fromEntries(keys.map((key) => [key, from[key]])) as Pick<
-      BGSettings,
-      K
-    >;
-  const [changes, setChanges] = useState<Partial<Pick<BGSettings, K>>>({});
-  const stored = pick(settings);
+export const useBGDraft = <K extends keyof BGSettings>(keys: readonly K[]) =>
+  useSettingsDraft(useBG().settings, keys);
+/** One page's part of a module's settings, changed here and saved together. */
+export function useSettingsDraft<S extends object, K extends keyof S>(
+  settings: S,
+  keys: readonly K[],
+) {
+  const [changes, setChanges] = useState<Partial<Pick<S, K>>>({});
+  const stored = Object.fromEntries(
+    keys.map((key) => [key, settings[key]]),
+  ) as Pick<S, K>;
   const draft = { ...stored, ...changes };
   return {
     draft,
     stored,
     // Saved ones stop differing as soon as the stored settings arrive with them.
     dirty: JSON.stringify(draft) !== JSON.stringify(stored),
-    change: (next: Partial<Pick<BGSettings, K>>) =>
+    change: (next: Partial<Pick<S, K>>) =>
       setChanges((now) => ({ ...now, ...next })),
   };
 }
 
 export function SettingsPage({
-  title,
   draft,
-  dirty,
-  problem,
-  children,
+  ...page
 }: {
   title: string;
   draft: Partial<BGSettings>;
@@ -59,14 +57,43 @@ export function SettingsPage({
   problem?: string | null;
   children: ReactNode;
 }) {
-  const { toast } = useToast();
   const { actor, may } = useBG();
+  return (
+    <SettingsFrame
+      {...page}
+      backHref="/bank-guarantee/settings"
+      backLabel="Back to BG settings"
+      mayEdit={may("Edit", "Settings")}
+      onSave={() => saveBGSettings(draft, actor)}
+    />
+  );
+}
+/** A settings page of any module: its title, Save, what stops it, and its blocks. */
+export function SettingsFrame({
+  title,
+  backHref,
+  backLabel,
+  mayEdit,
+  dirty,
+  problem,
+  onSave,
+  children,
+}: {
+  title: string;
+  backHref: string;
+  backLabel: string;
+  mayEdit: boolean;
+  dirty: boolean;
+  problem?: string | null;
+  onSave: () => Promise<unknown>;
+  children: ReactNode;
+}) {
+  const { toast } = useToast();
   const [saving, setSaving] = useState(false);
-  const mayEdit = may("Edit", "Settings");
   const save = async () => {
     setSaving(true);
     try {
-      await saveBGSettings(draft, actor);
+      await onSave();
       toast({ title: "Settings saved" });
     } catch (error) {
       toast({
@@ -82,8 +109,8 @@ export function SettingsPage({
     <div className="space-y-4">
       <PageHeader
         title={title}
-        backHref="/bank-guarantee/settings"
-        backLabel="Back to BG settings"
+        backHref={backHref}
+        backLabel={backLabel}
         actions={
           mayEdit ? (
             <Button

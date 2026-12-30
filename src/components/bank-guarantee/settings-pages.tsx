@@ -45,17 +45,6 @@ const APPROVAL = [
 export function ApprovalSettings() {
   const { draft, dirty, change } = useBGDraft(APPROVAL);
   const stages = draft.approvalStages;
-  const setStage = (index: number, changes: Partial<BGApprovalStage>) =>
-    change({
-      approvalStages: stages.map((stage, at) =>
-        at === index ? { ...stage, ...changes } : stage,
-      ),
-    });
-  const move = (index: number, by: -1 | 1) => {
-    const next = [...stages];
-    [next[index], next[index + by]] = [next[index + by], next[index]];
-    change({ approvalStages: next });
-  };
   return (
     <SettingsPage
       title="Approval"
@@ -91,137 +80,11 @@ export function ApprovalSettings() {
         title="Stages of a request"
         tip="A request goes through these in order. One already sent keeps the stages it was sent with."
       >
-        <ol className="space-y-3">
-          {stages.map((stage, index) => (
-            <li key={stage.id}>
-              <Card className="shadow-none">
-                <CardContent className="space-y-3 p-3 sm:p-4">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
-                    <FormField
-                      id={`bg-stage-${stage.id}`}
-                      label={`Stage ${index + 1}`}
-                      required
-                    >
-                      <Input
-                        id={`bg-stage-${stage.id}`}
-                        value={stage.name}
-                        onChange={(event) =>
-                          setStage(index, { name: event.target.value })
-                        }
-                      />
-                    </FormField>
-                    <FormField
-                      id={`bg-above-${stage.id}`}
-                      label="For amounts above"
-                    >
-                      <Input
-                        id={`bg-above-${stage.id}`}
-                        type="number"
-                        min="0"
-                        placeholder="Any"
-                        value={stage.aboveAmount || ""}
-                        onChange={(event) =>
-                          setStage(index, {
-                            aboveAmount: Number(event.target.value) || 0,
-                          })
-                        }
-                      />
-                    </FormField>
-                    <FormField id={`bg-upto-${stage.id}`} label="Up to">
-                      <Input
-                        id={`bg-upto-${stage.id}`}
-                        type="number"
-                        min="0"
-                        placeholder="No limit"
-                        value={stage.uptoAmount ?? ""}
-                        onChange={(event) =>
-                          setStage(index, {
-                            uptoAmount: Number(event.target.value) || null,
-                          })
-                        }
-                      />
-                    </FormField>
-                    <div className="flex justify-end gap-1">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        aria-label={`Move ${stage.name} up`}
-                        disabled={index === 0}
-                        onClick={() => move(index, -1)}
-                      >
-                        <ArrowUp className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        aria-label={`Move ${stage.name} down`}
-                        disabled={index === stages.length - 1}
-                        onClick={() => move(index, 1)}
-                      >
-                        <ArrowDown className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        aria-label={`Remove ${stage.name}`}
-                        onClick={() =>
-                          change({
-                            approvalStages: stages.filter(
-                              (_, at) => at !== index,
-                            ),
-                          })
-                        }
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  </div>
-                  <PeopleField
-                    lead="Approved by"
-                    title={`Who approves at ${stage.name}`}
-                    value={stage.approvers}
-                    nobodyText="Anyone with the Approve right"
-                    onChange={(approvers) => setStage(index, { approvers })}
-                  />
-                  <SwitchRow
-                    id={`bg-exception-${stage.id}`}
-                    label="Also for foreign currency, or a BG without margin"
-                    tip="Such a request comes to this stage whatever its amount."
-                    checked={stage.alsoForExceptions}
-                    onChange={(alsoForExceptions) =>
-                      setStage(index, { alsoForExceptions })
-                    }
-                  />
-                </CardContent>
-              </Card>
-            </li>
-          ))}
-        </ol>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() =>
-            change({
-              approvalStages: [
-                ...stages,
-                {
-                  id: `stage-${Date.now().toString(36)}`,
-                  name: "",
-                  approvers: nobody(),
-                  aboveAmount: 0,
-                  uptoAmount: null,
-                  alsoForExceptions: false,
-                },
-              ],
-            })
-          }
-        >
-          <Plus className="mr-2 h-4 w-4" />
-          Add Stage
-        </Button>
+        <StageEditor
+          stages={stages}
+          exceptions="Also for foreign currency, or a BG without margin"
+          onChange={(approvalStages) => change({ approvalStages })}
+        />
       </Block>
       <Block title="Extensions">
         <PeopleField
@@ -244,6 +107,159 @@ export function ApprovalSettings() {
         />
       </Block>
     </SettingsPage>
+  );
+}
+
+/** The stages in order: each with its name, its amounts and its people. */
+export function StageEditor({
+  stages,
+  exceptions,
+  onChange,
+}: {
+  stages: BGApprovalStage[];
+  /** What comes to a stage whatever its amount, in words. */
+  exceptions: string;
+  onChange: (stages: BGApprovalStage[]) => void;
+}) {
+  const setStage = (index: number, changes: Partial<BGApprovalStage>) =>
+    onChange(
+      stages.map((stage, at) =>
+        at === index ? { ...stage, ...changes } : stage,
+      ),
+    );
+  const move = (index: number, by: -1 | 1) => {
+    const next = [...stages];
+    [next[index], next[index + by]] = [next[index + by], next[index]];
+    onChange(next);
+  };
+  return (
+    <>
+      <ol className="space-y-3">
+        {stages.map((stage, index) => (
+          <li key={stage.id}>
+            <Card className="shadow-none">
+              <CardContent className="space-y-3 p-3 sm:p-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
+                  <FormField
+                    id={`bg-stage-${stage.id}`}
+                    label={`Stage ${index + 1}`}
+                    required
+                  >
+                    <Input
+                      id={`bg-stage-${stage.id}`}
+                      value={stage.name}
+                      onChange={(event) =>
+                        setStage(index, { name: event.target.value })
+                      }
+                    />
+                  </FormField>
+                  <FormField
+                    id={`bg-above-${stage.id}`}
+                    label="For amounts above"
+                  >
+                    <Input
+                      id={`bg-above-${stage.id}`}
+                      type="number"
+                      min="0"
+                      placeholder="Any"
+                      value={stage.aboveAmount || ""}
+                      onChange={(event) =>
+                        setStage(index, {
+                          aboveAmount: Number(event.target.value) || 0,
+                        })
+                      }
+                    />
+                  </FormField>
+                  <FormField id={`bg-upto-${stage.id}`} label="Up to">
+                    <Input
+                      id={`bg-upto-${stage.id}`}
+                      type="number"
+                      min="0"
+                      placeholder="No limit"
+                      value={stage.uptoAmount ?? ""}
+                      onChange={(event) =>
+                        setStage(index, {
+                          uptoAmount: Number(event.target.value) || null,
+                        })
+                      }
+                    />
+                  </FormField>
+                  <div className="flex justify-end gap-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Move ${stage.name} up`}
+                      disabled={index === 0}
+                      onClick={() => move(index, -1)}
+                    >
+                      <ArrowUp className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Move ${stage.name} down`}
+                      disabled={index === stages.length - 1}
+                      onClick={() => move(index, 1)}
+                    >
+                      <ArrowDown className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Remove ${stage.name}`}
+                      onClick={() =>
+                        onChange(stages.filter((_, at) => at !== index))
+                      }
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+                <PeopleField
+                  lead="Approved by"
+                  title={`Who approves at ${stage.name}`}
+                  value={stage.approvers}
+                  nobodyText="Anyone with the Approve right"
+                  onChange={(approvers) => setStage(index, { approvers })}
+                />
+                <SwitchRow
+                  id={`bg-exception-${stage.id}`}
+                  label={exceptions}
+                  tip="Such a request comes to this stage whatever its amount."
+                  checked={stage.alsoForExceptions}
+                  onChange={(alsoForExceptions) =>
+                    setStage(index, { alsoForExceptions })
+                  }
+                />
+              </CardContent>
+            </Card>
+          </li>
+        ))}
+      </ol>
+      <Button
+        type="button"
+        variant="outline"
+        onClick={() =>
+          onChange([
+              ...stages,
+              {
+                id: `stage-${Date.now().toString(36)}`,
+                name: "",
+                approvers: nobody(),
+                aboveAmount: 0,
+                uptoAmount: null,
+                alsoForExceptions: false,
+              },
+            ])
+        }
+      >
+        <Plus className="mr-2 h-4 w-4" />
+        Add Stage
+      </Button>
+    </>
   );
 }
 

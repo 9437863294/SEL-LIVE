@@ -39,7 +39,7 @@ export type BGFieldOverrides = Partial<
 >;
 
 /** "!key:Label" is locked, "*key:Label" required by default, "key:Label" optional. */
-const fields = (...rows: string[]): BGFieldDef[] =>
+export const fieldDefs = (...rows: string[]): BGFieldDef[] =>
   rows.map((row) => {
     const [name, label] = row.split(":");
     const mark = name[0];
@@ -50,6 +50,8 @@ const fields = (...rows: string[]): BGFieldDef[] =>
       locked: mark === "!",
     };
   });
+
+const fields = fieldDefs;
 
 export const BG_FORMS: Record<BGFormKey, { title: string; fields: BGFieldDef[] }> = {
   request: {
@@ -342,22 +344,28 @@ export const BG_FORMS: Record<BGFormKey, { title: string; fields: BGFieldDef[] }
 };
 export const BG_FORM_KEYS = Object.keys(BG_FORMS) as BGFormKey[];
 
-/** One field as the company has set it. A field the registry does not know is left as it is. */
-export function bgFieldRule(
+export type OwnFields = Record<string, Partial<BGFieldRule>>;
+/** One field as the company has set it, in any module's form. A field the form does not know is left as it is. */
+export function fieldRuleOf(
+  defs: readonly BGFieldDef[],
+  own: OwnFields | undefined,
+  key: string,
+): BGFieldRule {
+  const def = defs.find((entry) => entry.key === key);
+  if (!def) return { visible: true, required: false, label: key };
+  const change = own?.[key] ?? {};
+  const visible = def.locked || change.visible !== false;
+  return {
+    visible,
+    required: def.locked || (visible && (change.required ?? def.required)),
+    label: change.label?.trim() || def.label,
+  };
+}
+export const bgFieldRule = (
   overrides: BGFieldOverrides,
   form: BGFormKey,
   key: string,
-): BGFieldRule {
-  const def = BG_FORMS[form].fields.find((entry) => entry.key === key);
-  if (!def) return { visible: true, required: false, label: key };
-  const own = overrides[form]?.[key] ?? {};
-  const visible = def.locked || own.visible !== false;
-  return {
-    visible,
-    required: def.locked || (visible && (own.required ?? def.required)),
-    label: own.label?.trim() || def.label,
-  };
-}
+): BGFieldRule => fieldRuleOf(BG_FORMS[form].fields, overrides[form], key);
 
 const isEmpty = (value: unknown) =>
   value === undefined ||
@@ -368,25 +376,35 @@ const isEmpty = (value: unknown) =>
   value === 0;
 
 /** The labels of the shown, required fields that hold nothing. */
-export const missingBGFields = (
-  overrides: BGFieldOverrides,
-  form: BGFormKey,
+export const missingFieldsOf = (
+  defs: readonly BGFieldDef[],
+  own: OwnFields | undefined,
   values: Record<string, unknown>,
   /** Only these: the rest cannot be filled in where this is asked. */
   only?: readonly string[],
 ): string[] =>
-  BG_FORMS[form].fields
+  defs
     .filter((def) => !only || only.includes(def.key))
-    .map((def) => ({ def, rule: bgFieldRule(overrides, form, def.key) }))
+    .map((def) => ({ def, rule: fieldRuleOf(defs, own, def.key) }))
     .filter(({ def, rule }) => rule.required && isEmpty(values[def.key]))
     .map(({ rule }) => rule.label);
+export const missingBGFields = (
+  overrides: BGFieldOverrides,
+  form: BGFormKey,
+  values: Record<string, unknown>,
+  only?: readonly string[],
+): string[] =>
+  missingFieldsOf(BG_FORMS[form].fields, overrides[form], values, only);
 
 /** Only what differs from the standard, so a later change to a standard label still arrives. */
-export function trimBGFields(overrides: BGFieldOverrides): BGFieldOverrides {
-  const kept: BGFieldOverrides = {};
-  for (const form of BG_FORM_KEYS) {
+export function trimFieldsOf<K extends string>(
+  forms: Record<K, { fields: BGFieldDef[] }>,
+  overrides: Partial<Record<K, OwnFields>>,
+): Partial<Record<K, OwnFields>> {
+  const kept: Partial<Record<K, OwnFields>> = {};
+  for (const form of Object.keys(forms) as K[]) {
     const rows = Object.entries(overrides[form] ?? {}).flatMap(([key, own]) => {
-      const def = BG_FORMS[form].fields.find((entry) => entry.key === key);
+      const def = forms[form].fields.find((entry) => entry.key === key);
       if (!def) return [];
       const change: Partial<BGFieldRule> = {};
       if (own.label?.trim() && own.label.trim() !== def.label)
@@ -404,6 +422,8 @@ export function trimBGFields(overrides: BGFieldOverrides): BGFieldOverrides {
   }
   return kept;
 }
+export const trimBGFields = (overrides: BGFieldOverrides): BGFieldOverrides =>
+  trimFieldsOf(BG_FORMS, overrides);
 
 /* ── register columns ───────────────────────────────────────────────────────────────────────── */
 
@@ -433,7 +453,7 @@ export type BGColumnSettings = Partial<
 >;
 
 /** "!key:Label" is always shown, "+key:Label" is offered but not shown at first. */
-const columns = (...rows: string[]): BGColumnDef[] =>
+export const columnDefs = (...rows: string[]): BGColumnDef[] =>
   rows.map((row) => {
     const [name, label] = row.split(":");
     return {
@@ -443,6 +463,7 @@ const columns = (...rows: string[]): BGColumnDef[] =>
       extra: name[0] === "+",
     };
   });
+const columns = columnDefs;
 export const BG_LISTS: Record<BGListKey, { title: string; columns: BGColumnDef[] }> = {
   guarantees: {
     title: "BG Register",
@@ -548,13 +569,15 @@ export const BG_LISTS: Record<BGListKey, { title: string; columns: BGColumnDef[]
 };
 export const BG_LIST_KEYS = Object.keys(BG_LISTS) as BGListKey[];
 
+export type SavedColumns =
+  | Array<{ key: string; visible: boolean; label?: string }>
+  | undefined;
 /** A register's columns as the company has set them. One added to the app since takes its usual place. */
-export function bgColumnRules(
-  settings: BGColumnSettings,
-  list: BGListKey,
+export function columnRulesOf(
+  defs: readonly BGColumnDef[],
+  stored: SavedColumns,
 ): BGColumnRule[] {
-  const defs = BG_LISTS[list].columns;
-  const saved = (Array.isArray(settings[list]) ? settings[list] : []).filter(
+  const saved = (Array.isArray(stored) ? stored : []).filter(
     (row, index, all) =>
       defs.some((def) => def.key === row?.key) &&
       all.findIndex((other) => other?.key === row.key) === index,
@@ -578,13 +601,16 @@ export function bgColumnRules(
   });
   return rows;
 }
+export const bgColumnRules = (
+  settings: BGColumnSettings,
+  list: BGListKey,
+): BGColumnRule[] => columnRulesOf(BG_LISTS[list].columns, settings[list]);
 
 /** What to store for a register: nothing when it is as the app has it. */
-export function trimBGColumns(
-  list: BGListKey,
+export function trimColumnsOf(
+  defs: readonly BGColumnDef[],
   rows: BGColumnRule[],
-): BGColumnSettings[BGListKey] | undefined {
-  const defs = BG_LISTS[list].columns;
+): SavedColumns {
   const kept = rows.map((row) => {
     const def = defs.find((entry) => entry.key === row.key);
     const label = row.label.trim();
@@ -602,3 +628,8 @@ export function trimBGColumns(
   );
   return same ? undefined : kept;
 }
+export const trimBGColumns = (
+  list: BGListKey,
+  rows: BGColumnRule[],
+): BGColumnSettings[BGListKey] | undefined =>
+  trimColumnsOf(BG_LISTS[list].columns, rows);

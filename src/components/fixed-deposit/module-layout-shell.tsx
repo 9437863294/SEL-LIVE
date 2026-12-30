@@ -20,6 +20,7 @@ import {
   Upload,
   type LucideIcon,
 } from 'lucide-react';
+import { FDSettingsProvider } from '@/components/fixed-deposit/fd-kit';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { ModuleShell, type ModuleNavGroup, type ModuleNavTab, type ModuleNavTone } from '@/components/shared/module-shell';
 
@@ -88,7 +89,7 @@ export default function FixedDepositLayoutShell({ children }: { children: ReactN
       mobileTabs={mobileTabs}
       gate={{ loading: isLoading, allowed: canViewModule }}
     >
-      {children}
+      <FDSettingsProvider>{children}</FDSettingsProvider>
     </ModuleShell>
   );
 }

@@ -77,6 +77,7 @@ test('a link served by a [slug] page is one of the names that page knows', () =>
     ['/hr/reports/', 'components/hr/reports-hub.tsx'],
     ['/bill-tracking/reports/', 'components/bill-tracking/reports.tsx'],
     ['/bank-guarantee/settings/', 'components/bank-guarantee/settings-hub.tsx'],
+    ['/fixed-deposit/settings/', 'components/fixed-deposit/settings-hub.tsx'],
   ];
   const loose = [...new Set(pages.filter(({ page }) => routeFor(page.href)?.exact === false).map(({ page }) => page.href))];
   const wrong = loose.filter((href) => {

@@ -61,8 +61,10 @@ import {
 import {
   bgColumnRules,
   bgFieldRule,
+  type BGColumnRule,
   type BGColumnSettings,
   type BGFieldOverrides,
+  type BGFieldRule,
   type BGFormKey,
   type BGListKey,
 } from "@/lib/bank-guarantee-fields";
@@ -275,13 +277,22 @@ export type KeyedColumn<T> = ListColumn<T> & { key: string };
  * A register's columns as Field Control has them: which, in what order, under what name. A column it
  * does not list (what the row is acted on with) stays last.
  */
-export function arrangeColumns<T>(
+export const arrangeColumns = <T,>(
   settings: BGColumnSettings,
   list: BGListKey,
   columns: KeyedColumn<T>[],
+): ListColumn<T>[] =>
+  columnsByRule(
+    bgColumnRules(settings, list),
+    Boolean(settings[list]),
+    columns,
+  );
+export function columnsByRule<T>(
+  known: BGColumnRule[],
+  /** Somebody has set this register's columns. */
+  chosen: boolean,
+  columns: KeyedColumn<T>[],
 ): ListColumn<T>[] {
-  const chosen = Boolean(settings[list]);
-  const known = bgColumnRules(settings, list);
   return [
     ...known.flatMap((rule) => {
       const column = columns.find((entry) => entry.key === rule.key);
@@ -446,13 +457,30 @@ export const choices = (values: readonly string[]): ChoiceList =>
 export const withCurrent = (values: readonly string[], current?: string) =>
   current && !values.includes(current) ? [current, ...values] : values;
 
+/** The fields of one Bank Guarantee form. */
+export const bgFields = <T extends object>(
+  form: BGFormKey,
+  overrides: BGFieldOverrides,
+  values: T,
+  change: (changes: Partial<T>) => void,
+  free?: readonly string[],
+) =>
+  controlledFields(
+    `bg-${form}`,
+    (key) => bgFieldRule(overrides, form, key),
+    values,
+    change,
+    free,
+  );
+
 /**
  * The fields of one form, each shown, required and named as Field Control says. Every control
  * is tied to its label. A hidden field gives nothing.
  */
-export function bgFields<T extends object>(
-  form: BGFormKey,
-  overrides: BGFieldOverrides,
+export function controlledFields<T extends object>(
+  /** Starts every control's id. */
+  name: string,
+  ruleOf: (key: string) => BGFieldRule,
   values: T,
   change: (changes: Partial<T>) => void,
   /** When given, only these can be changed; the rest are shown as they are. */
@@ -466,9 +494,9 @@ export function bgFields<T extends object>(
     { tip, wide, note }: FieldLook,
     control: (id: string, required: boolean) => ReactNode,
   ) => {
-    const rule = bgFieldRule(overrides, form, key);
+    const rule = ruleOf(key);
     if (!rule.visible) return null;
-    const id = `bg-${form}-${key}`;
+    const id = `${name}-${key}`;
     return (
       <FormField
         key={key}
@@ -487,7 +515,7 @@ export function bgFields<T extends object>(
     change({ [key]: value } as Partial<T>);
   const get = (key: Key) => values[key] as unknown;
   return {
-    shown: (key: Key) => bgFieldRule(overrides, form, key).visible,
+    shown: (key: Key) => ruleOf(key).visible,
     text: (key: Key, look: FieldLook = {}) =>
       wrap(key, look, (id, required) => (
         <Input
@@ -604,9 +632,9 @@ export function bgFields<T extends object>(
         />
       )),
     toggle: (key: Key, look: FieldLook = {}) => {
-      const rule = bgFieldRule(overrides, form, key);
+      const rule = ruleOf(key);
       if (!rule.visible) return null;
-      const id = `bg-${form}-${key}`;
+      const id = `${name}-${key}`;
       return (
         <div
           key={key}

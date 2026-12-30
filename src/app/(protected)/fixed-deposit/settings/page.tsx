@@ -1,2 +1,5 @@
-import FDSettingsWorkspace from '@/components/fixed-deposit/settings-workspace';
-export default function FDSettingsPage() { return <FDSettingsWorkspace />; }
+import FDSettingsHub from '@/components/fixed-deposit/settings-hub';
+
+export default function FDSettingsPage() {
+  return <FDSettingsHub />;
+}

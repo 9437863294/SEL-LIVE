@@ -1,4 +1,5 @@
 import type { Timestamp } from "firebase/firestore";
+import type { BGPeople, BGPlanStage } from "./bank-guarantee-config";
 
 export const FD_COLLECTIONS = {
   deposits: "fixedDeposits",
@@ -19,6 +20,7 @@ export const FD_COLLECTIONS = {
 } as const;
 
 export const FD_SETTINGS_PATH = ["settings", "fixedDeposit"] as const;
+export const FD_PERMISSION_MODULE = "Fixed Deposit Management";
 
 export const FD_STATUSES = [
   "DRAFT",
@@ -50,6 +52,7 @@ export const FD_ASSIGNMENT_STATUSES = [
   "REPLACED",
   "CANCELLED",
   "REJECTED",
+  "EXPIRED",
 ] as const;
 
 export type FDAssignmentStatus = (typeof FD_ASSIGNMENT_STATUSES)[number];
@@ -102,6 +105,20 @@ export const SOURCE_OF_FUNDS = [
   "Margin Transfer",
   "Other",
 ] as const;
+
+/** Interest the bank has paid on a deposit. Kept on the deposit itself. */
+export interface FDInterestReceipt {
+  id: string;
+  date: Timestamp;
+  /** Before TDS. */
+  amount: number;
+  tdsAmount: number;
+  bankReference?: string;
+  remarks?: string;
+  addedBy: string;
+  addedByName: string;
+  addedAt: Timestamp;
+}
 
 export interface FixedDeposit {
   id: string;
@@ -168,6 +185,21 @@ export interface FixedDeposit {
   approvalStatus: "DRAFT" | "PENDING" | "APPROVED" | "REJECTED" | "RETURNED";
   approvalComments?: string;
   approvalId?: string;
+  /** False: it became active without an approver, because approval was off. */
+  approvalNeeded?: boolean;
+  interestReceipts?: FDInterestReceipt[];
+  tdsDeducted?: number;
+  /** Used before it was entered here, so no assignment stands behind it. */
+  openingBgAmount?: number;
+  openingLcAmount?: number;
+  /** The deposit this one renewed, and the one that renewed it. */
+  /** "excel_import" for one brought in from a file. */
+  source?: string;
+  previousFdId?: string;
+  previousFdNumber?: string;
+  renewedAsFdId?: string;
+  renewedAsFdNumber?: string;
+  renewalNumber?: number;
   remarks?: string;
   fdReceiptUrl?: string;
   bankAdviceUrl?: string;
@@ -190,6 +222,8 @@ export interface FixedDeposit {
   holdReason?: string;
   reopenedAt?: Timestamp;
   isDeleted: boolean;
+  deletedByName?: string;
+  deletionReason?: string;
 }
 
 export interface FDAssignment {
@@ -270,6 +304,8 @@ export interface FDRenewal {
   withdrawalAmount: number;
   newInterestRate: number;
   newMaturityDate: Timestamp;
+  /** The day the renewed deposit starts. Older requests have none. */
+  newValueDate?: Timestamp;
   newMaturityAmount: number;
   renewalRequestDate: Timestamp;
   bankSubmissionDate?: Timestamp | null;
@@ -376,6 +412,8 @@ export interface FDReplacementRequest {
   replacementFdNumber: string;
   replacementAmount: number;
   reason: string;
+  /** Why a check that stops was gone past, when one was. */
+  exceptionReason?: string;
   bankConfirmationReference?: string;
   status:
     | "REQUESTED"
@@ -476,191 +514,35 @@ export interface FDApprovalRecord {
     | "REJECTED"
     | "RETURNED"
     | "ON_HOLD"
-    | "DOCUMENTS_REQUESTED";
+    | "DOCUMENTS_REQUESTED"
+    | "CANCELLED";
+  /** What is asked for, in words. */
+  summary?: string;
+  /** The stages it goes through, as they stood when it was asked for, and the one this is. */
+  plan?: BGPlanStage[];
+  stageIndex?: number;
+  stage?: string;
+  approvers?: BGPeople;
   decidedBy?: string;
   decidedByName?: string;
   decidedAt?: Timestamp;
   comments?: string;
 }
 
-export interface FDApprovalRule {
-  id: string;
-  minimumAmount: number;
-  maximumAmount: number | null;
-  approverUserId?: string;
-  approverRole: string;
-  approverName?: string;
-}
-
-export interface FixedDepositSettings {
-  organizationId: string;
-  referencePrefix: string;
-  defaultCurrency: string;
-  defaultEligibleMarginPercentage: number;
-  maturityAlertDays: number[];
-  reservationExpiryDays: number;
-  tdsPercentage: number;
-  requireFdReceipt: boolean;
-  requireBankAdvice: boolean;
-  requireDebitAdvice: boolean;
-  requireApprovalNote: boolean;
-  requireLienConfirmation: boolean;
-  allowCrossBankAssignment: boolean;
-  requireAssignmentApproval: boolean;
-  allowMaturityException: boolean;
-  minimumMaturityBufferDays: number;
-  mandatoryDocumentTypes: string[];
-  escalationRules: Array<{ days: number; roles: string[]; critical?: boolean }>;
-  notificationChannels: { inApp: boolean; email: boolean; push: boolean };
-  approvalRules: FDApprovalRule[];
-  projectAccess: Record<string, string[]>;
-  updatedAt?: Timestamp;
-  updatedBy?: string;
-}
-
-export const DEFAULT_FD_SETTINGS: FixedDepositSettings = {
-  organizationId: "default",
-  referencePrefix: "FD",
-  defaultCurrency: "INR",
-  defaultEligibleMarginPercentage: 100,
-  maturityAlertDays: [7, 30, 60, 90],
-  reservationExpiryDays: 15,
-  tdsPercentage: 10,
-  requireFdReceipt: true,
-  requireBankAdvice: false,
-  requireDebitAdvice: true,
-  requireApprovalNote: true,
-  requireLienConfirmation: true,
-  allowCrossBankAssignment: false,
-  requireAssignmentApproval: true,
-  allowMaturityException: false,
-  minimumMaturityBufferDays: 0,
-  mandatoryDocumentTypes: ["FD_RECEIPT", "BANK_DEBIT_ADVICE", "APPROVAL_NOTE"],
-  escalationRules: [
-    { days: 90, roles: ["Finance Executive"] },
-    { days: 60, roles: ["Finance Executive", "Finance Manager"] },
-    { days: 30, roles: ["Finance Manager"] },
-    { days: 15, roles: ["Finance Manager", "Director Finance"] },
-    { days: 7, roles: ["Director Finance"], critical: true },
-    { days: 0, roles: ["Director Finance", "Management"], critical: true },
-  ],
-  notificationChannels: { inApp: true, email: false, push: false },
-  approvalRules: [
-    {
-      id: "finance-manager",
-      minimumAmount: 0,
-      maximumAmount: 1_000_000,
-      approverRole: "Finance Manager",
-    },
-    {
-      id: "director-finance",
-      minimumAmount: 1_000_000.01,
-      maximumAmount: 5_000_000,
-      approverRole: "Director Finance",
-    },
-    {
-      id: "managing-director",
-      minimumAmount: 5_000_000.01,
-      maximumAmount: null,
-      approverRole: "Managing Director",
-    },
-  ],
-  projectAccess: {},
-};
-
-export interface FixedDepositDraft {
-  referenceNumber: string;
-  fdNumber: string;
-  bankId: string;
-  sourceAccountId: string;
-  projectId: string;
-  holderName: string;
-  holderType: string;
-  jointHolderName: string;
-  nomineeName: string;
-  pan: string;
-  beneficialOwner: string;
-  fdType: string;
-  depositCategory: string;
-  purpose: string;
-  sourceOfFunds: string;
-  currency: string;
-  principalAmount: number;
-  interestRate: number;
-  interestCalculationMethod: string;
-  interestPaymentFrequency: string;
-  tenureDays: number;
-  tenureMonths: number;
-  creationDate: string;
-  valueDate: string;
-  maturityDate: string;
-  expectedInterest: number;
-  maturityAmount: number;
-  expectedTds: number;
-  expectedNetProceeds: number;
-  prematureClosurePenalty: number;
-  eligibleMarginPercentage: number;
-  lienMarked: boolean;
-  lienHolder: string;
-  lienDate: string;
-  lienAmount: number;
-  lienPurpose: string;
-  bankConfirmationReference: string;
-  autoRenewal: boolean;
-  documentComplete: boolean;
-  remarks: string;
-}
-
-export const blankFixedDeposit = (
-  settings = DEFAULT_FD_SETTINGS,
-): FixedDepositDraft => ({
-  referenceNumber: "",
-  fdNumber: "",
-  bankId: "",
-  sourceAccountId: "",
-  projectId: "",
-  holderName: "",
-  holderType: "Organization",
-  jointHolderName: "",
-  nomineeName: "",
-  pan: "",
-  beneficialOwner: "",
-  fdType: "REGULAR",
-  depositCategory: "",
-  purpose: "GENERAL_INVESTMENT",
-  sourceOfFunds: "Current Account",
-  currency: settings.defaultCurrency,
-  principalAmount: 0,
-  interestRate: 0,
-  interestCalculationMethod: "COMPOUND",
-  interestPaymentFrequency: "On maturity",
-  tenureDays: 0,
-  tenureMonths: 12,
-  creationDate: new Date().toISOString().slice(0, 10),
-  valueDate: new Date().toISOString().slice(0, 10),
-  maturityDate: "",
-  expectedInterest: 0,
-  maturityAmount: 0,
-  expectedTds: 0,
-  expectedNetProceeds: 0,
-  prematureClosurePenalty: 0,
-  eligibleMarginPercentage: settings.defaultEligibleMarginPercentage,
-  lienMarked: false,
-  lienHolder: "",
-  lienDate: "",
-  lienAmount: 0,
-  lienPurpose: "",
-  bankConfirmationReference: "",
-  autoRenewal: false,
-  documentComplete: false,
-  remarks: "",
-});
-
+const SHORT_FORMS = /\b(Fd|Bg|Lc|Tds|Pan)\b/g;
+const KNOWN_LABELS: Record<string, string> = Object.fromEntries([
+  ...FD_TYPES,
+  ...FD_PURPOSES,
+  ["OTHER", "Other"],
+]);
+/** A stored code as people read it: "BG_MARGIN" is "BG Margin". */
 export const fdStatusLabel = (status?: string) =>
+  KNOWN_LABELS[status || ""] ??
   (status || "DRAFT")
     .toLowerCase()
     .replaceAll("_", " ")
-    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+    .replace(/\b\w/g, (letter) => letter.toUpperCase())
+    .replace(SHORT_FORMS, (word) => word.toUpperCase());
 
 export const toDate = (value?: Timestamp | Date | string | null) => {
   if (!value) return null;
@@ -673,18 +555,37 @@ export const toDate = (value?: Timestamp | Date | string | null) => {
   return null;
 };
 
+/** The day as people here have it, "2026-12-30": never moved by the time zone. */
 export const toDateInput = (value?: Timestamp | Date | string | null) => {
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
   const parsed = toDate(value);
-  return parsed ? parsed.toISOString().slice(0, 10) : "";
+  return parsed
+    ? `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, "0")}-${String(parsed.getDate()).padStart(2, "0")}`
+    : "";
+};
+export const fdToday = () => toDateInput(new Date());
+export const formatFdDate = (value?: Timestamp | Date | string | null) =>
+  toDate(value)?.toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }) ?? "-";
+/** Whole days from one "2026-12-30" to another. */
+export const daysBetween = (from: string, to: string) =>
+  Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
+/** A day so many months or days on. The 31st goes to the last day of a shorter month. */
+export const addTenure = (from: string, months: number, days = 0) => {
+  const [year, month, day] = from.split("-").map(Number);
+  if (!year) return "";
+  const last = new Date(year, month - 1 + months + 1, 0).getDate();
+  return toDateInput(
+    new Date(year, month - 1 + months, Math.min(day, last) + days, 12),
+  );
 };
 
 export const daysUntil = (value?: Timestamp | Date | string | null) => {
-  const target = toDate(value);
-  if (!target) return null;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  target.setHours(0, 0, 0, 0);
-  return Math.ceil((target.getTime() - today.getTime()) / 86_400_000);
+  const target = toDateInput(value);
+  return target ? daysBetween(fdToday(), target) : null;
 };
 
 export const calculateEligibleValue = (principal: number, percentage: number) =>
@@ -700,6 +601,18 @@ export const calculateAvailableAmount = (
     0,
     Number((eligibleValue - bgUtilized - lcUtilized - reserved).toFixed(2)),
   );
+
+/** Two accounts at one bank are the same bank. */
+export const sameBank = (
+  one: { bankId?: string; bankName?: string },
+  other: { bankId?: string; bankName?: string },
+) => {
+  const name = (value?: string) => (value || "").trim().toLowerCase();
+  return (
+    (Boolean(one.bankId) && one.bankId === other.bankId) ||
+    (Boolean(name(one.bankName)) && name(one.bankName) === name(other.bankName))
+  );
+};
 
 export const ACTIVE_FD_STATUSES: FDStatus[] = [
   "ACTIVE",
@@ -863,6 +776,80 @@ export const deriveOperationalStatus = (fd: FixedDeposit): FDStatus => {
   if (remaining !== null && remaining <= 90) return "MATURITY_APPROACHING";
   return "ACTIVE";
 };
+
+/**
+ * What was in use before the deposit was entered here, with no assignment behind it. Imports made
+ * before this was kept apart have it only in their totals: what those hold beyond the assignments.
+ */
+export function fdOpening(fd: FixedDeposit, assignments: readonly FDAssignment[]) {
+  const of = (type: "BG" | "LC", own: number | undefined, total: number) => {
+    if (own !== undefined || fd.source !== "excel_import") return Number(own || 0);
+    const linked = assignments
+      .filter(
+        (item) =>
+          item.fdId === fd.id &&
+          item.instrumentType === type &&
+          ACTIVE_ASSIGNMENT_STATUSES.includes(item.status),
+      )
+      .reduce((sum, item) => sum + assignmentOutstanding(item), 0);
+    return Math.max(0, Number((Number(total || 0) - linked).toFixed(2)));
+  };
+  return {
+    bg: of("BG", fd.openingBgAmount, fd.bgUtilizedAmount),
+    lc: of("LC", fd.openingLcAmount, fd.lcUtilizedAmount),
+  };
+}
+
+/**
+ * What a deposit covers, holds and has free. Nothing is free on one that is not in force: a draft, a
+ * matured or a closed deposit cannot be assigned, so it must not count as available.
+ */
+export function fdFigures(fd: FixedDeposit) {
+  const eligible = Number(
+    fd.eligibleValue ??
+      calculateEligibleValue(
+        fd.principalAmount,
+        fd.eligibleMarginPercentage ?? 100,
+      ),
+  );
+  const bg = Number(fd.bgUtilizedAmount || 0);
+  const lc = Number(fd.lcUtilizedAmount || 0);
+  const reserved = Number(fd.reservedAmount || 0);
+  const unused = calculateAvailableAmount(eligible, bg, lc, reserved);
+  const status = deriveOperationalStatus({
+    ...fd,
+    eligibleValue: eligible,
+    availableAmount: unused,
+  });
+  const inForce =
+    fd.approvalStatus === "APPROVED" && isActiveFd({ ...fd, status });
+  return {
+    eligible,
+    bg,
+    lc,
+    reserved,
+    used: Number((bg + lc + reserved).toFixed(2)),
+    available: inForce ? unused : 0,
+    status,
+    inForce,
+  };
+}
+
+/** Why nothing can be assigned from this deposit now, or null when something can. */
+export function fdHeldBack(fd: FixedDeposit): string | null {
+  const { available, status, inForce } = fdFigures(fd);
+  if (fd.approvalStatus === "PENDING") return "Waiting for approval";
+  if (status === "ON_HOLD") return "On hold";
+  if (CLOSED_FD_STATUSES.includes(status)) return fdStatusLabel(status);
+  if (fd.approvalStatus !== "APPROVED")
+    return fd.approvalStatus === "DRAFT"
+      ? "Draft, not submitted"
+      : "Sent back, not submitted again";
+  if (status === "RENEWAL_PENDING") return "Being renewed";
+  if (status === "CLOSURE_PENDING") return "Being closed";
+  if (!inForce) return "Matured";
+  return available > 0 ? null : "Fully used";
+}
 
 export const formatFdCurrency = (value: number, currency = "INR") =>
   new Intl.NumberFormat("en-IN", {

@@ -3,7 +3,7 @@ import "server-only";
 import { Timestamp } from "firebase-admin/firestore";
 import { ACTIVITY_MODULES } from "@/lib/activity-modules";
 import { logServerActivity, SYSTEM_LOG_ACTOR } from "@/lib/activity-logger-server";
-import { day } from "@/lib/app-data/kit";
+import { day as dayOf } from "@/lib/app-data/kit";
 import { BG_COLLECTIONS, BG_SETTINGS_PATH, calculateBgAvailableLimit, roundBg } from "@/lib/bank-guarantee";
 import { approvalPosition, normaliseBGSettings, type BGSettings } from "@/lib/bank-guarantee-config";
 import { dueBGReminders, type ReminderWaiting } from "@/lib/bank-guarantee-reminders";
@@ -15,6 +15,10 @@ import { dispatchNotificationOnce } from "@/lib/notifications-server";
  * clock says. Safe to run twice: a reminder is keyed by its record, date and step, and a reservation
  * is let go inside a transaction that looks at it again.
  */
+
+/** The records come as the database gives them, with their dates as timestamps. */
+const day = (value: unknown) =>
+  dayOf((value as { toDate?: () => Date } | null | undefined)?.toDate?.() ?? value);
 
 type Row = FirebaseFirestore.DocumentData & { id: string };
 const ENDED = ["COMPLETED", "REJECTED", "CANCELLED"];
