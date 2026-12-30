@@ -12,7 +12,7 @@ import { complianceContext, ComplianceError, type ComplianceContext } from './co
 import { readFile, removeFile, saveUpload, zipPack } from './files';
 import { dashboard, packAction, packView } from './packs';
 import { employeeList, personDetail, savePerson } from './people';
-import { bootstrap, deploy, orderDetail, removeDeployment, saveDeployment, saveOrder, savePrincipal, saveSettings } from './setup';
+import { addLabour, bootstrap, deploy, orderDetail, removeDeployment, saveDeployment, saveOrder, savePrincipal, saveSettings } from './setup';
 
 interface Call { context: ComplianceContext; id: string; query: URLSearchParams; body: () => Promise<unknown>; request: Request }
 type Handler = (call: Call) => Promise<unknown>;
@@ -29,6 +29,7 @@ export const COMPLIANCE_ROUTES: Record<string, Handler> = {
   'GET orders/:id': ({ context, id }) => orderDetail(context, id),
   'PATCH orders/:id': async ({ context, id, body }) => saveOrder(context, await body(), id),
   'POST orders/:id/deployments': async ({ context, id, body }) => deploy(context, id, await body()),
+  'POST orders/:id/labour': async ({ context, id, body }) => addLabour(context, id, await body()),
   'PATCH deployments/:id': async ({ context, id, body }) => saveDeployment(context, id, await body()),
   'DELETE deployments/:id': ({ context, id }) => removeDeployment(context, id),
 

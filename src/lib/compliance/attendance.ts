@@ -32,6 +32,16 @@ export function joinHalves(first: string, second: string): string {
   return `${first}/${second}`;
 }
 
+/** What a day can be marked as by hand; a mix of two (`P/L`) can be typed or pasted. */
+export const MARK_CODES = ['P', 'HD', 'A', 'WO', 'H', 'L'] as const;
+export const MARK_LABEL: Record<(typeof MARK_CODES)[number], string> = { ...DAY_CODE_LABEL, HD: 'Half day' };
+/** A register code as this module writes it, or nothing. */
+export function isDayMark(code: string): boolean {
+  if (!code) return true;
+  const [first, second] = halves(code);
+  return (DAY_CODES as readonly string[]).includes(first) && (DAY_CODES as readonly string[]).includes(second) && joinHalves(first, second) === code;
+}
+
 export type DayCount = Record<DayCode, number> & { marked: number };
 
 /** Days of each code, a half day as 0.5. */

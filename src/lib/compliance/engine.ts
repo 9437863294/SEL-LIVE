@@ -48,7 +48,11 @@ export interface RegisterPerson {
   pf: boolean;
   esi: 'auto' | 'always' | 'never';
   salary: Record<SalaryPart, number>;
+  /** Their own wage per day, when it is not the PO's minimum wage. */
+  dayRate?: number;
 }
+/** The part of a person the pay is worked out from. */
+export type PayTerms = Pick<RegisterPerson, 'employeeId' | 'wageType' | 'skill' | 'pf' | 'esi' | 'salary' | 'dayRate'>;
 
 export interface RegisterRow {
   /** One code per day of the month; empty outside the deployment. */
@@ -117,14 +121,14 @@ function roundEsi(raw: number, how: PayRules['esiRounding']): number {
   return how === 'nearest' ? Math.round(raw) : Math.ceil(r2(raw));
 }
 
-export function computePay(person: RegisterPerson, row: RegisterRow, config: RegisterConfig, month: string, incidents: Incidents): Pay {
+export function computePay(person: PayTerms, row: RegisterRow, config: Pick<RegisterConfig, 'rates' | 'rules'>, month: string, incidents: Incidents): Pay {
   const days = daysIn(month);
   const codes = Array.from({ length: days }, (_, index) => row.codes[index] || '');
   const count = countDays(codes);
   const daily = person.wageType === 'daily';
   const paidAuto = paidDaysOf(codes, person.wageType);
   const paidDays = row.paidDays ?? paidAuto;
-  const rate = person.skill ? num(config.rates[person.skill]) : '';
+  const rate = daily && num(person.dayRate) > 0 ? num(person.dayRate) : person.skill ? num(config.rates[person.skill]) : '';
   const { rules } = config;
 
   let e: Pay['e'];

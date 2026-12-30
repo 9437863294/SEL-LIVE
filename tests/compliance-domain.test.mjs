@@ -3,7 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { countDays, dayCodes, monthShare, paidDaysOf, rawDays, shareOf, windowDays } from '../src/lib/compliance/attendance.ts';
+import { countDays, dayCodes, isDayMark, monthShare, paidDaysOf, rawDays, shareOf, windowDays } from '../src/lib/compliance/attendance.ts';
+import { readAttendancePaste, readMark } from '../src/lib/compliance/attendance-paste.ts';
 import { CHALLAN_SCHEMA, sanitizeChallan } from '../src/lib/compliance/challan.ts';
 import { addMonths, daysIn, dueDate, isIsoDate, touchesMonth } from '../src/lib/compliance/dates.ts';
 import { defaultProfile, rateFor, registerFileName } from '../src/lib/compliance/defaults.ts';
@@ -11,7 +12,7 @@ import { computePay } from '../src/lib/compliance/engine.ts';
 import { guessPayColumn, readPayslip } from '../src/lib/compliance/pay.ts';
 import { maskAadhaar, personSex } from '../src/lib/compliance/person.ts';
 import { ageAt } from '../src/lib/compliance/registers.ts';
-import { incidentSchemas, orderPatchSchema, packActionSchema, personSchema, profileSchema } from '../src/lib/compliance/schemas.ts';
+import { incidentSchemas, labourSchema, orderPatchSchema, packActionSchema, personSchema, profileSchema } from '../src/lib/compliance/schemas.ts';
 import { COMPLIANCE_ACTIONS, COMPLIANCE_COLLECTIONS, parsePackId } from '../src/lib/compliance/types.ts';
 import { readDate, readPaste } from '../src/lib/compliance/utr-paste.ts';
 import { permissionModules } from '../src/lib/permissions.ts';
@@ -154,6 +155,39 @@ test('bank transaction IDs pasted from Excel', () => {
   ]);
   assert.equal(unmatched.length, 3, 'the heading, two people of one name, and a number not on this PO');
   assert.equal(readDate('31-02-2026'), '');
+});
+
+test('labour: their own daily wage, or the minimum wage of their skill', () => {
+  const daily = (over) => computePay(worker({ wageType: 'daily', skill: 'Un Skilled', ...over }), row(month30('P'), { paidDays: 26 }), config(), '2026-06', NO_INCIDENTS);
+  assert.equal(daily({}).e.basic, 26 * 472, 'nothing typed: the minimum wage');
+  assert.equal(daily({ dayRate: 600 }).e.basic, 26 * 600);
+  assert.equal(daily({ dayRate: 600 }).rate, 600, 'and that is the rate the registers print');
+  assert.equal(daily({ dayRate: 600, skill: '' }).gross, 15600);
+  assert.equal(daily({ dayRate: 600 }).d.pf, 1800, 'PF stops at the ceiling');
+  assert.equal(computePay(worker({ dayRate: 600 }), row(month30('P')), config(), '2026-06', NO_INCIDENTS).rate, 572, 'a monthly salary keeps the minimum wage as its rate');
+  const first = (value) => { const result = labourSchema.safeParse(value); return result.success ? null : result.error.issues[0].message; };
+  const terms = { from: '2026-06-01', group: 'labour', wageType: 'daily', skill: '', pf: true, esi: 'auto', salary: { basic: 0, da: 0, hra: 0, conv: 0, spl: 0 }, otherAllowance: 0, dayRate: 0 };
+  const labour = { name: 'Ravi', labourNo: '', designation: '' };
+  assert.match(first({ labour, details: {}, terms }), /skill category, or enter a daily wage/);
+  assert.equal(first({ labour, details: {}, terms: { ...terms, dayRate: 500 } }), null);
+  assert.match(first({ labour, details: {}, terms: { ...terms, wageType: 'monthly' } }), /monthly basic/);
+  assert.match(first({ labour: { ...labour, name: ' ' }, details: {}, terms: { ...terms, dayRate: 1 } }), /Name is required/);
+});
+
+test('attendance pasted from Excel', () => {
+  for (const good of ['', 'P', 'HD', 'WO', 'P/L', 'H/A']) assert.equal(isDayMark(good), true, good);
+  for (const bad of ['X', 'P/', 'P/A', 'P/P', 'HD/P', 'marked']) assert.equal(isDayMark(bad), false, bad);
+  assert.deepEqual(['p', 'Ab', 'W/O', 'w.o.', 'PH', 'cl', 'P/A', '½', '0.5', 'P/L', '-', ' ', 'X', '26'].map(readMark), ['P', 'A', 'WO', 'WO', 'H', 'L', 'HD', 'HD', 'HD', 'P/L', '', '', null, null]);
+  const people = [{ id: 'a', empId: 'L-001', name: 'Ravi Das' }, { id: 'b', empId: 'L-002', name: 'Suna Naik' }];
+  const line = (...cells) => cells.join('\t');
+  const month = (first, code) => [first, ...Array.from({ length: 29 }, () => code)];
+  const heading = line('Sl', 'No', 'Name', 'Trade', ...Array.from({ length: 31 }, (_, at) => at + 1), 'Total');
+  const read = readAttendancePaste([heading, line(1, 'L-001', 'Ravi Das', 'Helper', ...month('', 'P'), '', 29), line(2, '', 'suna  naik', '', ...month('XX', 'A'), '', 0), line(3, 'L-009', 'Someone', '', ...month('P', 'P'))].join('\r\n'), people, 30);
+  assert.deepEqual(read.rows, [{ employeeId: 'a', codes: month('', 'P') }, { employeeId: 'b', codes: month('', 'A') }], 'read from under the day numbers');
+  assert.deepEqual(read.unknown, ['XX']);
+  assert.equal(read.unmatched.length, 1);
+  assert.deepEqual(readAttendancePaste(line('L-001', 'Ravi Das', 'Helper', ...month('A', 'P'), '29'), people, 30).rows[0].codes, month('A', 'P'), 'no heading');
+  assert.deepEqual(readAttendancePaste(line('L-001', 'Ravi Das', '', ...month('A', 'P')), people, 30).rows[0].codes, month('A', 'P'), 'an empty column before the days does not shift them');
 });
 
 test('a challan reading is checked before the form sees it', () => {

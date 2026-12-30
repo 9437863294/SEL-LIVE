@@ -29,23 +29,32 @@ export function readDate(value: string): string {
 /** Letters and digits with at least one digit, long enough not to be a serial number. */
 const looksLikeId = (value: string) => /^[A-Za-z0-9/-]{8,60}$/.test(value) && /\d/.test(value);
 
-export function readPaste(text: string, people: readonly PastePerson[]): PasteResult {
+/** Whose line this is: the cell holding their number, else their exact name. */
+export function personFinder(people: readonly PastePerson[]) {
   const byNumber = new Map(people.map((person) => [key(person.empId), person]));
   const names = new Map<string, PastePerson | null>();
   // Two people with one name cannot be told apart by it.
   for (const person of people) names.set(key(person.name), names.has(key(person.name)) ? null : person);
+  return (cells: readonly string[]): { person: PastePerson | undefined; at: number } => {
+    const numbered = cells.findIndex((cell) => byNumber.has(key(cell)));
+    const at = numbered >= 0 ? numbered : cells.findIndex((cell) => names.get(key(cell)));
+    return { at, person: at < 0 ? undefined : byNumber.get(key(cells[at])) ?? names.get(key(cells[at])) ?? undefined };
+  };
+}
+
+export function readPaste(text: string, people: readonly PastePerson[]): PasteResult {
+  const find = personFinder(people);
+  const numbers = new Set(people.map((person) => key(person.empId)));
   const rows = new Map<string, PastedPayment>();
   const unmatched: string[] = [];
   for (const line of text.split(/\r?\n/)) {
     const cells = line.split('\t').length > 1 ? line.split('\t') : line.split(/,|;|\s{2,}/);
     const values = cells.map((cell) => cell.trim()).filter(Boolean);
     if (!values.length) continue;
-    const at = values.findIndex((value) => byNumber.has(key(value)));
-    const named = at >= 0 ? at : values.findIndex((value) => names.get(key(value)));
-    const person = named >= 0 ? byNumber.get(key(values[named])) ?? names.get(key(values[named])) : undefined;
-    const rest = values.filter((_, index) => index !== named);
+    const { person, at } = find(values);
+    const rest = values.filter((_, index) => index !== at);
     const payDate = rest.map(readDate).find(Boolean) ?? '';
-    const ids = rest.filter((value) => looksLikeId(value) && !readDate(value) && !byNumber.has(key(value)));
+    const ids = rest.filter((value) => looksLikeId(value) && !readDate(value) && !numbers.has(key(value)));
     // An account number and a UTR both look like IDs: the UTR has letters, or is the last of them.
     const utr = ids.find((value) => /[A-Za-z]/.test(value)) ?? ids.at(-1) ?? '';
     if (person && (utr || payDate)) rows.set(person.id, { employeeId: person.id, utr, payDate });

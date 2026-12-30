@@ -31,6 +31,7 @@ import {
 } from "@/lib/bank-guarantee-settings";
 import type { BankAccount, Project } from "@/lib/types";
 import { Button } from "@/components/ui/button";
+import { accountLabel } from "@/components/bank-balance/page-kit";
 import { PageHeader } from "@/components/shared/page-header";
 import {
   Card,
@@ -265,7 +266,7 @@ export default function BGSettingsWorkspace() {
         required: true,
         options: banks.map((item) => ({
           value: item.id,
-          label: `${item.bankName} · ${item.branch}`,
+          label: [accountLabel(item), item.accountType].filter(Boolean).join(" · "),
         })),
       },
       {

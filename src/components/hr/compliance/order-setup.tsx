@@ -68,7 +68,7 @@ export default function ComplianceOrderSetup({ orderId }: { orderId: string }) {
           <TabsTrigger value="details">Details</TabsTrigger>
           <TabsTrigger value="history">History</TabsTrigger>
         </TabsList>
-        <TabsContent value="people"><People order={order} deployments={deployments} onChange={reload} /></TabsContent>
+        <TabsContent value="people"><People order={order} deployments={deployments} rights={boot.data.rights} onChange={reload} /></TabsContent>
         {/* These three stay mounted, so moving between tabs keeps what is typed; each starts again only when its own part is saved. */}
         <TabsContent value="wages" forceMount className="space-y-4 data-[state=inactive]:hidden"><WageRates order={order} onSaved={reload} /><Rules key={JSON.stringify(order.rules)} order={order} onSaved={reload} /></TabsContent>
         <TabsContent value="checklist" forceMount className="data-[state=inactive]:hidden"><Checklist key={JSON.stringify(order.profile)} order={order} onSaved={reload} /></TabsContent>
@@ -222,7 +222,7 @@ function Checklist({ order, onSaved }: { order: ComplianceOrder; onSaved: () => 
 
 /* ── people ── */
 
-function People({ order, deployments, onChange }: { order: ComplianceOrder; deployments: DeploymentRow[]; onChange: () => void }) {
+function People({ order, deployments, rights, onChange }: { order: ComplianceOrder; deployments: DeploymentRow[]; rights: Bootstrap['rights']; onChange: () => void }) {
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<DeploymentRow | null>(null);
   const columns: Array<HrListColumn<DeploymentRow>> = [
@@ -240,10 +240,10 @@ function People({ order, deployments, onChange }: { order: ComplianceOrder; depl
   return (
     <>
       <TableCard title="Deployed people" count={deployments.length} actions={<Button size="sm" className="gap-2" onClick={() => setAdding(true)}><Plus className="h-4 w-4" /> Add people</Button>}>
-        <div className="p-3 sm:p-0"><HrDataList frameless rows={deployments} columns={columns} empty={<HrEmptyState icon={FileStack} title="Nobody is deployed yet" description="Add the people who work on this purchase order. Their attendance and pay then come from greytHR each month." />} /></div>
+        <div className="p-3 sm:p-0"><HrDataList frameless rows={deployments} columns={columns} empty={<HrEmptyState icon={FileStack} title="Nobody is deployed yet" description="Choose employees, whose attendance and pay come from greytHR, or add labour with their own wages." />} /></div>
       </TableCard>
-      {adding && <DeployDialog order={order} deployed={deployments} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); onChange(); }} />}
-      {editing && <DeploymentDialog key={editing.id} deployment={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); onChange(); }} />}
+      {adding && <DeployDialog order={order} deployed={deployments} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); onChange(); }} onAdded={onChange} />}
+      {editing && <DeploymentDialog key={editing.id} order={order} deployment={editing} rights={rights} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); onChange(); }} />}
     </>
   );
 }

@@ -20,6 +20,7 @@ import { packHref } from './dashboard';
 import { BANNER_INK, COMPLIANCE_EYEBROW, count, dateTime, day, DueBadge, LoadError, MonthPicker, PackStatusBadge, useAction } from './kit';
 import { History } from './order-setup';
 import { setupHref } from './orders';
+import { PackAttendance } from './pack-attendance';
 import { PackIncidents } from './pack-incidents';
 import { PackOverview } from './pack-overview';
 import { PackPeople } from './pack-people';
@@ -42,7 +43,7 @@ export interface PackProps {
   go: (tab: PackTab) => void;
 }
 
-const TABS = ['overview', 'people', 'incidents', 'remittance', 'history'] as const;
+const TABS = ['overview', 'people', 'attendance', 'incidents', 'remittance', 'history'] as const;
 type Tab = (typeof TABS)[number];
 
 export default function CompliancePackPage({ orderId, month }: { orderId: string; month: string }) {
@@ -116,7 +117,8 @@ export default function CompliancePackPage({ orderId, month }: { orderId: string
         actions={
           <>
             {selectors}
-            {props.canEdit && <Button variant="outline" className="gap-2 bg-white" disabled={busy !== null} onClick={refresh}>{spinner('refresh', <CloudDownload className="h-4 w-4" />)} Fetch from greytHR</Button>}
+            {/* greytHR has nothing on labour, so a month of labour alone has nothing to fetch. */}
+            {props.canEdit && !(view.people.length > 0 && view.people.every((person) => person.labour)) && <Button variant="outline" className="gap-2 bg-white" disabled={busy !== null} onClick={refresh}>{spinner('refresh', <CloudDownload className="h-4 w-4" />)} Fetch from greytHR</Button>}
             {rights.generate && !locked && <Button className="gap-2 text-white" style={{ background: HR_PURPLE }} disabled={busy !== null} onClick={() => act('generate', { action: 'generate', items: null }, 'Registers generated')}>{spinner('generate', <Sparkles className="h-4 w-4" />)} Generate all</Button>}
             {rights.download && anyFile && <Button variant="outline" className="gap-2 bg-white" disabled={busy !== null} onClick={() => run('zip', () => downloadZip(id, `${view.order.shortName} ${monthLabel(month)}`))}>{spinner('zip', <Download className="h-4 w-4" />)} Download all</Button>}
             {rights.submit && !locked && <Button variant="outline" className="gap-2 bg-white" disabled={busy !== null} onClick={() => setDialog('submit')}><Send className="h-4 w-4" /> Mark submitted</Button>}
@@ -152,14 +154,17 @@ export default function CompliancePackPage({ orderId, month }: { orderId: string
         <TabsList className="mb-3 w-full justify-start overflow-x-auto">
           <TabsTrigger value="overview">Overview{view.problems.length > 0 && <Badge variant="neutral" className="ml-1.5 tabular-nums">{view.problems.length}</Badge>}</TabsTrigger>
           <TabsTrigger value="people">People{view.people.length > 0 && <Badge variant="neutral" className="ml-1.5 tabular-nums">{view.people.length}</Badge>}</TabsTrigger>
+          <TabsTrigger value="attendance">Attendance</TabsTrigger>
           <TabsTrigger value="incidents">Incidents</TabsTrigger>
           <TabsTrigger value="remittance">Remittance and bank</TabsTrigger>
           <TabsTrigger value="history">History</TabsTrigger>
         </TabsList>
         <TabsContent value="overview"><PackOverview {...props} /></TabsContent>
         <TabsContent value="people"><PackPeople {...props} /></TabsContent>
+        {/* Stays mounted, so days marked here are kept while looking at another tab. */}
+        <TabsContent value="attendance" forceMount className="data-[state=inactive]:hidden"><PackAttendance key={view.pack.id} {...props} /></TabsContent>
         <TabsContent value="incidents"><PackIncidents {...props} /></TabsContent>
-        {/* Stays mounted, so payments typed here are kept while looking at another tab. */}
+        {/* As above, for payments. */}
         <TabsContent value="remittance" forceMount className="data-[state=inactive]:hidden"><PackRemittance {...props} /></TabsContent>
         <TabsContent value="history"><History entries={view.history} empty="Generating, attaching and submitting appear here." /></TabsContent>
       </Tabs>

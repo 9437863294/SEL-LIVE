@@ -8,7 +8,7 @@ import { firstDay, monthLabel } from './dates.ts';
 import { incidentExtras, type Prepared } from './engine.ts';
 import { HEAD_LABEL, NEEDED_PERSON_FIELDS, PERSON_LABEL, type PackItem, type ProfileItem } from './types.ts';
 
-export type PackTab = 'overview' | 'people' | 'incidents' | 'remittance' | 'setup' | 'settings';
+export type PackTab = 'overview' | 'people' | 'attendance' | 'incidents' | 'remittance' | 'setup' | 'settings';
 export interface Problem { key: string; level: 'bad' | 'warn'; text: string; go: PackTab; names: string[] }
 
 export interface CheckInput {
@@ -18,6 +18,8 @@ export interface CheckInput {
   /** Generated items made from other figures than today's. */
   outdated: readonly string[];
   fetched: { attendance: boolean; pay: boolean };
+  /** Who waits on greytHR for each; the others are marked and paid here. */
+  fromGreythr: { attendance: ReadonlySet<string>; pay: ReadonlySet<string> };
   /** By employee: days of the month the deployment covers. */
   windows: Record<string, boolean[]>;
   /** People also present under another PO on the same day, with the days. */
@@ -41,13 +43,14 @@ export function packProblems(input: CheckInput): Problem[] {
   const names = (entries: typeof list) => entries.map((entry) => entry.person.name);
 
   if (!list.length) add('nobody', 'bad', 'setup', `Nobody is deployed on this PO in ${monthLabel(month)}`);
-  if (list.length && !input.fetched.attendance) add('no-attendance', 'bad', 'people', 'Attendance has not been fetched from greytHR yet');
-  if (list.length && !input.fetched.pay && list.some((entry) => entry.person.wageType === 'monthly')) add('no-pay-fetch', 'warn', 'people', 'Pay has not been fetched from greytHR yet: monthly staff are worked out from the salary on their deployment');
+  const waiting = { attendance: !input.fetched.attendance && input.fromGreythr.attendance.size > 0, pay: !input.fetched.pay && list.some((entry) => entry.person.wageType === 'monthly' && input.fromGreythr.pay.has(entry.person.employeeId)) };
+  if (waiting.attendance) add('no-attendance', 'bad', 'attendance', 'Attendance has not been fetched from greytHR yet');
+  if (waiting.pay) add('no-pay-fetch', 'warn', 'people', 'Pay has not been fetched from greytHR yet: monthly staff are worked out from the salary on their deployment');
 
-  if (input.fetched.attendance) {
-    const unmarked = list.filter((entry) => entry.pay.codes.some((code, index) => !code && input.windows[entry.person.employeeId]?.[index] && `${month}-${String(index + 1).padStart(2, '0')}` <= input.today));
-    if (unmarked.length) add('unmarked', 'bad', 'people', `${people(unmarked.length, 'person has', 'people have')} days with no attendance marked`, names(unmarked));
-  }
+  // Before the fetch, everyone greytHR marks is one problem already.
+  const unmarked = list.filter((entry) => (input.fetched.attendance || !input.fromGreythr.attendance.has(entry.person.employeeId))
+    && entry.pay.codes.some((code, index) => !code && input.windows[entry.person.employeeId]?.[index] && `${month}-${String(index + 1).padStart(2, '0')}` <= input.today));
+  if (unmarked.length) add('unmarked', 'bad', 'attendance', `${people(unmarked.length, 'person has', 'people have')} days with no attendance marked`, names(unmarked));
   if (input.unknownCodes.length) add('codes', 'bad', 'settings', `greytHR attendance codes nobody has matched: ${input.unknownCodes.join(', ')}`);
 
   const unpaid = worked.filter((entry) => entry.pay.gross === 0);
@@ -59,6 +62,8 @@ export function packProblems(input: CheckInput): Problem[] {
   if (noSkill.length) add('skill', 'warn', 'setup', `${people(noSkill.length, 'person who worked has', 'people who worked have')} no skill category, so ${noSkill.length === 1 ? 'is' : 'are'} missing from the equal remuneration register`, names(noSkill));
   const noRate = worked.filter((entry) => entry.person.wageType === 'daily' && entry.person.skill && !entry.pay.rate);
   if (noRate.length) add('rate', 'bad', 'setup', `No minimum wage is set for ${monthLabel(month)}`, names(noRate));
+  const under = worked.filter(({ person }) => person.wageType === 'daily' && person.skill && person.dayRate && person.dayRate < prep.config.rates[person.skill]);
+  if (under.length) add('under-minimum', 'bad', 'setup', `${people(under.length, "person's daily wage is", "people's daily wages are")} below the minimum wage for their skill`, names(under));
   const missing = worked.map((entry) => ({ entry, fields: NEEDED_PERSON_FIELDS.filter((field) => !entry.person[field]) })).filter(({ fields }) => fields.length);
   if (missing.length) {
     const fields = NEEDED_PERSON_FIELDS.filter((field) => missing.some((row) => row.fields.includes(field))).map((field) => PERSON_LABEL[field]);

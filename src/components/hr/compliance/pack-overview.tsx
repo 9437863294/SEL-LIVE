@@ -16,7 +16,7 @@ import { dateTime } from './kit';
 import type { PackProps } from './pack';
 import { ChallanDialog, type ReadChallan } from './pack-remittance';
 
-const GO_LABEL: Record<PackTab, string> = { overview: 'Checklist', people: 'People', incidents: 'Incidents', remittance: 'Remittance', setup: 'Purchase order', settings: 'Settings' };
+const GO_LABEL: Record<PackTab, string> = { overview: 'Checklist', people: 'People', attendance: 'Attendance', incidents: 'Incidents', remittance: 'Remittance', setup: 'Purchase order', settings: 'Settings' };
 type Item = PackView['pack']['items'][number] & { id: string };
 
 export function PackOverview(props: PackProps) {

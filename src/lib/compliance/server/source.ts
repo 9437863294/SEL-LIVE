@@ -13,7 +13,7 @@ import { fetchMuster, fetchSalaryStatement, isGreytHRConfigured } from '@/lib/gr
 import { buildSwipeMonth, swipeDocId, swipeMonthRange, type EmployeeSwipeMonth } from '@/lib/greythr';
 import { rawDays } from '../attendance';
 import { payItemKey, type PayLine } from '../pay';
-import { packId, type Deployment } from '../types';
+import { isLabourId, packId, type Deployment } from '../types';
 import { clean, col, db, type ComplianceContext } from './context';
 import { rememberSeen } from './setup';
 
@@ -85,8 +85,9 @@ async function readPay(context: ComplianceContext, month: string, deployments: r
 
 export interface RefreshResult { attendance: { people: number; from: AttendanceCopy['from'] | null; problem: string | null }; pay: { people: number; problem: string | null } }
 
-/** Fetch both; whichever fails leaves the pack's previous copy in place. */
-export async function refreshCopies(context: ComplianceContext, orderId: string, month: string, deployments: readonly Deployment[]): Promise<RefreshResult> {
+/** Fetch both, for the employees: greytHR has no labourers. Whichever fails leaves the pack's previous copy in place. */
+export async function refreshCopies(context: ComplianceContext, orderId: string, month: string, everyone: readonly Deployment[]): Promise<RefreshResult> {
+  const deployments = everyone.filter((entry) => !isLabourId(entry.employeeId));
   const employeeIds = [...new Set(deployments.map((entry) => entry.employeeId))];
   // One after the other: greytHR has no published rate limit, so the app never sends it two at once.
   const attendance = await readAttendance(context, month, employeeIds);

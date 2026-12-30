@@ -13,7 +13,7 @@ export const COMPLIANCE_COLLECTIONS = {
   /** POs SEL holds from a principal employer. Not `purchaseOrders`, which are SEL's orders to vendors. */
   orders: 'compliancePurchaseOrders',
   deployments: 'complianceDeployments',
-  /** What the registers print about a person that greytHR does not hold, or holds wrongly. */
+  /** What the registers print about a person that greytHR does not hold, or holds wrongly; and the labourers added here. */
   people: 'compliancePeople',
   packs: 'compliancePacks',
   files: 'complianceFiles',
@@ -137,7 +137,7 @@ export type SalaryPart = (typeof SALARY_PARTS)[number];
 
 export interface Deployment extends Stamped {
   orderId: string;
-  /** The `employees` document id, which is greytHR's employee id. */
+  /** The `employees` document id, which is greytHR's employee id; or a labourer's own id (`isLabourId`). */
   employeeId: string;
   employeeNo: string;
   employeeName: string;
@@ -153,11 +153,22 @@ export interface Deployment extends Stamped {
   esi: 'auto' | 'always' | 'never';
   /** `greythr`: the month's payslip when greytHR has one. `rules`: always worked out here. */
   paySource: 'greythr' | 'rules';
+  /** `manual`: marked day by day in the month's pack. Always so for a labourer. Absent on older records: greytHR. */
+  attendance?: 'greythr' | 'manual';
   /** Full-month salary, for a month greytHR has no payslip for. */
   salary: Record<SalaryPart, number>;
   /** Daily-wage: the usual monthly other allowance; a month can type over it. */
   otherAllowance: number;
+  /** Daily-wage: this person's own wage per day; 0 or absent uses the PO's minimum wage for the skill. */
+  dayRate?: number;
 }
+
+/** A person who works on a PO and is not in greytHR: added here, with attendance and pay kept here too. */
+export interface LabourProfile { name: string; labourNo: string; designation: string }
+/** Labourers' ids carry a prefix, so one can never be taken for a greytHR employee id. */
+export const LABOUR_ID_PREFIX = 'lab-';
+export const isLabourId = (id: string) => id.startsWith(LABOUR_ID_PREFIX);
+export const markedByHand = (entry: Pick<Deployment, 'employeeId' | 'attendance'>) => isLabourId(entry.employeeId) || entry.attendance === 'manual';
 
 /** What the registers print about a person. Every one of these can be typed here over greytHR's value. */
 export const PERSON_FIELDS = [
@@ -175,6 +186,8 @@ export const NEEDED_PERSON_FIELDS: readonly PersonField[] = ['father', 'dob', 'd
 
 export interface CompliancePerson extends Stamped {
   fields: Partial<Record<PersonField, string>>;
+  /** Only for a labourer: there is no employee record to take these from. */
+  labour?: LabourProfile;
 }
 
 /* ── the month ── */
@@ -239,6 +252,8 @@ export interface CompliancePack extends Stamped {
   remit: Partial<Record<Head, RemitEntry>>;
   bank: Record<string, BankEntry>;
   people: Record<string, PersonMonth>;
+  /** Attendance marked by hand: employee id → one register code per day, '' where nothing is marked. */
+  marks?: Record<string, string[]>;
   totals: PackTotals | null;
   generatedAt: string | null;
   submission: { date: string; reference: string; remarks: string; at: string; byName: string } | null;

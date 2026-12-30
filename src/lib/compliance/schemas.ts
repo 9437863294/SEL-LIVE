@@ -4,7 +4,7 @@
  */
 
 import { z } from 'zod';
-import { DAY_CODES } from './attendance.ts';
+import { DAY_CODES, isDayMark } from './attendance.ts';
 import { isIsoDate, isMonth } from './dates.ts';
 import { PAY_COLUMNS, type PayColumn } from './pay.ts';
 import { HEADS, PERSON_FIELDS, REGISTER_KEYS, SALARY_PARTS, SKILLS } from './types.ts';
@@ -92,8 +92,10 @@ const deploymentFields = z.object({
   pf: z.boolean(),
   esi: z.enum(['auto', 'always', 'never']),
   paySource: z.enum(['greythr', 'rules']),
+  attendance: z.enum(['greythr', 'manual']),
   salary: salarySchema,
   otherAllowance: money('Other allowance'),
+  dayRate: money('Daily wage', 100_000),
 }).strict();
 export const deploymentPatchSchema = deploymentFields.partial().refine((value) => !value.from || !value.to || value.to >= value.from, { message: 'The last day is before the first day.', path: ['to'] });
 /** Several people at once, on the same terms. */
@@ -115,6 +117,19 @@ const personValue: Record<string, z.ZodType<string>> = {
 /** Only what is sent changes; '' goes back to greytHR's value. */
 export const personSchema = z.object(Object.fromEntries(PERSON_FIELDS.map((field) => [field, (personValue[field] ?? text(field, 120)).optional()])) as Record<(typeof PERSON_FIELDS)[number], z.ZodOptional<z.ZodType<string>>>).strict();
 
+/** A labourer: somebody who is not in greytHR. An empty number is given the next free one. */
+export const labourProfileSchema = z.object({ name: needed('Name', 120), labourNo: text('Labour number', 40), designation: text('Designation', 120) }).strict();
+export const personPatchSchema = personSchema.extend({ labour: labourProfileSchema.optional() }).strict();
+export const labourSchema = z.object({
+  labour: labourProfileSchema,
+  details: personSchema,
+  // Their pay comes from nowhere but here, so it has to be worked out from something.
+  terms: deploymentFields.omit({ to: true, serial: true, paySource: true, attendance: true }).strict().superRefine((terms, context) => {
+    if (terms.wageType === 'daily' && !terms.dayRate && !terms.skill) context.addIssue({ code: 'custom', path: ['skill'], message: 'Choose a skill category, or enter a daily wage.' });
+    if (terms.wageType === 'monthly' && !terms.salary.basic) context.addIssue({ code: 'custom', path: ['salary', 'basic'], message: 'Enter the monthly basic salary.' });
+  }),
+}).strict();
+
 /* ── the month ── */
 
 export const incidentSchemas = {
@@ -135,6 +150,7 @@ const typedAmount = z.number().finite().min(0, 'An amount cannot be negative.').
 export const packActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('refresh') }).strict(),
   z.object({ action: z.literal('people'), people: z.array(z.object({ employeeId: id, paidDays: z.number().min(0, 'Paid days cannot be negative.').max(31, 'Paid days cannot be more than 31.').multipleOf(0.5, 'Paid days go in halves.').nullable(), otherAllow: typedAmount }).strict()).min(1).max(500) }).strict(),
+  z.object({ action: z.literal('attendance'), rows: z.array(z.object({ employeeId: id, codes: z.array(z.string().max(8).refine(isDayMark, 'That attendance code is not valid.')).min(28).max(31) }).strict()).min(1).max(500) }).strict(),
   z.object({ action: z.literal('add-incident'), kind: z.enum(['ot', 'fines', 'accidents', 'compoff']), entry: z.record(z.unknown()) }).strict(),
   z.object({ action: z.literal('edit-incident'), kind: z.enum(['ot', 'fines', 'accidents', 'compoff']), entryId: id, entry: z.record(z.unknown()) }).strict(),
   z.object({ action: z.literal('remove-incident'), kind: z.enum(['ot', 'fines', 'accidents', 'compoff']), entryId: id }).strict(),

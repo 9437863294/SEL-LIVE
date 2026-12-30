@@ -8,10 +8,10 @@ import { DEFAULT_ATTENDANCE_MAP, type DayCode } from '../attendance';
 import { touchesMonth } from '../dates';
 import { DEFAULT_DUE_DAY, DEFAULT_RULES, defaultProfile, REGISTERS } from '../defaults';
 import type { PayColumn } from '../pay';
-import { deploymentPatchSchema, deploySchema, orderPatchSchema, orderSchema, principalSchema, settingsSchema } from '../schemas';
-import { isLocked, type ComplianceOrder, type CompliancePack, type Deployment, type HistoryEntry, type Principal } from '../types';
+import { deploymentPatchSchema, deploySchema, labourSchema, orderPatchSchema, orderSchema, principalSchema, settingsSchema } from '../schemas';
+import { isLabourId, isLocked, LABOUR_ID_PREFIX, type ComplianceOrder, type CompliancePack, type CompliancePerson, type Deployment, type HistoryEntry, type Principal } from '../types';
 import { clean, col, ComplianceError, db, historyEntry, logAfter, need, note, parse, record, records, stampEdit, stampNew, type ComplianceContext } from './context';
-import { peopleFacts } from './people';
+import { labourNoFor, peopleFacts } from './people';
 
 /* ── settings ── */
 
@@ -135,7 +135,7 @@ export async function orderDetail(context: ComplianceContext, id: string) {
   const facts = await peopleFacts(context, deployments.map((entry) => entry.employeeId));
   return {
     order,
-    deployments: deployments.map((entry) => { const person = facts.get(entry.employeeId); return { ...entry, employeeName: person?.name || entry.employeeName, designation: person?.designation ?? '', inMirror: Boolean(person) }; }),
+    deployments: deployments.map((entry) => { const person = facts.get(entry.employeeId); return { ...entry, employeeName: person?.name || entry.employeeName, designation: person?.designation ?? '', inMirror: Boolean(person), labour: isLabourId(entry.employeeId) }; }),
     history: history.filter((entry) => !entry.packId),
   };
 }
@@ -155,7 +155,8 @@ export async function historyOf(context: ComplianceContext, field: 'orderId' | '
 export async function deploy(context: ComplianceContext, orderId: string, body: unknown) {
   need(context, 'setup');
   const input = parse(deploySchema, body);
-  const [order, existing, facts] = await Promise.all([record<ComplianceOrder>(context, 'orders', orderId, 'PO'), deploymentsOf(context, orderId), peopleFacts(context, input.employeeIds)]);
+  const [order, all, facts] = await Promise.all([record<ComplianceOrder>(context, 'orders', orderId, 'PO'), records<Deployment>(context, 'deployments'), peopleFacts(context, input.employeeIds)]);
+  const existing = all.filter((entry) => entry.orderId === orderId);
   if (order.endDate && input.from > order.endDate) throw new ComplianceError('That is after the PO ends.', 400, { from: 'After the PO ends.' });
   let serial = Math.max(0, ...existing.map((entry) => entry.serial));
   const batch = db().batch();
@@ -166,9 +167,12 @@ export async function deploy(context: ComplianceContext, orderId: string, body: 
     // Still deployed here on that date, or gone from the employee list.
     if (!person || existing.some((entry) => entry.employeeId === employeeId && (!entry.to || entry.to >= input.from))) { skipped.push(person?.name ?? employeeId); continue; }
     const ref = col('deployments').doc();
+    // A labourer's terms are kept nowhere but on their deployments, so the last one's come with them.
+    const last = person.labour ? all.filter((entry) => entry.employeeId === employeeId).sort((a, b) => a.from.localeCompare(b.from)).at(-1) : undefined;
     batch.set(ref, clean({
-      ...stampNew(context), id: ref.id, orderId, employeeId, employeeNo: person.employeeNo, employeeName: person.name, from: input.from, to: null, serial: (serial += 1), group: input.group, wageType: input.wageType, skill: input.skill,
-      pf: true, esi: 'auto', paySource: input.wageType === 'daily' ? 'rules' : 'greythr', salary: { basic: 0, da: 0, hra: 0, conv: 0, spl: 0 }, otherAllowance: 0,
+      ...stampNew(context), id: ref.id, orderId, employeeId, employeeNo: person.employeeNo, employeeName: person.name, from: input.from, to: null, serial: (serial += 1), group: last?.group ?? input.group, wageType: last?.wageType ?? input.wageType, skill: last?.skill || input.skill,
+      pf: last?.pf ?? true, esi: last?.esi ?? 'auto', paySource: person.labour || input.wageType === 'daily' ? 'rules' : 'greythr', attendance: person.labour ? 'manual' : 'greythr',
+      salary: last?.salary ?? { basic: 0, da: 0, hra: 0, conv: 0, spl: 0 }, otherAllowance: last?.otherAllowance ?? 0, dayRate: last?.dayRate ?? 0,
     } satisfies Deployment));
     added.push(person.name);
   }
@@ -180,11 +184,33 @@ export async function deploy(context: ComplianceContext, orderId: string, body: 
   return { added: added.length, skipped };
 }
 
+/** Somebody who is not in greytHR: their record and their place on the PO, saved together or not at all. */
+export async function addLabour(context: ComplianceContext, orderId: string, body: unknown) {
+  need(context, 'setup');
+  const input = parse(labourSchema, body);
+  const [order, existing] = await Promise.all([record<ComplianceOrder>(context, 'orders', orderId, 'PO'), deploymentsOf(context, orderId)]);
+  if (order.endDate && input.terms.from > order.endDate) throw new ComplianceError('That is after the PO ends.', 400, { 'terms.from': 'After the PO ends.' });
+  const person = col('people').doc(`${LABOUR_ID_PREFIX}${col('people').doc().id}`);
+  const place = col('deployments').doc();
+  const fields = Object.fromEntries(Object.entries(input.details).filter(([, value]) => value)) as CompliancePerson['fields'];
+  const labourNo = await db().runTransaction(async (tx) => {
+    const number = await labourNoFor(tx, context, person.id, input.labour.labourNo, fields.aadhaar);
+    tx.set(person, clean({ ...stampNew(context), id: person.id, fields, labour: { ...input.labour, labourNo: number } } satisfies CompliancePerson));
+    tx.set(place, clean({
+      ...stampNew(context), ...input.terms, id: place.id, orderId, employeeId: person.id, employeeNo: number, employeeName: input.labour.name, to: null, serial: Math.max(0, ...existing.map((entry) => entry.serial)) + 1, paySource: 'rules', attendance: 'manual',
+    } satisfies Deployment));
+    tx.set(col('history').doc(), historyEntry(context, { orderId, packId: null, month: null, action: 'Added labour', detail: `${input.labour.name}, ${number}` }));
+    return number;
+  });
+  logAfter(context, 'Added labour', orderId, order.shortName, { labourNo });
+  return { employeeId: person.id, deploymentId: place.id, labourNo };
+}
+
 export async function saveDeployment(context: ComplianceContext, id: string, body: unknown) {
   need(context, 'setup');
   const input = parse(deploymentPatchSchema, body);
   const before = await record<Deployment>(context, 'deployments', id, 'deployment');
-  const next: Deployment = { ...before, ...input, ...stampEdit(context) };
+  const next: Deployment = { ...before, ...input, ...stampEdit(context), ...(isLabourId(before.employeeId) ? { paySource: 'rules', attendance: 'manual' } : {}) };
   if (next.to && next.to < next.from) throw new ComplianceError('The last day is before the first day.', 400, { to: 'Before the first day.' });
   const others = (await deploymentsOf(context, before.orderId)).filter((entry) => entry.id !== id && entry.employeeId === before.employeeId);
   if (others.some((entry) => entry.from <= (next.to ?? '9999') && next.from <= (entry.to ?? '9999'))) throw new ComplianceError(`${before.employeeName} is already on this PO in those dates.`, 409, { from: 'Overlaps another period on this PO.' });
@@ -200,7 +226,12 @@ export async function removeDeployment(context: ComplianceContext, id: string) {
   const before = await record<Deployment>(context, 'deployments', id, 'deployment');
   const packs = (await records<CompliancePack>(context, 'packs')).filter((pack) => pack.orderId === before.orderId && isLocked(pack.status) && touchesMonth(before, pack.month));
   if (packs.length) throw new ComplianceError(`${before.employeeName} is in a submitted pack, so give this deployment a last day instead.`, 409);
-  await col('deployments').doc(id).delete();
+  const batch = db().batch();
+  batch.delete(col('deployments').doc(id));
+  // Added by mistake and on no other PO: the identity numbers typed for them go too.
+  const elsewhere = isLabourId(before.employeeId) && (await records<Deployment>(context, 'deployments')).some((entry) => entry.id !== id && entry.employeeId === before.employeeId);
+  if (isLabourId(before.employeeId) && !elsewhere) batch.delete(col('people').doc(before.employeeId));
+  await batch.commit();
   await note(context, { orderId: before.orderId, packId: null, month: null, action: 'Removed deployment', detail: before.employeeName }, before.employeeName);
   return { ok: true };
 }

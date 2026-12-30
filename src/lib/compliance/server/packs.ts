@@ -10,13 +10,13 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { dayCodes, halves, monthShare, windowDays } from '../attendance';
 import { BLOCKING, checklistProgress, packProblems, type Problem, type Progress } from '../checks';
-import { daysBetween, dmy, dueDate, firstDay, lastDay, monthLabel, pad, touchesMonth } from '../dates';
+import { daysBetween, daysIn, dmy, dueDate, firstDay, lastDay, monthLabel, pad, touchesMonth } from '../dates';
 import { rateFor } from '../defaults';
 import { prepare, r2, type Prepared, type RegisterInput, type RegisterPerson, type RegisterRow } from '../engine';
 import { readPayslip } from '../pay';
 import { incidentSchemas, monthSchema, packActionSchema, type PackAction } from '../schemas';
 import {
-  isLocked, NEEDED_PERSON_FIELDS, packId, parsePackId, type AccidentEntry, type ComplianceOrder, type CompliancePack, type CompOffEntry, type Deployment, type FineEntry, type IncidentKind, type OvertimeEntry,
+  isLabourId, isLocked, markedByHand, NEEDED_PERSON_FIELDS, packId, parsePackId, type AccidentEntry, type ComplianceOrder, type CompliancePack, type CompOffEntry, type Deployment, type FineEntry, type IncidentKind, type OvertimeEntry,
   type PackItem, type PackStatus, type Principal, type ProfileItem, type RegisterKey,
 } from '../types';
 import { readChallan } from './challan';
@@ -33,7 +33,7 @@ const NO_ITEM: PackItem = { files: [], fingerprint: null };
 function blankPack(context: ComplianceContext, orderId: string, month: string): CompliancePack {
   return {
     ...stampNew(context), id: packId(orderId, month), orderId, month, status: 'draft', items: {}, incidents: { ot: [], fines: [], accidents: [], compoff: [] },
-    remit: {}, bank: {}, people: {}, totals: null, generatedAt: null, submission: null, verification: null,
+    remit: {}, bank: {}, people: {}, marks: {}, totals: null, generatedAt: null, submission: null, verification: null,
   };
 }
 
@@ -64,6 +64,10 @@ export interface Assembled {
   status: PackStatus;
   /** Deployed on the PO this month, for the person rows. */
   deployments: Deployment[];
+  /** By person: the days of the month they are on this PO. */
+  windows: Record<string, boolean[]>;
+  /** Whose attendance is marked here rather than fetched. */
+  byHand: ReadonlySet<string>;
   fetched: { attendance: Pick<AttendanceCopy, 'at' | 'from' | 'byName'> | null; pay: Pick<PayCopy, 'at' | 'byName'> | null };
 }
 
@@ -104,7 +108,7 @@ export async function assemble(context: ComplianceContext, order: ComplianceOrde
     if (!frozen) throw new ComplianceError('The submitted figures of this month are missing. Reopen it to work on it again.', 500);
     return {
       order, month, pack, profile: frozen.profile, shortName: frozen.shortName, input: frozen.input, prep: prepare(frozen.input), outdated: [], problems: [], progress: checklistProgress(frozen.profile, pack.items, []),
-      status: pack.status, deployments: [], fetched: { attendance: null, pay: null },
+      status: pack.status, deployments: [], windows: {}, byHand: new Set(), fetched: { attendance: null, pay: null },
     };
   }
 
@@ -125,23 +129,30 @@ export async function assemble(context: ComplianceContext, order: ComplianceOrde
   const windows: Record<string, boolean[]> = {};
   const doubled: Array<{ name: string; days: string[]; order: string }> = [];
   const people: RegisterInput['people'] = [];
+  const byHand = new Set<string>();
 
-  // Someone who left the PO and came back has two deployments: one row, on the terms of the later one.
-  const byEmployee = new Map<string, Deployment[]>();
-  for (const entry of here) byEmployee.set(entry.employeeId, [...(byEmployee.get(entry.employeeId) ?? []), entry]);
+  const byEmployee = periodsByPerson(here);
+  const others = all.filter((entry) => entry.orderId !== order.id && byEmployee.has(entry.employeeId) && touchesMonth(entry, month));
+  // What was marked by hand under another PO is in that PO's own pack.
+  const marksElsewhere = new Map(await Promise.all([...new Set(others.filter(markedByHand).map((entry) => entry.orderId))].map(async (orderId) =>
+    [orderId, ((await col('packs').doc(packId(orderId, month)).get()).data() as CompliancePack | undefined)?.marks ?? {}] as const)));
+  const blank = Array.from({ length: daysIn(month) }, () => '');
   for (const [employeeId, periods] of byEmployee) {
-    const terms = [...periods].sort((a, b) => a.from.localeCompare(b.from)).at(-1)!;
+    const terms = termsOf(periods);
     const person = facts.get(employeeId);
     const name = person?.name || terms.employeeName;
-    const window = periods.map((entry) => windowDays(month, entry)).reduce((all, days) => all.map((inside, index) => inside || days[index]));
+    const window = windowOf(month, periods);
     windows[employeeId] = window;
-    const read = dayCodes(attendance?.days[employeeId] ?? window.map(() => ''), settings.attendance);
-    read.unknown.forEach((code) => unknownCodes.add(code));
+    const fetched = dayCodes(attendance?.days[employeeId] ?? blank, settings.attendance);
+    if (markedByHand(terms)) byHand.add(employeeId);
+    else fetched.unknown.forEach((code) => unknownCodes.add(code));
+    const codes = markedByHand(terms) ? pack.marks?.[employeeId] ?? blank : fetched.codes;
 
-    for (const other of all) {
-      if (other.employeeId !== employeeId || other.orderId === order.id || !touchesMonth(other, month)) continue;
-      const theirs = windowDays(month, other);
-      const days = read.codes.flatMap((code, index) => (window[index] && theirs[index] && halves(code).includes('P') ? [`${pad(index + 1)}-${month.slice(5)}`] : []));
+    const elsewhere = others.filter((entry) => entry.employeeId === employeeId).map((entry) => ({ entry, window: windowDays(month, entry), codes: markedByHand(entry) ? marksElsewhere.get(entry.orderId)?.[employeeId] ?? blank : fetched.codes }));
+    // The person's whole month, wherever each day was marked: what a payslip is shared by.
+    const wholeMonth = codes.map((code, index) => (window[index] ? code : elsewhere.find((other) => other.window[index])?.codes[index] ?? fetched.codes[index]));
+    for (const { entry: other, window: theirs, codes: theirCodes } of elsewhere) {
+      const days = codes.flatMap((code, index) => (window[index] && theirs[index] && halves(code).includes('P') && halves(theirCodes[index]).includes('P') ? [`${pad(index + 1)}-${month.slice(5)}`] : []));
       const label = orders.find((entry) => entry.id === other.orderId);
       if (days.length && label) doubled.push({ name, days, order: orderLabel(label) });
     }
@@ -149,7 +160,7 @@ export async function assemble(context: ComplianceContext, order: ComplianceOrde
     let actual: RegisterRow['actual'] = null;
     const lines = terms.paySource === 'greythr' ? pay?.lines[employeeId] : undefined;
     if (lines?.length) {
-      const slip = readPayslip(lines, settings.payItems, monthShare(read.codes, window));
+      const slip = readPayslip(lines, settings.payItems, monthShare(wholeMonth, window));
       actual = slip.pay;
       slip.unplaced.forEach((item) => unplacedPay.add(item));
       const earned = Object.values(slip.pay.e).reduce((total, value) => total + value, 0) + slip.pay.bonus + slip.pay.leaveEnc;
@@ -161,10 +172,10 @@ export async function assemble(context: ComplianceContext, order: ComplianceOrde
     people.push({
       person: {
         employeeId, empId: person?.employeeNo || terms.employeeNo, name, designation: person?.designation ?? '', ...(person?.value ?? BLANK_FIELDS),
-        serial: terms.serial, group: terms.group, wageType: terms.wageType, skill: terms.skill, pf: terms.pf, esi: terms.esi, salary: terms.salary,
+        serial: terms.serial, group: terms.group, wageType: terms.wageType, skill: terms.skill, pf: terms.pf, esi: terms.esi, salary: terms.salary, dayRate: terms.dayRate ?? 0,
       } satisfies RegisterPerson,
       row: {
-        codes: read.codes.map((code, index) => (window[index] ? code : '')), paidDays: typed?.paidDays ?? null, otherAllow: typed?.otherAllow ?? terms.otherAllowance,
+        codes: codes.map((code, index) => (window[index] ? code : '')), paidDays: typed?.paidDays ?? null, otherAllow: typed?.otherAllow ?? terms.otherAllowance,
         payDate: bank?.payDate ?? '', utr: bank?.utr ?? '', actual,
       },
     });
@@ -183,27 +194,41 @@ export async function assemble(context: ComplianceContext, order: ComplianceOrde
   const outdated = outdatedItems(order.profile, pack.items, input, order.shortName);
   const problems = packProblems({
     prep, profile: order.profile, items: pack.items, outdated, fetched: { attendance: Boolean(attendance), pay: Boolean(pay) }, windows, doubled,
+    fromGreythr: { attendance: new Set([...byEmployee.keys()].filter((id) => !byHand.has(id))), pay: new Set([...byEmployee].filter(([, periods]) => termsOf(periods).paySource === 'greythr').map(([id]) => id)) },
     unplacedPay: [...unplacedPay].sort(), unknownCodes: [...unknownCodes].sort(), grossMismatch, today: context.today,
   });
   return {
-    order, month, pack, profile: order.profile, shortName: order.shortName, input, prep, outdated, problems, progress: checklistProgress(order.profile, pack.items, outdated), status: statusOf(pack, order.profile, outdated), deployments: here,
+    order, month, pack, profile: order.profile, shortName: order.shortName, input, prep, outdated, problems, progress: checklistProgress(order.profile, pack.items, outdated), status: statusOf(pack, order.profile, outdated), deployments: here, windows, byHand,
     fetched: { attendance: attendance ? { at: attendance.at, from: attendance.from, byName: attendance.byName } : null, pay: pay ? { at: pay.at, byName: pay.byName } : null },
   };
 }
+/** Someone who left the PO and came back has two deployments: one row, on the terms of the later one. */
+function periodsByPerson(deployments: readonly Deployment[]): Map<string, Deployment[]> {
+  const found = new Map<string, Deployment[]>();
+  for (const entry of deployments) found.set(entry.employeeId, [...(found.get(entry.employeeId) ?? []), entry]);
+  return found;
+}
+const termsOf = (periods: readonly Deployment[]) => [...periods].sort((a, b) => a.from.localeCompare(b.from)).at(-1)!;
+const windowOf = (month: string, periods: readonly Deployment[]) => periods.map((entry) => windowDays(month, entry)).reduce((all, days) => all.map((inside, index) => inside || days[index]));
 const BLANK_FIELDS = { father: '', sex: '', dob: '', doj: '', esiNo: '', uan: '', bamsId: '', aadhaar: '', caste: '', location: '', workType: '', village: '', policeStation: '', district: '', address: '' };
 
 /* ── what the screens get ── */
 
 export interface PersonRow {
-  id: string; empId: string; name: string; designation: string; group: 'employee' | 'labour'; wageType: 'monthly' | 'daily'; skill: string;
+  id: string; empId: string; name: string; designation: string;
+  /** Added here, not from greytHR. */
+  labour: boolean;
+  /** Attendance is marked here; `onOrder` says which days can be (empty once submitted). */
+  byHand: boolean; onOrder: boolean[];
+  group: 'employee' | 'labour'; wageType: 'monthly' | 'daily'; skill: string;
   codes: string[]; present: number; absent: number; weeklyOff: number; holiday: number; leave: number; paidAuto: number; paidDays: number; typedPaidDays: number | null; typedOtherAllow: number | null; otherAllow: number;
   rate: number | ''; e: Prepared['list'][number]['pay']['e']; d: Prepared['list'][number]['pay']['d']; gross: number; ded: number; bonus: number; leaveEnc: number; net: number; fromPayslip: boolean; missing: string[]; payDate: string; utr: string;
 }
 
 /** Identity numbers never leave the server with the pack: a row only says which details are missing. */
-function personRow({ person, row, pay }: Prepared['list'][number], pack: CompliancePack): PersonRow {
+function personRow({ person, row, pay }: Prepared['list'][number], { pack, windows, byHand }: Pick<Assembled, 'pack' | 'windows' | 'byHand'>): PersonRow {
   return {
-    id: person.employeeId, empId: person.empId, name: person.name, designation: person.designation, group: person.group, wageType: person.wageType, skill: person.skill,
+    id: person.employeeId, empId: person.empId, name: person.name, designation: person.designation, labour: isLabourId(person.employeeId), byHand: byHand.has(person.employeeId), onOrder: windows[person.employeeId] ?? [], group: person.group, wageType: person.wageType, skill: person.skill,
     codes: pay.codes, present: pay.count.P, absent: pay.count.A, weeklyOff: pay.count.WO, holiday: pay.count.H, leave: pay.count.L, paidAuto: pay.paidAuto, paidDays: pay.paidDays,
     typedPaidDays: pack.people[person.employeeId]?.paidDays ?? null, typedOtherAllow: pack.people[person.employeeId]?.otherAllow ?? null, otherAllow: row.otherAllow,
     rate: pay.rate, e: pay.e, d: pay.d, gross: pay.gross, ded: pay.ded, bonus: pay.bonus, leaveEnc: pay.leaveEnc, net: pay.net, fromPayslip: pay.fromPayslip,
@@ -229,7 +254,7 @@ export async function packView(context: ComplianceContext, id: string) {
     },
     order: { id: order.id, poNumber: order.poNumber, title: order.title, shortName: order.shortName, status: order.status },
     due, dueState: dueState(built.status, due, context.today, settings.dueSoonDays), daysLeft: daysBetween(context.today, due),
-    totals: built.prep.totals, remit: built.prep.remit, problems: built.problems, progress: built.progress, people: built.prep.list.map((entry) => personRow(entry, built.pack)), fetched: built.fetched, history,
+    totals: built.prep.totals, remit: built.prep.remit, problems: built.problems, progress: built.progress, people: built.prep.list.map((entry) => personRow(entry, built)), fetched: built.fetched, history,
   };
 }
 export type PackView = Awaited<ReturnType<typeof packView>>;
@@ -297,6 +322,7 @@ async function perform(context: ComplianceContext, order: ComplianceOrder, month
       // Refused here, before greytHR is asked, if the month is locked.
       const locked = (await col('packs').doc(packId(order.id, month)).get()).data() as CompliancePack | undefined;
       if (locked && isLocked(locked.status)) throw new ComplianceError('This month has been submitted, so its figures are locked. Reopen it first.', 409);
+      if (deployments.every((entry) => isLabourId(entry.employeeId))) throw new ComplianceError('Everyone here was added as labour, so there is nothing to fetch from greytHR. Mark their attendance in the Attendance tab.');
       const done = await refreshCopies(context, order.id, month, deployments);
       if (done.attendance.people || done.pay.people) await change(() => ({ action: 'Fetched from greytHR', detail: `attendance of ${done.attendance.people}, pay of ${done.pay.people}` }));
       return done;
@@ -310,6 +336,26 @@ async function perform(context: ComplianceContext, order: ComplianceOrder, month
         }
         return { action: 'Typed over paid days or allowance', detail: `${input.people.length} ${input.people.length === 1 ? 'person' : 'people'}` };
       });
+    case 'attendance': {
+      need(context, 'edit');
+      const here = periodsByPerson((await deploymentsOf(context, order.id)).filter((entry) => touchesMonth(entry, month)));
+      const marks = input.rows.map(({ employeeId, codes }) => {
+        const periods = here.get(employeeId);
+        if (!periods) throw new ComplianceError('That person is not deployed on this PO in this month.', 400);
+        const { employeeName } = termsOf(periods);
+        if (!markedByHand(termsOf(periods))) throw new ComplianceError(`${employeeName}'s attendance comes from greytHR, so it cannot be marked here.`, 400);
+        if (codes.length !== daysIn(month)) throw new ComplianceError(`${monthLabel(month)} has ${daysIn(month)} days.`, 400);
+        const window = windowOf(month, periods);
+        const kept = codes.map((code, index) => (window[index] ? code : ''));
+        const early = kept.findIndex((code, index) => code && `${month}-${pad(index + 1)}` > context.today);
+        if (early >= 0) throw new ComplianceError(`${pad(early + 1)} ${monthLabel(month)} has not come yet, so ${employeeName} cannot be marked for it.`, 400);
+        return [employeeId, kept] as const;
+      });
+      return change((pack) => {
+        pack.marks = { ...pack.marks, ...Object.fromEntries(marks) };
+        return { action: 'Marked attendance', detail: `${marks.length} ${marks.length === 1 ? 'person' : 'people'}` };
+      });
+    }
     case 'add-incident':
     case 'edit-incident': {
       need(context, 'edit');

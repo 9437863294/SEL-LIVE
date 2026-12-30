@@ -15,6 +15,7 @@ import { StatusBadge } from '@/components/shared/status-badge';
 import { useToast } from '@/hooks/use-toast';
 import type { StatusTone } from '@/lib/status-tone';
 import { cn } from '@/lib/utils';
+import { DAY_CODE_LABEL, MARK_LABEL, type DayCode } from '@/lib/compliance/attendance';
 import { addMonths, dmy, monthLabel } from '@/lib/compliance/dates';
 import { PACK_STATUS_LABEL, type PackStatus } from '@/lib/compliance/types';
 import type { DueState } from '@/lib/compliance/server/packs';
@@ -28,6 +29,9 @@ export const thisMonth = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asi
 export const COMPLIANCE_EYEBROW = 'PEOPLE & CULTURE · COMPLIANCE';
 /** The banner stays light in dark mode, but its white buttons inherit the page's text colour. */
 export const BANNER_INK = 'dark:text-[#252943]';
+
+/** For a long dialog: keeps its pickers' hidden inputs inside the scrolling body, or the dialog itself scrolls and loses its heading. */
+export const BODY = 'relative';
 
 /** A month from a list: a month box has no picker in Firefox or Safari, and moves the page on at every key typed. */
 export function MonthPicker({ value, onChange }: { value: string; onChange: (month: string) => void }) {
@@ -130,7 +134,7 @@ export function useOwnFields(fields: Record<string, string>): Record<string, str
 
 /** What a failure is called, by the first word of the change's name. */
 const FAILED: Record<string, string> = {
-  refresh: 'Could not fetch from greytHR', generate: 'Could not generate', zip: 'Could not download', file: 'Could not download', upload: 'Could not attach the file', read: 'Could not read the challan',
+  refresh: 'Could not fetch from greytHR', another: 'Could not add', generate: 'Could not generate', zip: 'Could not download', file: 'Could not download', upload: 'Could not attach the file', read: 'Could not read the challan',
   remove: 'Could not remove', aadhaar: 'Could not show the Aadhaar number', submit: 'Could not mark submitted', verify: 'Could not mark verified', reopen: 'Could not reopen',
 };
 
@@ -163,10 +167,11 @@ export function useAction() {
   return { busy, run, fields };
 }
 
-export function DialogActions({ onCancel, busy, disabled = false, label, icon }: { onCancel: () => void; busy: boolean; disabled?: boolean; label: string; icon?: ReactNode }) {
+export function DialogActions({ onCancel, busy, disabled = false, label, icon, between }: { onCancel: () => void; busy: boolean; disabled?: boolean; label: string; icon?: ReactNode; /** Another button, after Cancel. */ between?: ReactNode }) {
   return (
     <>
       <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>Cancel</Button>
+      {between}
       <Button type="submit" className={cn('gap-2', HR_DIALOG_PRIMARY)} disabled={busy || disabled}>
         {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : icon} {label}
       </Button>
@@ -179,6 +184,12 @@ export function DialogActions({ onCancel, busy, disabled = false, label, icon }:
 export const day = (iso: string | null | undefined) => dmy(iso) || '—';
 export const dateTime = (iso: string) => new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
 export const count = (value: number, one: string, many = `${one}s`) => `${value} ${value === 1 ? one : many}`;
+
+/** The registers' day codes, in the same colours wherever they are shown. */
+export const CODE_LOOK: Record<string, string> = {
+  P: 'border-emerald-200 bg-emerald-50 text-emerald-800', A: 'border-rose-200 bg-rose-50 text-rose-800', WO: 'border-slate-200 bg-slate-100 text-slate-600', H: 'border-violet-200 bg-violet-50 text-violet-800', L: 'border-blue-200 bg-blue-50 text-blue-800',
+};
+export const codeTitle = (code: string) => (!code ? 'not marked' : MARK_LABEL[code as keyof typeof MARK_LABEL] ?? code.split('/').map((half) => DAY_CODE_LABEL[half as DayCode]).join(' and '));
 
 const STATUS_TONE: Record<PackStatus, StatusTone> = { draft: 'neutral', generated: 'info', submitted: 'progress', verified: 'success' };
 export const PackStatusBadge = ({ status }: { status: PackStatus }) => <StatusBadge tone={STATUS_TONE[status]}>{PACK_STATUS_LABEL[status]}</StatusBadge>;
