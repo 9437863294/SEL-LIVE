@@ -7,6 +7,8 @@ runConfig:
   maxInstances: 5
   minInstances: 1
   concurrency: 80
+  # Memory of each instance. Firebase gives 512 when this is not set. Above 4096 also needs cpu: 2.
+  memoryMiB: 2048
 
 env:
   # ── Public application URL (used in authentication emails) ──────────
