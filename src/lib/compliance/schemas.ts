@@ -150,7 +150,7 @@ const typedAmount = z.number().finite().min(0, 'An amount cannot be negative.').
 export const packActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('refresh') }).strict(),
   z.object({ action: z.literal('people'), people: z.array(z.object({ employeeId: id, paidDays: z.number().min(0, 'Paid days cannot be negative.').max(31, 'Paid days cannot be more than 31.').multipleOf(0.5, 'Paid days go in halves.').nullable(), otherAllow: typedAmount }).strict()).min(1).max(500) }).strict(),
-  z.object({ action: z.literal('attendance'), rows: z.array(z.object({ employeeId: id, codes: z.array(z.string().max(8).refine(isDayMark, 'That attendance code is not valid.')).min(28).max(31) }).strict()).min(1).max(500) }).strict(),
+  z.object({ action: z.literal('attendance'), rows: z.array(z.object({ employeeId: id, /** Day of the month → code, '' to clear: only the days that change. */ days: z.record(z.string().regex(/^([1-9]|[12]\d|3[01])$/, 'That day is not valid.'), z.string().max(8).refine(isDayMark, 'That attendance code is not valid.')) }).strict()).min(1).max(500) }).strict(),
   z.object({ action: z.literal('add-incident'), kind: z.enum(['ot', 'fines', 'accidents', 'compoff']), entry: z.record(z.unknown()) }).strict(),
   z.object({ action: z.literal('edit-incident'), kind: z.enum(['ot', 'fines', 'accidents', 'compoff']), entryId: id, entry: z.record(z.unknown()) }).strict(),
   z.object({ action: z.literal('remove-incident'), kind: z.enum(['ot', 'fines', 'accidents', 'compoff']), entryId: id }).strict(),

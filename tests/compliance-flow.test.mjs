@@ -314,14 +314,21 @@ test('labour: added here, attendance marked by hand, pay worked out, and in ever
   assert.deepEqual(view.people.map((row) => [row.name, row.byHand, row.onOrder.indexOf(true)]), [['Ravi Das', true, 2], ['Suna Naik', true, 2], ['Maya Sahu', true, 2]]);
 
   const month = Array.from({ length: 30 }, (_, at) => ((at + 1) % 7 === 0 ? 'WO' : 'P'));
-  const marks = (employeeId, codes = month) => ({ employeeId, codes });
+  const marks = (employeeId, codes = month, first = 3) => ({ employeeId, days: Object.fromEntries(codes.map((code, at) => [at + 1, code]).filter(([day]) => day >= first)) });
   const send = (rows, today = '2026-07-10', rights) => packAction(as(rights, today), june, { action: 'attendance', rows });
   await refuses(send([marks(ravi.employeeId)], undefined, { generate: true }), 403);
-  await refuses(send([marks(ravi.employeeId, month.slice(1))]), 400, /30 days/);
-  await refuses(send([marks(ravi.employeeId, ['X', ...month.slice(1)])]), 400, /not valid/);
+  await refuses(send([marks(ravi.employeeId, [...month, 'P'])]), 400, /30 days/);
+  await refuses(send([{ employeeId: ravi.employeeId, days: { 5: 'X' } }]), 400, /not valid/);
+  await refuses(send([{ employeeId: ravi.employeeId, days: { 0: 'P' } }]), 400, /not valid/);
+  await refuses(send([marks(ravi.employeeId, month, 1)]), 400, /not on this PO on 01 June/);
   await refuses(send([marks('102')]), 400, /not deployed/);
   await refuses(send([marks(ravi.employeeId)], '2026-06-20'), 400, /21 June 2026 has not come yet/);
   ({ view } = await send([marks(ravi.employeeId), marks(suna.employeeId), marks(maya.employeeId)]));
+  // Two people with the month open, each saving one day: both stay.
+  await send([{ employeeId: ravi.employeeId, days: { 10: 'A' } }]);
+  ({ view } = await send([{ employeeId: ravi.employeeId, days: { 11: 'HD' } }]));
+  assert.deepEqual(view.people[0].codes.slice(8, 12), ['P', 'A', 'HD', 'P']);
+  ({ view } = await send([{ employeeId: ravi.employeeId, days: { 10: 'P', 11: 'P' } }]));
   const [first, second, third] = view.people;
   assert.deepEqual(first.codes.slice(0, 4), ['', '', 'P', 'P'], 'days before joining stay empty');
   assert.equal(first.paidDays, 24);
@@ -340,13 +347,13 @@ test('labour: added here, attendance marked by hand, pay worked out, and in ever
   const other = (await orderDetail(as(), two)).deployments;
   assert.deepEqual([other[0].dayRate, other[0].wageType, other[0].skill, other[0].group, other[0].labour], [450, 'daily', 'Skilled', 'labour', true], 'on the terms they had');
   assert.ok(!(await packView(as(), june)).problems.some((entry) => entry.key.startsWith('double-')), 'not marked there yet');
-  await packAction(as(), `${two}_2026-06`, { action: 'attendance', rows: [marks(suna.employeeId)] });
+  await packAction(as(), `${two}_2026-06`, { action: 'attendance', rows: [marks(suna.employeeId, month, 25)] });
   assert.deepEqual((await packView(as(), june)).problems.find((entry) => entry.key.startsWith('double-')).names, ['25-06', '26-06', '27-06', '29-06', '30-06']);
 
   // An employee whose attendance is marked here, and who is paid by greytHR.
-  await refuses(packAction(as(), `${two}_2026-06`, { action: 'attendance', rows: [marks('104')] }), 400, /comes from greytHR/);
+  await refuses(packAction(as(), `${two}_2026-06`, { action: 'attendance', rows: [marks('104', month, 25)] }), 400, /comes from greytHR/);
   await saveDeployment(as(), other[1].id, { attendance: 'manual' });
-  view = (await packAction(as(), `${two}_2026-06`, { action: 'attendance', rows: [marks('104')] })).view;
+  view = (await packAction(as(), `${two}_2026-06`, { action: 'attendance', rows: [marks('104', month, 25)] })).view;
   assert.equal(view.people[1].present, 5);
   await saveDeployment(as(), other[0].id, { attendance: 'greythr', paySource: 'greythr' });
   assert.equal((await orderDetail(as(), two)).deployments[0].attendance, 'manual', 'a labourer is never waited for from greytHR');
@@ -374,6 +381,27 @@ test('labour: added here, attendance marked by hand, pay worked out, and in ever
   assert.equal(db.read('compliancePeople', mistake.employeeId), undefined);
   await removeDeployment(as(), other[0].id);
   assert.ok(db.read('compliancePeople', suna.employeeId), 'still on the first PO');
+});
+
+test('a payslip shared with a PO that is marked by hand waits for those days', async () => {
+  // Bina: greytHR attendance on the first PO to the 15th, marked by hand on the second from the 16th.
+  const second = (await orderDetail(as(), ids.po2)).deployments.find((entry) => entry.employeeId === '102');
+  const problem = (view) => view.problems.find((entry) => entry.key.startsWith('split-'));
+  assert.equal(problem(await packView(as(), pack())), undefined);
+  await saveDeployment(as(), second.id, { attendance: 'manual' });
+  let first = await packView(as(), pack());
+  assert.match(problem(first).text, /Bina Rao's payslip is shared with TPSODL 67890, where 15 days are not marked yet/);
+  await packAction(as(), pack(), { action: 'generate', items: null });
+  await refuses(packAction(as(), pack(), { action: 'submit', date: '2026-07-10', reference: '', remarks: '', accepted: true }), 409, /payslip is shared/);
+  // Absent for ten of the days: the shares follow what was marked, and still make up one payslip.
+  const days = Object.fromEntries(Array.from({ length: 15 }, (_, at) => [at + 16, at < 10 ? 'A' : 'P']));
+  const other = (await packAction(as(), `${ids.po2}_2026-06`, { action: 'attendance', rows: [{ employeeId: '102', days }] })).view;
+  first = await packView(as(), pack());
+  assert.equal(problem(first), undefined);
+  const gross = [first, other].map((view) => view.people.find((row) => row.id === '102').gross);
+  assert.equal(gross[0] + gross[1], 14000);
+  assert.equal(gross[0], 10500, '15 of the 20 paid days');
+  assert.equal(problem(other), undefined);
 });
 
 test('every path in the table is reachable, and no other', () => {

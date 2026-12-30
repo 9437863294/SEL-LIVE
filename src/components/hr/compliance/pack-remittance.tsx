@@ -2,7 +2,7 @@
 
 /** What was paid to PF, ESI and the rest, with their challans; and when each person was paid. */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ClipboardPaste, Landmark, Loader2, Pencil, ReceiptText, Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -88,7 +88,7 @@ export function ChallanDialog({ view, boot, busy, act, fields, head, reading, on
 type Payments = Record<string, { payDate: string; utr: string }>;
 const paymentsOf = (people: readonly PersonRow[]): Payments => Object.fromEntries(people.map((person) => [person.id, { payDate: person.payDate, utr: person.utr }]));
 
-function BankPayments({ view, boot, canEdit, busy, act }: PackProps) {
+function BankPayments({ view, boot, canEdit, busy, act, report }: PackProps) {
   const [draft, setDraft] = useState<Payments>({});
   const [date, setDate] = useState('');
   const [pasting, setPasting] = useState(false);
@@ -96,6 +96,8 @@ function BankPayments({ view, boot, canEdit, busy, act }: PackProps) {
   const shown = (id: string) => draft[id] ?? saved[id];
   const set = (id: string, part: Partial<Payments[string]>) => setDraft((now) => ({ ...now, [id]: { ...(now[id] ?? saved[id]), ...part } }));
   const changed = Object.entries(draft).filter(([id, value]) => saved[id] && (value.payDate !== saved[id].payDate || value.utr !== saved[id].utr));
+  const unsaved = canEdit ? changed.length : 0;
+  useEffect(() => report('payments', unsaved), [report, unsaved]);
   const paid = view.people.filter((person) => person.net > 0);
   const columns: Array<HrListColumn<PersonRow>> = [
     { header: 'Name', mobile: 'title', cell: (row) => <span className="font-medium text-slate-800">{row.name}</span> },

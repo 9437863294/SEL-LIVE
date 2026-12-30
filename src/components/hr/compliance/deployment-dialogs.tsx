@@ -152,6 +152,8 @@ export function DeploymentDialog({ order, deployment, rights, onClose, onSaved }
   const problems = { ...fields, ...invalid };
   const message = Object.values(invalid)[0] ?? details.message;
   const running = busy !== null || details.busy;
+  // Somebody greytHR pays has nothing to work out, unless a salary is kept here for a month without a payslip.
+  const paidHere = labour || draft.paySource === 'rules' || Boolean(value.salary.basic);
   const save = async () => {
     if (message) return;
     // The person first: if that is refused, the dialog stays with everything still in it.
@@ -161,7 +163,7 @@ export function DeploymentDialog({ order, deployment, rights, onClose, onSaved }
     <>
       <HrThemedDialog
         open onOpenChange={(open) => !open && onClose()} preventClose={running} size="xl" bodyClassName={BODY} eyebrow={COMPLIANCE_EYEBROW} title={deployment.employeeName} subtitle={[deployment.employeeNo, deployment.designation].filter(Boolean).join(' · ')}
-        onSubmit={save} message={message} messageTone="error" aside={<PayPreview key={pay.wageType} order={order} draft={pay} />}
+        onSubmit={save} message={message} messageTone="error" aside={paidHere ? <PayPreview key={pay.wageType} order={order} draft={pay} /> : undefined}
         actions={
           <>
             <Button type="button" variant="outline" className="gap-1.5 text-rose-700" disabled={running} onClick={() => setRemoving(true)}><Trash2 className="h-4 w-4" /> Remove</Button>

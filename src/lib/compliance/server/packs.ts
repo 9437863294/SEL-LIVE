@@ -9,7 +9,7 @@ import 'server-only';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { dayCodes, halves, monthShare, windowDays } from '../attendance';
-import { BLOCKING, checklistProgress, packProblems, type Problem, type Progress } from '../checks';
+import { checklistProgress, isBlocking, packProblems, type CheckInput, type Problem, type Progress } from '../checks';
 import { daysBetween, daysIn, dmy, dueDate, firstDay, lastDay, monthLabel, pad, touchesMonth } from '../dates';
 import { rateFor } from '../defaults';
 import { prepare, r2, type Prepared, type RegisterInput, type RegisterPerson, type RegisterRow } from '../engine';
@@ -126,6 +126,7 @@ export async function assemble(context: ComplianceContext, order: ComplianceOrde
   const unknownCodes = new Set<string>();
   const unplacedPay = new Set<string>();
   const grossMismatch: string[] = [];
+  const splitGaps: CheckInput['splitGaps'][number][] = [];
   const windows: Record<string, boolean[]> = {};
   const doubled: Array<{ name: string; days: string[]; order: string }> = [];
   const people: RegisterInput['people'] = [];
@@ -150,7 +151,7 @@ export async function assemble(context: ComplianceContext, order: ComplianceOrde
 
     const elsewhere = others.filter((entry) => entry.employeeId === employeeId).map((entry) => ({ entry, window: windowDays(month, entry), codes: markedByHand(entry) ? marksElsewhere.get(entry.orderId)?.[employeeId] ?? blank : fetched.codes }));
     // The person's whole month, wherever each day was marked: what a payslip is shared by.
-    const wholeMonth = codes.map((code, index) => (window[index] ? code : elsewhere.find((other) => other.window[index])?.codes[index] ?? fetched.codes[index]));
+    const wholeMonth = codes.map((code, index) => (window[index] ? code : elsewhere.find((other) => other.window[index])?.codes[index] || fetched.codes[index]));
     for (const { entry: other, window: theirs, codes: theirCodes } of elsewhere) {
       const days = codes.flatMap((code, index) => (window[index] && theirs[index] && halves(code).includes('P') && halves(theirCodes[index]).includes('P') ? [`${pad(index + 1)}-${month.slice(5)}`] : []));
       const label = orders.find((entry) => entry.id === other.orderId);
@@ -160,6 +161,13 @@ export async function assemble(context: ComplianceContext, order: ComplianceOrde
     let actual: RegisterRow['actual'] = null;
     const lines = terms.paySource === 'greythr' ? pay?.lines[employeeId] : undefined;
     if (lines?.length) {
+      // A day not marked yet on the other PO counts for nothing there, so this one would print more than its part.
+      for (const other of elsewhere) {
+        const byHandThere = markedByHand(other.entry);
+        const days = other.codes.filter((code, index) => !code && other.window[index] && !window[index] && `${month}-${pad(index + 1)}` <= context.today).length;
+        const label = orders.find((entry) => entry.id === other.entry.orderId);
+        if (days && label && (byHandThere || attendance)) splitGaps.push({ name, days, order: orderLabel(label), byHand: byHandThere });
+      }
       const slip = readPayslip(lines, settings.payItems, monthShare(wholeMonth, window));
       actual = slip.pay;
       slip.unplaced.forEach((item) => unplacedPay.add(item));
@@ -195,7 +203,7 @@ export async function assemble(context: ComplianceContext, order: ComplianceOrde
   const problems = packProblems({
     prep, profile: order.profile, items: pack.items, outdated, fetched: { attendance: Boolean(attendance), pay: Boolean(pay) }, windows, doubled,
     fromGreythr: { attendance: new Set([...byEmployee.keys()].filter((id) => !byHand.has(id))), pay: new Set([...byEmployee].filter(([, periods]) => termsOf(periods).paySource === 'greythr').map(([id]) => id)) },
-    unplacedPay: [...unplacedPay].sort(), unknownCodes: [...unknownCodes].sort(), grossMismatch, today: context.today,
+    unplacedPay: [...unplacedPay].sort(), unknownCodes: [...unknownCodes].sort(), grossMismatch, splitGaps, today: context.today,
   });
   return {
     order, month, pack, profile: order.profile, shortName: order.shortName, input, prep, outdated, problems, progress: checklistProgress(order.profile, pack.items, outdated), status: statusOf(pack, order.profile, outdated), deployments: here, windows, byHand,
@@ -339,20 +347,24 @@ async function perform(context: ComplianceContext, order: ComplianceOrder, month
     case 'attendance': {
       need(context, 'edit');
       const here = periodsByPerson((await deploymentsOf(context, order.id)).filter((entry) => touchesMonth(entry, month)));
-      const marks = input.rows.map(({ employeeId, codes }) => {
+      const marks = input.rows.map(({ employeeId, days }) => {
         const periods = here.get(employeeId);
         if (!periods) throw new ComplianceError('That person is not deployed on this PO in this month.', 400);
         const { employeeName } = termsOf(periods);
         if (!markedByHand(termsOf(periods))) throw new ComplianceError(`${employeeName}'s attendance comes from greytHR, so it cannot be marked here.`, 400);
-        if (codes.length !== daysIn(month)) throw new ComplianceError(`${monthLabel(month)} has ${daysIn(month)} days.`, 400);
         const window = windowOf(month, periods);
-        const kept = codes.map((code, index) => (window[index] ? code : ''));
-        const early = kept.findIndex((code, index) => code && `${month}-${pad(index + 1)}` > context.today);
-        if (early >= 0) throw new ComplianceError(`${pad(early + 1)} ${monthLabel(month)} has not come yet, so ${employeeName} cannot be marked for it.`, 400);
-        return [employeeId, kept] as const;
+        for (const [day, code] of Object.entries(days)) {
+          if (Number(day) > daysIn(month)) throw new ComplianceError(`${monthLabel(month)} has ${daysIn(month)} days.`, 400);
+          if (!window[Number(day) - 1]) throw new ComplianceError(`${employeeName} is not on this PO on ${pad(Number(day))} ${monthLabel(month)}.`, 400);
+          if (code && `${month}-${pad(Number(day))}` > context.today) throw new ComplianceError(`${pad(Number(day))} ${monthLabel(month)} has not come yet, so ${employeeName} cannot be marked for it.`, 400);
+        }
+        return { employeeId, days };
       });
       return change((pack) => {
-        pack.marks = { ...pack.marks, ...Object.fromEntries(marks) };
+        // Day by day into what is stored by now, so two people marking the same month keep each other's days.
+        const all = { ...pack.marks };
+        for (const { employeeId, days } of marks) all[employeeId] = Array.from({ length: daysIn(month) }, (_, index) => days[index + 1] ?? all[employeeId]?.[index] ?? '');
+        pack.marks = all;
         return { action: 'Marked attendance', detail: `${marks.length} ${marks.length === 1 ? 'person' : 'people'}` };
       });
     }
@@ -454,7 +466,7 @@ async function submit(context: ComplianceContext, order: ComplianceOrder, month:
   if (isLocked(built.pack.status)) throw new ComplianceError('This month has already been submitted.', 409);
   if (input.date > context.today) throw new ComplianceError('The submission date is in the future.', 400, { date: 'In the future.' });
   if (input.date < firstDay(month)) throw new ComplianceError('The submission date is before the wage month.', 400, { date: 'Before the wage month.' });
-  const stop = built.problems.find((entry) => BLOCKING.has(entry.key));
+  const stop = built.problems.find(isBlocking);
   if (stop) throw new ComplianceError(`${stop.text}. Put that right before submitting.`, 409);
   if (built.problems.length && !input.accepted) throw new ComplianceError(`${built.problems.length} ${built.problems.length === 1 ? 'problem is' : 'problems are'} still open. Tick the box to submit anyway.`, 409, { accepted: 'Tick to submit anyway.' });
   const ref = col('packs').doc(packId(order.id, month));

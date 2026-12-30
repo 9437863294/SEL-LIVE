@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
 import { DEDUCTION_COLUMNS, EARNING_COLUMNS, PAY_COLUMN_LABEL } from '@/lib/compliance/pay';
-import { PERSON_LABEL, type PersonField } from '@/lib/compliance/types';
+import { PERSON_LABEL, SKILL_LABEL, type PersonField, type Skill } from '@/lib/compliance/types';
 import { cn } from '@/lib/utils';
 import { HrDialogSection, HrDialogSections, HrGlanceRow, HrThemedDialog } from '../hr-dialog-kit';
 import { HrDataList, HrEmptyState, Money, type HrListColumn } from '../hr-ui';
@@ -86,7 +86,7 @@ function PersonDialog({ view, boot, canEdit, busy, act, reload, row, onClose, go
 
   return (
     <HrThemedDialog
-      open onOpenChange={(next) => !next && onClose()} preventClose={saving} size="xl" bodyClassName={BODY} eyebrow={COMPLIANCE_EYEBROW} title={row.name} subtitle={[row.empId, row.designation, row.skill].filter(Boolean).join(' · ')}
+      open onOpenChange={(next) => !next && onClose()} preventClose={saving} size="xl" bodyClassName={BODY} eyebrow={COMPLIANCE_EYEBROW} title={row.name} subtitle={[row.empId, row.designation, SKILL_LABEL[row.skill as Skill]].filter(Boolean).join(' · ')}
       onSubmit={save} message={message ?? (row.missing.length ? `Missing: ${row.missing.map((key) => PERSON_LABEL[key as PersonField]).join(', ')}` : undefined)} messageTone={message ? 'error' : 'warn'}
       actions={canEditDetails ? <DialogActions onCancel={onClose} busy={saving} disabled={!changed || Boolean(message)} label="Save" icon={<Save className="h-4 w-4" />} /> : <Button type="button" variant="outline" onClick={onClose}>Close</Button>}
     >

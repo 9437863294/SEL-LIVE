@@ -28,6 +28,8 @@ export interface CheckInput {
   unknownCodes: readonly string[];
   /** People whose payslip in the register's columns does not add up to greytHR's own gross. */
   grossMismatch: readonly string[];
+  /** Payslips shared with another PO where some of the person's days have no attendance yet. */
+  splitGaps: ReadonlyArray<{ name: string; days: number; order: string; byHand: boolean }>;
   /** The last day attendance can be known for: today for the month in progress. */
   today: string;
 }
@@ -57,6 +59,8 @@ export function packProblems(input: CheckInput): Problem[] {
   if (unpaid.length) add('unpaid', 'bad', 'people', `${people(unpaid.length, 'person', 'people')} worked but ${unpaid.length === 1 ? 'has' : 'have'} no pay`, names(unpaid));
   if (input.unplacedPay.length) add('pay-items', 'bad', 'settings', `greytHR pay items with no Form A column: ${input.unplacedPay.join(', ')}`);
   if (input.grossMismatch.length) add('gross', 'bad', 'settings', `${people(input.grossMismatch.length, "person's", "people's")} pay in Form A does not add up to greytHR's gross`, [...input.grossMismatch]);
+
+  for (const gap of input.splitGaps) add(`${gap.byHand ? 'split-pay' : 'split-gap'}-${gap.name}`, 'bad', 'overview', `${gap.name}'s payslip is shared with ${gap.order}, where ${people(gap.days, 'day is', 'days are')} not marked yet, so their pay here is not final`);
 
   const noSkill = worked.filter((entry) => !entry.person.skill);
   if (noSkill.length) add('skill', 'warn', 'setup', `${people(noSkill.length, 'person who worked has', 'people who worked have')} no skill category, so ${noSkill.length === 1 ? 'is' : 'are'} missing from the equal remuneration register`, names(noSkill));
@@ -96,8 +100,8 @@ export function packProblems(input: CheckInput): Problem[] {
   return problems.sort((a, b) => Number(a.level === 'warn') - Number(b.level === 'warn'));
 }
 
-/** Problems a submission cannot go past: the files must exist and match the figures being locked. */
-export const BLOCKING = new Set(['nobody', 'generate', 'outdated']);
+/** Problems a submission cannot go past: the files must exist and match the figures being locked, and those must not be waiting on another PO's attendance. */
+export const isBlocking = (problem: Problem) => ['nobody', 'generate', 'outdated'].includes(problem.key) || problem.key.startsWith('split-pay-');
 
 export interface Progress { done: number; total: number }
 export function checklistProgress(profile: readonly ProfileItem[], items: Record<string, PackItem>, outdated: readonly string[]): Progress {

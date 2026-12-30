@@ -5,7 +5,7 @@
  * attendance is marked here, are filled in: choose a mark and click days, or type it on the keyboard.
  */
 
-import { memo, useCallback, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { CalendarCheck, ClipboardPaste, Loader2, Save, Users, Wand2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -25,10 +25,13 @@ const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
 /** One key per mark; Backspace, Delete or space clears. */
 const KEYS: Record<string, string> = { p: 'P', d: 'HD', a: 'A', w: 'WO', h: 'H', l: 'L', Backspace: '', Delete: '', ' ': '' };
 const CLEAR = 'clear';
+/** Marks not saved yet, by the day's place in the month. Only these are sent, so a colleague's days are left alone. */
+type Unsaved = Record<number, string>;
+const withUnsaved = (person: PersonRow, own: Unsaved | undefined) => (own ? person.codes.map((code, index) => own[index] ?? code) : person.codes);
 
-export function PackAttendance({ view, boot, canEdit, busy, act, go }: PackProps) {
+export function PackAttendance({ view, boot, canEdit, busy, act, go, report }: PackProps) {
   const { month } = view.pack;
-  const [draft, setDraft] = useState<Record<string, string[]>>({});
+  const [draft, setDraft] = useState<Record<string, Unsaved>>({});
   const [brush, setBrush] = useState<string>('P');
   const [weeklyOff, setWeeklyOff] = useState('0');
   const [pasting, setPasting] = useState(false);
@@ -39,12 +42,23 @@ export function PackAttendance({ view, boot, canEdit, busy, act, go }: PackProps
   const marked = view.people.filter((person) => person.byHand && canEdit);
   // Those to be filled in come first; the rest are there to be read.
   const rows = [...marked, ...view.people.filter((person) => !marked.includes(person))];
-  const changed = marked.filter((person) => draft[person.id] && draft[person.id].join() !== person.codes.join());
+  const changed = marked.filter((person) => withUnsaved(person, draft[person.id]).join() !== person.codes.join());
+  const unsaved = changed.length;
+  useEffect(() => report('attendance', unsaved), [report, unsaved]);
 
   /** Marks some days of some people, leaving out days they were not on this PO and days still to come. */
   const mark = useCallback((entries: ReadonlyArray<{ person: PersonRow; code: (index: number, now: string) => string }>) => setDraft((all) => {
     const next = { ...all };
-    for (const { person, code } of entries) next[person.id] = (next[person.id] ?? person.codes).map((now, index) => (person.onOrder[index] && index < known ? code(index, now) : now));
+    for (const { person, code } of entries) {
+      const own = { ...next[person.id] };
+      person.codes.forEach((saved, index) => {
+        if (!person.onOrder[index] || index >= known) return;
+        const to = code(index, own[index] ?? saved);
+        if (to === saved) delete own[index];
+        else own[index] = to;
+      });
+      next[person.id] = own;
+    }
     return next;
   }), [known]);
   const setOne = useCallback((person: PersonRow, at: number, code: string) => mark([{ person, code: (index, now) => (index === at ? code : now) }]), [mark]);
@@ -54,12 +68,12 @@ export function PackAttendance({ view, boot, canEdit, busy, act, go }: PackProps
   const wholeDay = (at: number) => mark(marked.map((person) => ({ person, code: (index, now) => (index === at ? chosen : now) })));
   const takePasted = (rows: PastedMonth[]) => {
     const pasted = new Map(rows.map((row) => [row.employeeId, row.codes]));
-    mark(marked.filter((person) => pasted.has(person.id)).map((person) => ({ person, code: (index) => pasted.get(person.id)![index] ?? '' })));
+    mark(marked.filter((person) => pasted.has(person.id)).map((person) => ({ person, code: (index, now) => pasted.get(person.id)![index] || now })));
   };
   const save = async () => {
     const sent = Object.fromEntries(changed.map((person) => [person.id, draft[person.id]]));
     // Only what was sent is done with: a day marked while it was saving is still waiting to be saved.
-    if (await act('attendance', { action: 'attendance', rows: Object.entries(sent).map(([employeeId, codes]) => ({ employeeId, codes })) }, 'Attendance saved')) setDraft((now) => Object.fromEntries(Object.entries(now).filter(([id, codes]) => codes !== sent[id])));
+    if (await act('attendance', { action: 'attendance', rows: Object.entries(sent).map(([employeeId, own]) => ({ employeeId, days: Object.fromEntries(Object.entries(own).map(([index, code]) => [Number(index) + 1, code])) })) }, 'Attendance saved')) setDraft((now) => Object.fromEntries(Object.entries(now).filter(([id, own]) => own !== sent[id])));
   };
 
   const focusCell = useCallback((row: number, day: number) => grid.current?.querySelector<HTMLElement>(`[data-cell="${row}-${day}"]`)?.focus(), []);
@@ -69,7 +83,7 @@ export function PackAttendance({ view, boot, canEdit, busy, act, go }: PackProps
     <>
       <TableCard
         title="Attendance" count={view.people.length} icon={CalendarCheck} descriptionAs="info"
-        description={marked.length ? 'Choose a mark, then click days; a day’s number marks everyone. On a keyboard: P present, D half day, A absent, W weekly off, H holiday, L leave, Backspace clears, arrows move. Rows without boxes come from greytHR.' : 'As greytHR sent it.'}
+        description={marked.length ? 'Choose a mark, then click days; a day’s number marks everyone. On a keyboard: P present, D half day, A absent, W weekly off, H holiday, L leave, Backspace clears, arrows move. Rows without boxes come from greytHR.' : 'As it is printed in the registers.'}
         actions={marked.length > 0 ? (
           <>
             <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setPasting(true)}><ClipboardPaste className="h-3.5 w-3.5" /> Paste from Excel</Button>
@@ -112,7 +126,7 @@ export function PackAttendance({ view, boot, canEdit, busy, act, go }: PackProps
               </tr>
             </thead>
             <tbody>
-              {rows.map((person, row) => <Row key={person.id} person={person} row={row} codes={draft[person.id] ?? person.codes} editable={canEdit && person.byHand} known={known} brush={chosen} setOne={setOne} focusCell={focusCell} />)}
+              {rows.map((person, row) => <Row key={person.id} person={person} row={row} own={canEdit && person.byHand ? draft[person.id] : undefined} editable={canEdit && person.byHand} known={known} brush={chosen} setOne={setOne} focusCell={focusCell} />)}
             </tbody>
           </table>
         </div>
@@ -122,11 +136,12 @@ export function PackAttendance({ view, boot, canEdit, busy, act, go }: PackProps
   );
 }
 
-const Row = memo(function Row({ person, row, codes, editable, known, brush, setOne, focusCell }: {
-  person: PersonRow; row: number; codes: string[]; editable: boolean; known: number; brush: string; setOne: (person: PersonRow, day: number, code: string) => void; focusCell: (row: number, day: number) => void;
+const Row = memo(function Row({ person, row, own, editable, known, brush, setOne, focusCell }: {
+  person: PersonRow; row: number; own: Unsaved | undefined; editable: boolean; known: number; brush: string; setOne: (person: PersonRow, day: number, code: string) => void; focusCell: (row: number, day: number) => void;
 }) {
   // One stop per row for the Tab key; the arrows move along it.
   const [at, setAt] = useState(() => Math.max(0, person.onOrder.indexOf(true)));
+  const codes = withUnsaved(person, own);
   const total = countDays(codes);
   const onKey = (event: KeyboardEvent, day: number) => {
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
@@ -142,13 +157,14 @@ const Row = memo(function Row({ person, row, codes, editable, known, brush, setO
     <tr>
       <th scope="row" className="sticky left-0 z-10 max-w-[8.5rem] truncate border-b border-r border-slate-200 bg-white px-3 py-1 text-left font-medium text-slate-800 sm:max-w-[12rem]" title={`${person.name}, ${person.empId}`}>{person.name}</th>
       {codes.map((code, day) => {
-        const look = cn('grid h-8 w-8 place-items-center rounded-md border text-[11px] font-semibold', CODE_LOOK[code] ?? (code ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-dashed border-slate-300 text-slate-400'));
+        // The dark theme leaves a coloured box alone if any class on it ends in -300 or -500: keep to other shades here.
+        const look = cn('grid h-8 w-8 place-items-center rounded-md border text-[11px] font-semibold', CODE_LOOK[code] ?? (code ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-dashed border-slate-200 text-slate-400'));
         const title = `${person.name}, day ${day + 1}: ${codeTitle(code)}`;
         const open = editable && person.onOrder[day] && day < known;
         return (
           <td key={day} className="border-b border-slate-100 p-0.5">
             {open ? (
-              <button type="button" data-cell={`${row}-${day}`} tabIndex={day === at ? 0 : -1} title={title} aria-label={title} onFocus={() => setAt(day)} onClick={() => setOne(person, day, brush)} onKeyDown={(event) => onKey(event, day)} className={cn(look, 'hover:ring-2 hover:ring-indigo-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500')}>{code}</button>
+              <button type="button" data-cell={`${row}-${day}`} tabIndex={day === at ? 0 : -1} title={title} aria-label={title} onFocus={() => setAt(day)} onClick={() => setOne(person, day, brush)} onKeyDown={(event) => onKey(event, day)} className={cn(look, 'hover:ring-2 hover:ring-indigo-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600')}>{code}</button>
             ) : code ? <span title={title} className={cn(look, 'opacity-90')}>{code}</span> : <span className="block h-8 w-8" />}
           </td>
         );
@@ -160,18 +176,19 @@ const Row = memo(function Row({ person, row, codes, editable, known, brush, setO
 
 function PasteDialog({ people, month, onClose, onUse }: { people: PersonRow[]; month: string; onClose: () => void; onUse: (rows: PastedMonth[]) => void }) {
   const [text, setText] = useState('');
-  const { rows, unmatched, unknown } = readAttendancePaste(text, people, daysIn(month));
-  const doubts = unmatched.length + unknown.length;
+  const { rows, unmatched, unclear, unknown } = readAttendancePaste(text, people, daysIn(month));
+  const doubts = unmatched.length + unclear.length + unknown.length;
   return (
     <HrThemedDialog
-      open onOpenChange={(open) => !open && onClose()} size="md" eyebrow={COMPLIANCE_EYEBROW} title="Paste attendance" subtitle={`Copy the rows of ${monthLabel(month)} from Excel: labour number or name, then one cell for each day. Include the heading row with the day numbers if there is one.`}
-      message={text.trim() ? `${count(rows.length, 'person', 'people')} matched${unmatched.length ? `, ${count(unmatched.length, 'line')} not matched` : ''}. Nothing is saved until you press Save.` : undefined} messageTone={doubts ? 'warn' : 'ok'} onSubmit={() => { if (rows.length) onUse(rows); }}
+      open onOpenChange={(open) => !open && onClose()} size="md" eyebrow={COMPLIANCE_EYEBROW} title="Paste attendance" subtitle={`Copy the rows of ${monthLabel(month)} from Excel: labour number or name, then one cell for each day. Include the heading row with the day numbers. Empty cells change nothing.`}
+      message={text.trim() ? `${count(rows.length, 'person', 'people')} matched${unmatched.length + unclear.length ? `, ${count(unmatched.length + unclear.length, 'line')} not used` : ''}. Nothing is saved until you press Save.` : undefined} messageTone={doubts ? 'warn' : 'ok'} onSubmit={() => { if (rows.length) onUse(rows); }}
       actions={<DialogActions onCancel={onClose} busy={false} disabled={!rows.length} label="Fill in" icon={<ClipboardPaste className="h-4 w-4" />} />}
     >
       <HrDialogSection icon={ClipboardPaste} title="From Excel" tone="blue" columns={1}>
         <Field label="Rows from Excel" tip="P, HD, A, WO, H and L are read, and the usual other spellings, such as AB, PH, CL and W/O."><Textarea aria-label="Rows from Excel" rows={9} value={text} onChange={(event) => setText(event.target.value)} placeholder={'L-001\tP\tP\tA\tWO\tP'} className={cn(HR_DIALOG_FIELD, 'font-mono text-xs')} /></Field>
       </HrDialogSection>
-      {unknown.length > 0 && <HrDialogHint title="Not attendance codes, so left empty"><p className="break-words">{unknown.slice(0, 20).join(', ')}</p></HrDialogHint>}
+      {unknown.length > 0 && <HrDialogHint title="Not attendance codes, so those days stay as they are"><p className="break-words">{unknown.slice(0, 20).join(', ')}</p></HrDialogHint>}
+      {unclear.length > 0 && <HrDialogHint title="Not clear which day these start on"><p>Copy the heading row with the day numbers too.</p><ul className="mt-1 space-y-0.5">{unclear.slice(0, 6).map((line, index) => <li key={index} className="truncate">{line}</li>)}</ul></HrDialogHint>}
       {unmatched.length > 0 && <HrDialogHint title="Not matched"><ul className="space-y-0.5">{unmatched.slice(0, 12).map((line, index) => <li key={index} className="truncate">{line}</li>)}</ul>{unmatched.length > 12 && <p>and {unmatched.length - 12} more</p>}</HrDialogHint>}
     </HrThemedDialog>
   );

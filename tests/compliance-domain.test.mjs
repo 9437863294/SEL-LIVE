@@ -188,6 +188,13 @@ test('attendance pasted from Excel', () => {
   assert.equal(read.unmatched.length, 1);
   assert.deepEqual(readAttendancePaste(line('L-001', 'Ravi Das', 'Helper', ...month('A', 'P'), '29'), people, 30).rows[0].codes, month('A', 'P'), 'no heading');
   assert.deepEqual(readAttendancePaste(line('L-001', 'Ravi Das', '', ...month('A', 'P')), people, 30).rows[0].codes, month('A', 'P'), 'an empty column before the days does not shift them');
+  // Part of a month, as a site sends it half way through.
+  const part = ['P', 'P', 'A'];
+  assert.deepEqual(readAttendancePaste(line('L-001', 'Ravi Das', '', ...part, '', ''), people, 30), { rows: [], unmatched: [], unclear: ['L-001 · Ravi Das · P · P · A'], unknown: [] }, 'the empty column could be day 1: asked, not guessed');
+  assert.deepEqual(readAttendancePaste(line('L-001', 'Ravi Das', 'Helper', ...part, '', ''), people, 30).rows[0].codes.slice(0, 4), ['P', 'P', 'A', '']);
+  const half = readAttendancePaste([line('No', '', 16, 17, 18, 'Total'), line('L-001', '', ...part, 2)].join('\n'), people, 30);
+  assert.deepEqual(half.rows[0].codes.slice(14, 19), ['', 'P', 'P', 'A', ''], 'a heading for some of the days');
+  assert.deepEqual(half.unknown, [], 'the total is not a day');
 });
 
 test('a challan reading is checked before the form sees it', () => {

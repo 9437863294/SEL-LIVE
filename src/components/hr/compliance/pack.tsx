@@ -2,7 +2,7 @@
 
 /** One purchase order's pack for one wage month. The PO and month are the page's address, so it can be shared. */
 
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { BadgeCheck, CloudDownload, Download, IndianRupee, Loader2, LockOpen, Send, Sparkles, Users, Wallet } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -41,7 +41,10 @@ export interface PackProps {
   run: ReturnType<typeof useAction>['run'];
   reload: () => Promise<void>;
   go: (tab: PackTab) => void;
+  /** How many people a tab holds typed but unsaved figures for: the registers are not made without them. */
+  report: (part: Unsaved, people: number) => void;
 }
+type Unsaved = 'attendance' | 'payments';
 
 const TABS = ['overview', 'people', 'attendance', 'incidents', 'remittance', 'history'] as const;
 type Tab = (typeof TABS)[number];
@@ -59,6 +62,9 @@ export default function CompliancePackPage({ orderId, month }: { orderId: string
   const [dialog, setDialog] = useState<'submit' | 'verify' | 'reopen' | null>(null);
   /** What greytHR could not give on the last fetch, for the month it was asked about. */
   const [fetchNotes, setFetchNotes] = useState<{ id: string; lines: string[] } | null>(null);
+
+  const [unsaved, setUnsaved] = useState<Record<Unsaved, number>>({ attendance: 0, payments: 0 });
+  const report = useCallback((part: Unsaved, people: number) => setUnsaved((now) => (now[part] === people ? now : { ...now, [part]: people })), []);
 
   const setTab = (next: string) => {
     const params = new URLSearchParams(search?.toString());
@@ -105,7 +111,9 @@ export default function CompliancePackPage({ orderId, month }: { orderId: string
     setData(answer.view);
     setFetchNotes({ id, lines: [answer.result.attendance.problem && `Attendance: ${answer.result.attendance.problem}${answer.result.attendance.from === 'stored' ? ' The attendance already in this app was used.' : ''}`, answer.result.pay.problem && `Pay: ${answer.result.pay.problem}`].filter((line): line is string => Boolean(line)) });
   };
-  const props: PackProps = { view, boot: boot.data, canEdit: rights.edit && !locked, busy, act, fields, run, reload, go };
+  const props: PackProps = { view, boot: boot.data, canEdit: rights.edit && !locked, busy, act, fields, run, reload, go, report };
+  const waiting = [unsaved.attendance > 0 && `attendance of ${count(unsaved.attendance, 'person', 'people')}`, unsaved.payments > 0 && `payments of ${count(unsaved.payments, 'person', 'people')}`].filter(Boolean).join(' and ');
+  const held = busy !== null || Boolean(waiting);
   const spinner = (name: string, icon: React.ReactNode) => (busy === name ? <Loader2 className="h-4 w-4 animate-spin" /> : icon);
   const anyFile = view.pack.items.some((item) => item.files.length);
   const notes = fetchNotes?.id === id ? fetchNotes.lines : [];
@@ -119,9 +127,9 @@ export default function CompliancePackPage({ orderId, month }: { orderId: string
             {selectors}
             {/* greytHR has nothing on labour, so a month of labour alone has nothing to fetch. */}
             {props.canEdit && !(view.people.length > 0 && view.people.every((person) => person.labour)) && <Button variant="outline" className="gap-2 bg-white" disabled={busy !== null} onClick={refresh}>{spinner('refresh', <CloudDownload className="h-4 w-4" />)} Fetch from greytHR</Button>}
-            {rights.generate && !locked && <Button className="gap-2 text-white" style={{ background: HR_PURPLE }} disabled={busy !== null} onClick={() => act('generate', { action: 'generate', items: null }, 'Registers generated')}>{spinner('generate', <Sparkles className="h-4 w-4" />)} Generate all</Button>}
+            {rights.generate && !locked && <Button className="gap-2 text-white" style={{ background: HR_PURPLE }} disabled={held} onClick={() => act('generate', { action: 'generate', items: null }, 'Registers generated')}>{spinner('generate', <Sparkles className="h-4 w-4" />)} Generate all</Button>}
             {rights.download && anyFile && <Button variant="outline" className="gap-2 bg-white" disabled={busy !== null} onClick={() => run('zip', () => downloadZip(id, `${view.order.shortName} ${monthLabel(month)}`))}>{spinner('zip', <Download className="h-4 w-4" />)} Download all</Button>}
-            {rights.submit && !locked && <Button variant="outline" className="gap-2 bg-white" disabled={busy !== null} onClick={() => setDialog('submit')}><Send className="h-4 w-4" /> Mark submitted</Button>}
+            {rights.submit && !locked && <Button variant="outline" className="gap-2 bg-white" disabled={held} onClick={() => setDialog('submit')}><Send className="h-4 w-4" /> Mark submitted</Button>}
             {rights.submit && view.pack.status === 'submitted' && <Button variant="outline" className="gap-2 bg-white" disabled={busy !== null} onClick={() => setDialog('verify')}><BadgeCheck className="h-4 w-4" /> Mark verified</Button>}
             {rights.reopen && locked && <Button variant="outline" className="gap-2 bg-white" disabled={busy !== null} onClick={() => setDialog('reopen')}><LockOpen className="h-4 w-4" /> Reopen</Button>}
           </>
@@ -143,9 +151,10 @@ export default function CompliancePackPage({ orderId, month }: { orderId: string
         </div>
       </HrHeroBanner>
 
-      {(locked || notes.length > 0) && (
+      {(locked || notes.length > 0 || waiting) && (
         <div className="mb-3 space-y-2">
           {locked && <HrAlertNotice tone="blue" title="Locked">This month has been submitted, so its figures and files cannot change.</HrAlertNotice>}
+          {waiting && <HrAlertNotice tone="amber" title="Not saved yet">{waiting[0].toUpperCase() + waiting.slice(1)}. Save before generating or submitting.</HrAlertNotice>}
           {notes.map((line) => <HrAlertNotice key={line} tone="amber" title="greytHR">{line}</HrAlertNotice>)}
         </div>
       )}

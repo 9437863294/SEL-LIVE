@@ -20,8 +20,9 @@ Screens: `/hr/compliance` (the month at a glance), `/hr/compliance/{po}/{yyyy-mm
 
 ## Where the figures come from
 
-- **Attendance:** greytHR's daily muster, fetched when somebody presses *Fetch from greytHR*. If greytHR cannot be reached, the attendance already in `employeeSwipes` is used and the screen says so.
-- **Pay:** greytHR's salary statement for the month, printed as paid. Where there is no payslip, or the deployment says so, the PO's rules work it out from attendance. Daily-wage people use the rules unless their deployment says otherwise.
+- **Labour** who are not in greytHR are added on the PO (*Add people › Add new labour*): a record in `compliancePeople` under an id starting `lab-`, with a number of their own (`L-001` onwards unless one is typed). Their wage terms are on the deployment, and no employee record is made.
+- **Attendance:** greytHR's daily muster, fetched when somebody presses *Fetch from greytHR*. If greytHR cannot be reached, the attendance already in `employeeSwipes` is used and the screen says so. Labour, and any employee set to *Marked here*, are marked by hand in the pack's Attendance tab and kept on the pack (`marks`); days can be pasted from Excel. Only the days that change are sent, so two people can mark the same month.
+- **Pay:** greytHR's salary statement for the month, printed as paid. Where there is no payslip, or the deployment says so, the PO's rules work it out from attendance. Daily-wage people use the rules unless their deployment says otherwise. A daily wage is the person's own when one is typed, else the PO's minimum wage for their skill; one below the minimum is pointed out.
 - **People:** `employees` and `employeeSensitive`. Anything typed here is kept in `compliancePeople` and printed instead. Nothing is written back to greytHR or its mirror.
 - The older salary sync (`sync-salary-flow.ts`) is not used.
 
@@ -29,7 +30,9 @@ Each pack keeps its own copy of what was fetched. A submitted pack also keeps a 
 
 ## Rules worth knowing
 
-- greytHR does not say which PO somebody worked on. The deployment dates decide, and a payslip is shared between POs by paid days.
+- greytHR does not say which PO somebody worked on. The deployment dates decide, and a payslip is shared between POs by paid days. While the other PO has unmarked days, the share is not final, so the month cannot be submitted.
+- A labourer moved to another PO brings their terms along, and is one person: a day marked on both POs is pointed out.
+- Removing a labourer from the only PO they are on deletes their details too. Once they are in a submitted pack they can only be given a last day.
 - A half day present and half absent prints `HD` and counts as half a payable day. Other mixes print both codes, such as `P/L`.
 - Overtime, fines and damages change pay only when the rules work it out. If a payslip does not show them, the pack points it out.
 - A month uses the minimum wages in force on its first day.

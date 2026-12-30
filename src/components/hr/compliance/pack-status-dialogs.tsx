@@ -5,7 +5,7 @@
 import { useState } from 'react';
 import { BadgeCheck, LockOpen, Send } from 'lucide-react';
 import { Checkbox } from '@/components/ui/checkbox';
-import { BLOCKING } from '@/lib/compliance/checks';
+import { isBlocking } from '@/lib/compliance/checks';
 import { firstDay } from '@/lib/compliance/dates';
 import { HrDialogHint, HrDialogSection, HrThemedDialog } from '../hr-dialog-kit';
 import { COMPLIANCE_EYEBROW, count, DialogActions, TextField, useOwnFields } from './kit';
@@ -14,7 +14,7 @@ import type { PackProps } from './pack';
 export function SubmitDialog({ view, boot, busy, act, fields, onClose }: PackProps & { onClose: () => void }) {
   const [draft, setDraft] = useState({ date: boot.today, reference: '', remarks: '' });
   const [accepted, setAccepted] = useState(false);
-  const stop = view.problems.find((problem) => BLOCKING.has(problem.key));
+  const stop = view.problems.find(isBlocking);
   const open = view.problems.length;
   const own = useOwnFields(fields);
   const message = !draft.date ? 'Give the date it was submitted.' : stop ? `${stop.text}. Put that right first.` : open && !accepted ? 'Tick the box to submit with problems open.' : 'Ready to submit. The figures and files will be locked.';
