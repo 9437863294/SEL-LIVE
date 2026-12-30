@@ -1,9 +1,9 @@
-import BGDetailPage from "@/components/bank-guarantee/detail-page";
+import BGEditRequest from "@/components/bank-guarantee/edit-request";
 export default async function Page({
   params,
 }: {
   params: Promise<{ bgId: string }>;
 }) {
   const { bgId } = await params;
-  return <BGDetailPage id={bgId} />;
+  return <BGEditRequest id={bgId} />;
 }

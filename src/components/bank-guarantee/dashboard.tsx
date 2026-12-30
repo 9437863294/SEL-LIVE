@@ -1,746 +1,584 @@
 "use client";
 
-import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import ExcelJS from "exceljs";
-import { collection, getDocs, query, where } from "firebase/firestore";
-import {
-  AlertOctagon,
-  CalendarClock,
-  Download,
-  FilePlus2,
-  Landmark,
-  Loader2,
-  RefreshCw,
-  ShieldCheck,
-} from "lucide-react";
+/** The module at a glance: the limits, what is live, what runs out when, and what waits. Figures and charts only. */
+
+import { useMemo, useState, type ReactNode } from "react";
+import { Download } from "lucide-react";
 import {
   Bar,
   BarChart,
   CartesianGrid,
   Cell,
-  Legend,
-  Pie,
-  PieChart,
+  LabelList,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
-import { db } from "@/lib/firebase";
-import { useAuth } from "@/components/auth/AuthProvider";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import { useToast } from "@/hooks/use-toast";
 import {
-  ACTIVE_ASSIGNMENT_STATUSES,
-  FD_COLLECTIONS,
-  assignmentOutstanding,
-  type FDAssignment,
-} from "@/lib/fixed-deposit";
+  BGDenied,
+  BGFailed,
+  BGLoading,
+  downloadSheets,
+  RefreshButton,
+  useBG,
+  useBGRecords,
+} from "@/components/bank-guarantee/bg-kit";
+import { SearchSelect } from "@/components/bill-tracking/bt-pickers";
+import { DailyStatStrip } from "@/components/daily-requisition/module-shell";
+import { FilterBar } from "@/components/shared/filter-bar";
+import { InfoTip } from "@/components/shared/info-tip";
+import { PageHeader } from "@/components/shared/page-header";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { chartChrome } from "@/components/ui/chart";
 import {
   BG_COLLECTIONS,
-  BG_PERMISSION_MODULE,
+  bgBaseAmount,
   bgLabel,
   calculateBgAvailableLimit,
   daysToBgDate,
   formatBgCurrency,
+  isClosedBg,
+  liveBgStatus,
   toBgDate,
   toBgDateInput,
   type BGRequest,
   type BankGuarantee,
 } from "@/lib/bank-guarantee";
-import { Button } from "@/components/ui/button";
-import { PageHeader } from "@/components/shared/page-header";
-import { FilterBar } from "@/components/shared/filter-bar";
-import { StatusBadge } from "@/components/shared/status-badge";
-import { TableCard } from "@/components/shared/table-card";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { chartChrome } from "@/components/ui/chart";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { BG_STEP_ENDED } from "@/lib/bank-guarantee-service";
 
-type Row = Record<string, any> & { id: string };
-const activeStatuses = [
-  "ISSUED",
-  "ACTIVE",
-  "EXTENSION_DUE",
-  "EXTENSION_PENDING",
-  "AMENDMENT_PENDING",
-  "CLAIM_PERIOD_ACTIVE",
-  "INVOCATION_NOTICE_RECEIVED",
-  "INVOKED",
-  "CANCELLATION_REQUESTED",
-  "BANK_CANCELLATION_PENDING",
-  "MARGIN_RELEASE_PENDING",
+const NAMES = [
+  BG_COLLECTIONS.guarantees,
+  BG_COLLECTIONS.requests,
+  BG_COLLECTIONS.bankLimits,
+  BG_COLLECTIONS.extensions,
+  BG_COLLECTIONS.cancellations,
+  BG_COLLECTIONS.invocations,
+  BG_COLLECTIONS.commissions,
 ];
-const colors = [
-  "#4f46e5",
-  "#7c3aed",
-  "#0ea5e9",
-  "#14b8a6",
-  "#f59e0b",
-  "#ef4444",
-  "#64748b",
-];
+const INDIGO = "#4f46e5";
+const AMBER = "#d97706";
+const ROSE = "#e11d48";
+const SLATE = "#94a3b8";
+const list = (values: string[]) =>
+  [...new Set(values.filter(Boolean))]
+    .sort()
+    .map((value) => ({ value, label: value }));
 
 export default function BankGuaranteeDashboard() {
-  const { user } = useAuth();
-  const { can, isLoading: authLoading } = useAuthorization();
-  const { toast } = useToast();
-  const organizationId = user?.organizationId || "default";
-  const canView =
-    can("View", `${BG_PERMISSION_MODULE}.Dashboard`) ||
-    can("View Module", BG_PERMISSION_MODULE);
-  const canExport = can("Export", `${BG_PERMISSION_MODULE}.Dashboard`);
-  const [guarantees, setGuarantees] = useState<BankGuarantee[]>([]),
-    [requests, setRequests] = useState<BGRequest[]>([]),
-    [limits, setLimits] = useState<Row[]>([]),
-    [extensions, setExtensions] = useState<Row[]>([]),
-    [cancellations, setCancellations] = useState<Row[]>([]),
-    [invocations, setInvocations] = useState<Row[]>([]),
-    [commissions, setCommissions] = useState<Row[]>([]),
-    [cashMargins, setCashMargins] = useState<Row[]>([]),
-    [assignments, setAssignments] = useState<FDAssignment[]>([]);
-  const [loading, setLoading] = useState(true),
-    [bank, setBank] = useState("ALL"),
-    [project, setProject] = useState("ALL"),
-    [status, setStatus] = useState("ALL"),
-    [exporting, setExporting] = useState(false);
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const scoped = (name: string) =>
-        user?.role === "Super Admin"
-          ? collection(db, name)
-          : query(
-              collection(db, name),
-              where("organizationId", "==", organizationId),
-            );
-      const snapshots = await Promise.all(
-        [
-          BG_COLLECTIONS.guarantees,
-          BG_COLLECTIONS.requests,
-          BG_COLLECTIONS.bankLimits,
-          BG_COLLECTIONS.extensions,
-          BG_COLLECTIONS.cancellations,
-          BG_COLLECTIONS.invocations,
-          BG_COLLECTIONS.commissions,
-          BG_COLLECTIONS.cashMargins,
-          FD_COLLECTIONS.assignments,
-        ].map((name) => getDocs(scoped(name))),
-      );
-      const map = (index: number) =>
-        snapshots[index].docs.map(
-          (item) => ({ id: item.id, ...item.data() }) as Row,
-        );
-      setGuarantees(
-        map(0).filter((item) => !item.isDeleted) as BankGuarantee[],
-      );
-      setRequests(map(1).filter((item) => !item.isDeleted) as BGRequest[]);
-      setLimits(
-        map(2).filter((item) =>
-          ["BG", "COMBINED_BG_LC"].includes(String(item.limitType)),
-        ),
-      );
-      setExtensions(map(3));
-      setCancellations(map(4));
-      setInvocations(map(5));
-      setCommissions(map(6));
-      setCashMargins(map(7));
-      setAssignments(map(8) as FDAssignment[]);
-    } catch (error) {
-      console.error(error);
-      toast({ title: "Unable to load BG dashboard", variant: "destructive" });
-    } finally {
-      setLoading(false);
-    }
-  }, [organizationId, toast, user?.role]);
-  useEffect(() => {
-    if (!authLoading && canView) void load();
-    else if (!authLoading) setLoading(false);
-  }, [authLoading, canView, load]);
-  const filtered = useMemo(
-    () =>
-      guarantees.filter(
-        (item) =>
-          (bank === "ALL" || item.bankId === bank) &&
-          (project === "ALL" || item.projectId === project) &&
-          (status === "ALL" || item.status === status),
-      ),
-    [bank, guarantees, project, status],
+  const { may, settings, waiting } = useBG();
+  const mayView = may("View", "Dashboard");
+  const { rows, loading, failed, busy, reload } = useBGRecords(
+    NAMES,
+    !waiting && mayView,
   );
-  const scopedLimits = useMemo(
-    () => limits.filter((item) => bank === "ALL" || item.bankId === bank),
-    [bank, limits],
-  );
-  const scopedRequests = requests.filter(
-    (item) =>
-      (bank === "ALL" || item.preferredBankId === bank) &&
-      (project === "ALL" || item.projectId === project),
-  );
-  const metrics = useMemo(() => {
-    const sanctioned = scopedLimits.reduce(
-        (sum, item) =>
-          sum +
-          Number(item.sanctionedAmount || 0) +
-          Number(item.temporaryLimit || 0),
-        0,
-      ),
-      utilised = scopedLimits.reduce(
-        (sum, item) =>
-          sum +
-          Number(
-            (item.bgUtilizedAmount ??
-              (String(item.limitType) === "BG" ? item.utilizedAmount : 0)) ||
-              0,
-          ),
-        0,
-      ),
-      reserved = scopedLimits.reduce(
-        (sum, item) => sum + Number(item.reservedAmount || 0),
-        0,
-      ),
-      active = filtered.filter((item) => activeStatuses.includes(item.status)),
-      expiring = (days: number) =>
-        active.filter((item) => {
-          const value = daysToBgDate(item.currentExpiryDate);
-          return value !== null && value >= 0 && value <= days;
-        }),
-      expired = filtered.filter(
-        (item) => (daysToBgDate(item.currentExpiryDate) ?? 1) < 0,
-      ),
-      claimActive = filtered.filter(
-        (item) => item.status === "CLAIM_PERIOD_ACTIVE",
-      ),
-      fd = assignments
-        .filter(
-          (item) =>
-            item.instrumentType === "BG" &&
-            ACTIVE_ASSIGNMENT_STATUSES.includes(item.status) &&
-            filtered.some((bg) => bg.id === item.instrumentId),
-        )
-        .reduce((sum, item) => sum + assignmentOutstanding(item), 0),
-      cash = cashMargins
-        .filter(
-          (item) =>
-            item.status === "BLOCKED" &&
-            filtered.some((bg) => bg.id === item.bgId),
-        )
-        .reduce((sum, item) => sum + Number(item.amount || 0), 0),
-      invoked = invocations
-        .filter((item) => !["SETTLED", "CLOSED"].includes(String(item.status)))
-        .reduce((sum, item) => sum + Number(item.claimedAmount || 0), 0);
-    return {
-      sanctioned,
-      utilised,
-      reserved,
-      available: calculateBgAvailableLimit(sanctioned, 0, utilised, reserved),
-      activeAmount: active.reduce((sum, item) => sum + item.currentAmount, 0),
-      activeCount: active.length,
-      exp7: expiring(7),
-      exp30: expiring(30),
-      exp90: expiring(90),
-      expired,
-      claimActive,
-      fd,
-      cash,
-      invoked,
-      pendingExtensions: extensions.filter(
-        (item) =>
-          !["COMPLETED", "REJECTED", "CANCELLED"].includes(String(item.status)),
-      ).length,
-      pendingCancellations: cancellations.filter(
-        (item) =>
-          !["COMPLETED", "REJECTED", "CANCELLED"].includes(String(item.status)),
-      ).length,
-      commission: commissions.reduce(
-        (sum, item) => sum + Number(item.bankChargedCommission || 0),
-        0,
-      ),
-      difference: commissions.reduce(
-        (sum, item) => sum + Number(item.differenceAmount || 0),
-        0,
-      ),
-      originals: filtered.filter(
-        (item) => item.originalDispatched && !item.originalReturned,
-      ).length,
-    };
-  }, [
-    assignments,
-    cancellations,
-    cashMargins,
-    commissions,
-    extensions,
-    filtered,
-    invocations,
-    scopedLimits,
-  ]);
-  const group = (key: "bankName" | "projectName" | "beneficiaryName") =>
-    Array.from(
-      filtered
-        .reduce((map, item) => {
-          const name = item[key] || "Unassigned",
-            row = map.get(name) || { name, amount: 0, count: 0 };
-          row.amount += item.currentAmount;
-          row.count += 1;
-          map.set(name, row);
-          return map;
-        }, new Map<string, { name: string; amount: number; count: number }>())
-        .values(),
-    )
-      .sort((a, b) => b.amount - a.amount)
-      .slice(0, 8);
-  const bankData = group("bankName"),
-    projectData = group("projectName"),
-    statusData = Array.from(
-      filtered
-        .reduce(
-          (map, item) =>
-            map.set(
-              bgLabel(item.status),
-              (map.get(bgLabel(item.status)) || 0) + 1,
-            ),
-          new Map<string, number>(),
-        )
-        .entries(),
-    ).map(([name, value]) => ({ name, value }));
-  const upcoming = filtered
-    .filter((item) => {
-      const days = daysToBgDate(item.currentExpiryDate);
-      return days !== null && days <= 120;
-    })
-    .sort(
-      (a, b) =>
-        (toBgDate(a.currentExpiryDate)?.getTime() || 0) -
-        (toBgDate(b.currentExpiryDate)?.getTime() || 0),
-    )
-    .slice(0, 12);
-  const exportDashboard = async () => {
-    setExporting(true);
-    try {
-      const workbook = new ExcelJS.Workbook(),
-        summary = workbook.addWorksheet("BG Dashboard"),
-        register = workbook.addWorksheet("BG Register"),
-        limitSheet = workbook.addWorksheet("Bank Limits");
-      summary.columns = [
-        { header: "Metric", key: "metric", width: 35 },
-        { header: "Value", key: "value", width: 24 },
-      ];
-      Object.entries({
-        "Total sanction limit": metrics.sanctioned,
-        "BG utilised": metrics.utilised,
-        "Reserved limit": metrics.reserved,
-        "Available limit": metrics.available,
-        "Active BG amount": metrics.activeAmount,
-        "Active BG count": metrics.activeCount,
-        "Expiring within 30 days": metrics.exp30.length,
-        "Invoked exposure": metrics.invoked,
-        "FD margin utilised": metrics.fd,
-        "Cash margin blocked": metrics.cash,
-        "Commission charged": metrics.commission,
-        "Commission difference": metrics.difference,
-      }).forEach(([metric, value]) => summary.addRow({ metric, value }));
-      register.columns = [
-        { header: "BG Number", key: "number", width: 24 },
-        { header: "Bank", key: "bank", width: 22 },
-        { header: "Beneficiary", key: "beneficiary", width: 28 },
-        { header: "Project", key: "project", width: 25 },
-        { header: "Amount", key: "amount", width: 18 },
-        { header: "Expiry", key: "expiry", width: 15 },
-        { header: "Claim Expiry", key: "claim", width: 15 },
-        { header: "Status", key: "status", width: 24 },
-      ];
-      filtered.forEach((item) =>
-        register.addRow({
-          number: item.bankBgNumber,
-          bank: item.bankName,
-          beneficiary: item.beneficiaryName,
-          project: item.projectName,
-          amount: item.currentAmount,
-          expiry: toBgDateInput(item.currentExpiryDate),
-          claim: toBgDateInput(item.currentClaimExpiryDate),
-          status: bgLabel(item.status),
-        }),
-      );
-      limitSheet.columns = [
-        { header: "Bank", key: "bank", width: 22 },
-        { header: "Type", key: "type", width: 22 },
-        { header: "Sanctioned", key: "sanctioned", width: 18 },
-        { header: "BG Used", key: "used", width: 18 },
-        { header: "LC Used", key: "lc", width: 18 },
-        { header: "Reserved", key: "reserved", width: 18 },
-        { header: "Available", key: "available", width: 18 },
-      ];
-      scopedLimits.forEach((item) =>
-        limitSheet.addRow({
-          bank: item.bankName,
-          type: item.limitType,
-          sanctioned: item.sanctionedAmount,
-          used: item.bgUtilizedAmount,
-          lc: item.lcUtilizedAmount,
-          reserved: item.reservedAmount,
-          available: item.availableAmount,
-        }),
-      );
-      const buffer = await workbook.xlsx.writeBuffer(),
-        url = URL.createObjectURL(new Blob([buffer]));
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `bg-dashboard-${new Date().toISOString().slice(0, 10)}.xlsx`;
-      anchor.click();
-      URL.revokeObjectURL(url);
-    } finally {
-      setExporting(false);
-    }
-  };
-  if (authLoading || loading)
-    return (
-      <div className="flex min-h-[50vh] items-center justify-center">
-        <Loader2 className="h-7 w-7 animate-spin text-indigo-600" />
-      </div>
+  const [bank, setBank] = useState("");
+  const [project, setProject] = useState("");
+  const base = settings.baseCurrency;
+  const all = rows<BankGuarantee>(BG_COLLECTIONS.guarantees);
+
+  const view = useMemo(() => {
+    const mine = rows<BankGuarantee>(BG_COLLECTIONS.guarantees)
+      .filter(
+        (bg) =>
+          (!bank || bg.bankName === bank) &&
+          (!project || bg.projectName === project),
+      )
+      .map((bg) => ({
+        ...bg,
+        status: liveBgStatus(bg, settings.extensionDueDays),
+        base: bgBaseAmount(bg),
+        days: daysToBgDate(bg.currentExpiryDate) ?? 0,
+      }));
+    const live = mine.filter((bg) => !isClosedBg(bg));
+    const ids = new Set(mine.map((bg) => bg.id));
+    const limits = rows(BG_COLLECTIONS.bankLimits).filter(
+      (row) =>
+        ["BG", "COMBINED_BG_LC"].includes(String(row.limitType)) &&
+        row.status !== "EXPIRED" &&
+        (!bank || row.bankName === bank),
     );
-  const cards: Array<[string, string | number, string]> = [
-    [
-      "Total BG sanction limit",
-      formatBgCurrency(metrics.sanctioned),
-      "text-indigo-700",
-    ],
-    [
-      "Total BG utilised",
-      formatBgCurrency(metrics.utilised),
-      "text-violet-700",
-    ],
-    ["Reserved BG limit", formatBgCurrency(metrics.reserved), "text-amber-700"],
-    [
-      "Available BG limit",
-      formatBgCurrency(metrics.available),
-      "text-emerald-700",
-    ],
-    [
-      "Active BG exposure",
-      formatBgCurrency(metrics.activeAmount),
-      "text-blue-700",
-    ],
-    ["Active BG count", metrics.activeCount, "text-slate-800"],
-    [
-      "Expiring in 7 days",
-      `${metrics.exp7.length} · ${formatBgCurrency(metrics.exp7.reduce((s, i) => s + i.currentAmount, 0))}`,
-      "text-rose-700",
-    ],
-    [
-      "Expiring in 30 days",
-      `${metrics.exp30.length} · ${formatBgCurrency(metrics.exp30.reduce((s, i) => s + i.currentAmount, 0))}`,
-      "text-orange-700",
-    ],
-    ["Expiring in 90 days", metrics.exp90.length, "text-amber-700"],
-    [
-      "Expired / claim active",
-      `${metrics.expired.length} / ${metrics.claimActive.length}`,
-      "text-rose-700",
-    ],
-    [
-      "Extension / cancellation pending",
-      `${metrics.pendingExtensions} / ${metrics.pendingCancellations}`,
-      "text-violet-700",
-    ],
-    [
-      "FD / cash margin",
-      `${formatBgCurrency(metrics.fd)} / ${formatBgCurrency(metrics.cash)}`,
-      "text-cyan-700",
-    ],
-    ["Invoked exposure", formatBgCurrency(metrics.invoked), "text-rose-700"],
-    [
-      "Commission difference",
-      formatBgCurrency(metrics.difference),
-      "text-amber-700",
-    ],
-    ["Original return pending", metrics.originals, "text-slate-800"],
-  ];
+    const add = (
+      list: Array<Record<string, unknown>>,
+      key: string,
+    ): number => list.reduce((sum, row) => sum + Number(row[key] || 0), 0);
+    const sanctioned =
+      add(limits, "sanctionedAmount") + add(limits, "temporaryLimit");
+    // A combined limit is shared: what LCs use is not there for BGs either.
+    const used = add(limits, "utilizedAmount");
+    const reserved = add(limits, "reservedAmount");
+    const open = (name: string) =>
+      rows(name).filter(
+        (row) =>
+          !BG_STEP_ENDED.includes(String(row.status)) &&
+          ids.has(String(row.bgId)),
+      );
+    const claims = open(BG_COLLECTIONS.invocations);
+    const rate = new Map(mine.map((bg) => [bg.id, Number(bg.exchangeRate || 1)]));
+    const charges = rows(BG_COLLECTIONS.commissions).filter((row) =>
+      ids.has(String(row.bgId)),
+    );
+    const by = (key: "bankName" | "projectName" | "beneficiaryName") => {
+      const groups = new Map<string, number>();
+      for (const bg of live)
+        groups.set(
+          bg[key] || "Not named",
+          (groups.get(bg[key] || "Not named") ?? 0) + bg.base,
+        );
+      return [...groups]
+        .map(([name, amount]) => ({ name, amount }))
+        .sort((a, b) => b.amount - a.amount)
+        .slice(0, 8);
+    };
+    const now = new Date();
+    const months = Array.from({ length: 12 }, (_, index) => {
+      const month = new Date(now.getFullYear(), now.getMonth() + index, 1);
+      return {
+        key: `${month.getFullYear()}-${month.getMonth()}`,
+        name: month.toLocaleDateString("en-IN", {
+          month: "short",
+          year: "2-digit",
+        }),
+        amount: 0,
+        count: 0,
+      };
+    });
+    for (const bg of live) {
+      const date = toBgDate(bg.currentExpiryDate);
+      const month =
+        bg.days >= 0 &&
+        date &&
+        months.find(
+          (row) => row.key === `${date.getFullYear()}-${date.getMonth()}`,
+        );
+      if (month) {
+        month.amount += bg.base;
+        month.count += 1;
+      }
+    }
+    const statuses = new Map<string, number>();
+    for (const bg of mine)
+      statuses.set(bg.status, (statuses.get(bg.status) ?? 0) + 1);
+    const within = (days: number) =>
+      live.filter((bg) => bg.days >= 0 && bg.days <= days);
+    return {
+      live,
+      limits,
+      sanctioned,
+      used,
+      reserved,
+      available: calculateBgAvailableLimit(sanctioned, 0, used, reserved),
+      liveAmount: live.reduce((sum, bg) => sum + bg.base, 0),
+      past: live.filter((bg) => bg.days < 0).length,
+      next30: within(30).length,
+      next90: within(90).length,
+      originals: live.filter(
+        (bg) => bg.originalDispatched && !bg.originalReturned,
+      ).length,
+      requests: rows<BGRequest>(BG_COLLECTIONS.requests).filter(
+        (row) =>
+          row.status.startsWith("PENDING_") &&
+          (!bank || row.preferredBankName === bank) &&
+          (!project || row.projectName === project),
+      ).length,
+      extensions: open(BG_COLLECTIONS.extensions).length,
+      cancellations: open(BG_COLLECTIONS.cancellations).length,
+      claims: claims.length,
+      claimed: claims.reduce(
+        (sum, row) =>
+          sum +
+          Number(row.claimedAmount || 0) * (rate.get(String(row.bgId)) ?? 1),
+        0,
+      ),
+      fd: live.reduce(
+        (sum, bg) =>
+          sum + Number(bg.fdMarginAmount || 0) * Number(bg.exchangeRate || 1),
+        0,
+      ),
+      cash: live.reduce(
+        (sum, bg) =>
+          sum +
+          Number(bg.cashMarginAmount || 0) * Number(bg.exchangeRate || 1),
+        0,
+      ),
+      charged: add(charges, "bankChargedCommission"),
+      difference: add(charges, "differenceAmount"),
+      banks: by("bankName"),
+      projects: by("projectName"),
+      months,
+      statuses: [...statuses]
+        .map(([status, count]) => ({ name: bgLabel(status), status, count }))
+        .sort((a, b) => b.count - a.count),
+    };
+  }, [bank, project, rows, settings.extensionDueDays]);
+
+  if (waiting) return <BGLoading />;
+  if (!mayView) return <BGDenied what="see the BG dashboard" />;
+  const money = (value: number) => formatBgCurrency(value, base);
+  const exportAll = () =>
+    downloadSheets(`bg-dashboard-${toBgDateInput(new Date())}`, [
+      {
+        name: "Summary",
+        columns: [
+          ["what", "Figure"],
+          ["value", `Value (${base})`],
+        ],
+        rows: [
+          ["Sanctioned limit", view.sanctioned],
+          ["Used", view.used],
+          ["Reserved for requests", view.reserved],
+          ["Available", view.available],
+          ["Live BGs", view.live.length],
+          ["Live amount", view.liveAmount],
+          ["Past expiry", view.past],
+          ["Expiring in 30 days", view.next30],
+          ["Claims open", view.claimed],
+          ["FD margin held", view.fd],
+          ["Cash margin blocked", view.cash],
+          ["Commission charged", view.charged],
+          ["Commission difference", view.difference],
+        ].map(([what, value]) => ({ what, value })),
+      },
+      {
+        name: "Bank limits",
+        columns: [
+          ["bankName", "Bank"],
+          ["type", "Type"],
+          ["sanctionedAmount", "Sanctioned"],
+          ["bgUtilizedAmount", "BG Used"],
+          ["lcUtilizedAmount", "LC Used"],
+          ["reservedAmount", "Reserved"],
+          ["availableAmount", "Available"],
+        ],
+        rows: view.limits.map((row) => ({
+          ...row,
+          type: bgLabel(row.limitType),
+        })),
+      },
+      {
+        name: "Expiry by month",
+        columns: [
+          ["name", "Month"],
+          ["count", "BGs"],
+          ["amount", `Amount (${base})`],
+        ],
+        rows: view.months,
+      },
+    ]);
+
   return (
     <div className="space-y-4">
       <PageHeader
-        icon={ShieldCheck}
-        title="Bank Guarantee Management"
-        description="Limits, expiry, collateral, commission, custody, claims, and cancellation."
+        title="BG Dashboard"
         actions={
           <>
-            <Button asChild variant="secondary">
-              <Link href="/bank-guarantee/new">
-                <FilePlus2 className="mr-2 h-4 w-4" />
-                Create BG Request
-              </Link>
-            </Button>
-            <Button asChild variant="secondary">
-              <Link href="/bank-guarantee/calendar">
-                <CalendarClock className="mr-2 h-4 w-4" />
-                Expiry Calendar
-              </Link>
-            </Button>
-            {canExport && (
+            {may("Export", "Dashboard") && (
               <Button
-                variant="secondary"
-                disabled={exporting}
-                onClick={() => void exportDashboard()}
+                variant="outline"
+                disabled={loading}
+                onClick={() => void exportAll()}
               >
-                {exporting ? (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                ) : (
-                  <Download className="mr-2 h-4 w-4" />
-                )}
+                <Download className="mr-2 h-4 w-4" />
                 Export
               </Button>
             )}
-            <Button variant="secondary" size="icon" onClick={() => void load()}>
-              <RefreshCw className="h-4 w-4" />
-            </Button>
+            <RefreshButton busy={busy} onClick={reload} />
           </>
         }
       />
-      <FilterBar
-        activeCount={[bank, project, status].filter((value) => value !== "ALL").length}
-        onClear={() => {
-          setBank("ALL");
-          setProject("ALL");
-          setStatus("ALL");
-        }}
-      >
-          <Select value={bank} onValueChange={setBank}>
-            <SelectTrigger aria-label="Bank">
-              <SelectValue placeholder="All banks" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="ALL">All Banks</SelectItem>
-              {Array.from(
-                new Map(
-                  guarantees.map((item) => [item.bankId, item.bankName]),
-                ).entries(),
-              ).map(([id, name]) => (
-                <SelectItem key={id} value={id}>
-                  {name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={project} onValueChange={setProject}>
-            <SelectTrigger aria-label="Project">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="ALL">All Projects</SelectItem>
-              {Array.from(
-                new Map(
-                  guarantees.map((item) => [item.projectId, item.projectName]),
-                ).entries(),
-              ).map(([id, name]) => (
-                <SelectItem key={id} value={id}>
-                  {name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={status} onValueChange={setStatus}>
-            <SelectTrigger aria-label="Status">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="ALL">All Statuses</SelectItem>
-              {Array.from(new Set(guarantees.map((item) => item.status))).map(
-                (value) => (
-                  <SelectItem key={value} value={value}>
-                    {bgLabel(value)}
-                  </SelectItem>
-                ),
-              )}
-            </SelectContent>
-          </Select>
-      </FilterBar>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-        {cards.map(([label, value, tone]) => (
-          <Card key={label}>
-            <CardContent className="p-4">
-              <p className="text-[11px] font-medium text-muted-foreground">
-                {label}
-              </p>
-              <p className={`mt-1 text-lg font-bold ${tone}`}>{value}</p>
-            </CardContent>
-          </Card>
-        ))}
-      </div>
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        <Chart title="Bank-wise BG exposure" data={bankData} />
-        <Chart title="Project-wise BG exposure" data={projectData} />
-        <Card>
-          <CardHeader>
-            <CardTitle>Status distribution</CardTitle>
-          </CardHeader>
-          <CardContent className="h-72">
-            <ResponsiveContainer>
-              <PieChart>
-                <Pie
-                  stroke={chartChrome.surface}
-                  data={statusData}
-                  dataKey="value"
-                  nameKey="name"
-                  outerRadius={95}
-                  label
-                >
-                  {statusData.map((_, index) => (
-                    <Cell key={index} fill={colors[index % colors.length]} />
+      {failed ? (
+        <BGFailed onRetry={reload} />
+      ) : loading ? (
+        <BGLoading />
+      ) : (
+        <>
+          <FilterBar
+            activeCount={[bank, project].filter(Boolean).length}
+            onClear={() => {
+              setBank("");
+              setProject("");
+            }}
+          >
+            <SearchSelect
+              aria-label="Bank"
+              value={bank}
+              onChange={setBank}
+              emptyLabel="All banks"
+              options={list(all.map((bg) => bg.bankName))}
+            />
+            <SearchSelect
+              aria-label="Project"
+              value={project}
+              onChange={setProject}
+              emptyLabel="All projects"
+              options={list(all.map((bg) => bg.projectName))}
+            />
+          </FilterBar>
+          <DailyStatStrip
+            items={[
+              {
+                label: "Sanctioned limit",
+                value: money(view.sanctioned),
+              },
+              {
+                label: "Used",
+                value: money(view.used),
+                hint: view.sanctioned
+                  ? `${Math.round((view.used / view.sanctioned) * 100)}% of the limit`
+                  : undefined,
+              },
+              { label: "Reserved for requests", value: money(view.reserved) },
+              {
+                label: "Available",
+                value: money(view.available),
+                tone: "text-emerald-700",
+              },
+            ]}
+          />
+          <DailyStatStrip
+            items={[
+              {
+                label: "Live BGs",
+                value: view.live.length,
+                hint: money(view.liveAmount),
+              },
+              {
+                label: "Past expiry",
+                value: view.past,
+                hint: "Not closed yet",
+                tone: view.past ? "text-rose-700" : undefined,
+              },
+              {
+                label: "Expiring in 30 days",
+                value: view.next30,
+                hint: `${view.next90} in 90 days`,
+                tone: view.next30 ? "text-amber-700" : undefined,
+              },
+              {
+                label: "Claims open",
+                value: view.claims,
+                hint: money(view.claimed),
+                tone: view.claims ? "text-rose-700" : undefined,
+              },
+              {
+                label: "Originals out",
+                value: view.originals,
+                hint: "With the beneficiary",
+              },
+            ]}
+          />
+          <DailyStatStrip
+            items={[
+              { label: "Requests waiting", value: view.requests },
+              { label: "Extensions under way", value: view.extensions },
+              { label: "Cancellations under way", value: view.cancellations },
+              {
+                label: "Margin held",
+                value: money(view.fd + view.cash),
+                hint: `FD ${money(view.fd)} · Cash ${money(view.cash)}`,
+              },
+              {
+                label: "Commission charged",
+                value: money(view.charged),
+                hint: `Difference ${money(view.difference)}`,
+              },
+            ]}
+          />
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+            <ChartCard
+              title="Expiring in the next 12 months"
+              tip="The amount of live BGs by the month they expire. The figure on a bar is how many."
+              empty={!view.months.some((row) => row.count)}
+            >
+              <BarChart data={view.months} margin={{ top: 18 }}>
+                <CartesianGrid
+                  stroke={chartChrome.grid}
+                  strokeDasharray="3 3"
+                  vertical={false}
+                />
+                <XAxis
+                  dataKey="name"
+                  stroke={chartChrome.axis}
+                  tick={{ fontSize: 11 }}
+                  tickLine={false}
+                />
+                <YAxis
+                  stroke={chartChrome.axis}
+                  tick={{ fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={false}
+                  width={52}
+                  tickFormatter={short}
+                />
+                <Tooltip
+                  cursor={chartChrome.cursor}
+                  {...chartChrome.tooltip}
+                  formatter={(value) => [money(Number(value)), "Amount"]}
+                />
+                <Bar dataKey="amount" radius={[4, 4, 0, 0]} maxBarSize={44}>
+                  {view.months.map((row, index) => (
+                    <Cell
+                      key={row.key}
+                      fill={index === 0 ? ROSE : index < 3 ? AMBER : INDIGO}
+                    />
                   ))}
-                </Pie>
-                <Tooltip {...chartChrome.tooltip} />
-                <Legend />
-              </PieChart>
-            </ResponsiveContainer>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <AlertOctagon className="h-4 w-4 text-rose-600" />
-              Critical exposure
-            </CardTitle>
-            <CardDescription>
-              Invocations, expired BGs, and pending original returns.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="grid grid-cols-3 gap-3">
-            <Metric label="Invoked" value={formatBgCurrency(metrics.invoked)} />
-            <Metric label="Expired" value={String(metrics.expired.length)} />
-            <Metric label="Originals" value={String(metrics.originals)} />
-          </CardContent>
-        </Card>
-      </div>
-      <TableCard
-        title="Expiry and claim action queue"
-        description="BGs reaching expiry within 120 days, expired, or inside claim period."
-        count={upcoming.length}
-        noun="BG"
-      >
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>BG</TableHead>
-                  <TableHead>Beneficiary / Project</TableHead>
-                  <TableHead>Bank</TableHead>
-                  <TableHead className="text-right">Amount</TableHead>
-                  <TableHead>Expiry</TableHead>
-                  <TableHead>Claim Expiry</TableHead>
-                  <TableHead>Decision</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {upcoming.map((item) => (
-                  <TableRow key={item.id}>
-                    <TableCell>
-                      <Link
-                        className="font-medium text-indigo-700 hover:underline"
-                        href={`/bank-guarantee/${item.id}`}
-                      >
-                        {item.bankBgNumber}
-                      </Link>
-                    </TableCell>
-                    <TableCell>
-                      {item.beneficiaryName}
-                      <p className="text-xs text-muted-foreground">
-                        {item.projectName}
-                      </p>
-                    </TableCell>
-                    <TableCell>{item.bankName}</TableCell>
-                    <TableCell className="text-right">
-                      {formatBgCurrency(item.currentAmount, item.currency)}
-                    </TableCell>
-                    <TableCell>
-                      {toBgDateInput(item.currentExpiryDate)}
-                      <p className="text-xs text-muted-foreground">
-                        {daysToBgDate(item.currentExpiryDate)} days
-                      </p>
-                    </TableCell>
-                    <TableCell>
-                      {toBgDateInput(item.currentClaimExpiryDate)}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      <StatusBadge status={item.extensionDecision || "NO_ACTION_YET"}>
-                        {bgLabel(item.extensionDecision || "NO_ACTION_YET")}
-                      </StatusBadge>
-                    </TableCell>
-                  </TableRow>
-                ))}
-                {!upcoming.length && (
-                  <TableRow>
-                    <TableCell
-                      colSpan={7}
-                      className="h-24 text-center text-muted-foreground"
-                    >
-                      No BGs in the 120-day action window.
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
-      </TableCard>
+                  <LabelList
+                    dataKey="count"
+                    position="top"
+                    fontSize={11}
+                    fill="hsl(var(--muted-foreground))"
+                    formatter={(value: ReactNode) => (Number(value) ? value : "")}
+                  />
+                </Bar>
+              </BarChart>
+            </ChartCard>
+            <ChartCard title="BGs by status" empty={!view.statuses.length}>
+              <SideBars
+                data={view.statuses.map((row) => ({
+                  name: row.name,
+                  value: row.count,
+                  color: /EXPIRED|INVOK|CLAIM/.test(row.status)
+                    ? ROSE
+                    : /DUE|PENDING|REQUESTED/.test(row.status)
+                      ? AMBER
+                      : /CLOSED|CANCELLED|REPLACED/.test(row.status)
+                        ? SLATE
+                        : INDIGO,
+                }))}
+                format={(value) => String(value)}
+                name="BGs"
+              />
+            </ChartCard>
+            <ChartCard
+              title="Live amount by bank"
+              empty={!view.banks.length}
+            >
+              <SideBars
+                data={view.banks.map((row) => ({
+                  name: row.name,
+                  value: row.amount,
+                }))}
+                format={money}
+                name="Amount"
+              />
+            </ChartCard>
+            <ChartCard
+              title="Live amount by project"
+              tip="The eight largest."
+              empty={!view.projects.length}
+            >
+              <SideBars
+                data={view.projects.map((row) => ({
+                  name: row.name,
+                  value: row.amount,
+                }))}
+                format={money}
+                name="Amount"
+              />
+            </ChartCard>
+          </div>
+        </>
+      )}
     </div>
   );
 }
 
-function Chart({
+/** 45,00,000 as 45 L, 2,50,00,000 as 2.5 Cr. */
+const short = (value: number) =>
+  value >= 1e7
+    ? `${+(value / 1e7).toFixed(1)} Cr`
+    : value >= 1e5
+      ? `${+(value / 1e5).toFixed(1)} L`
+      : value >= 1e3
+        ? `${+(value / 1e3).toFixed(1)} K`
+        : String(value);
+
+function ChartCard({
   title,
-  data,
+  tip,
+  empty,
+  children,
 }: {
   title: string;
-  data: Array<{ name: string; amount: number }>;
+  tip?: string;
+  empty: boolean;
+  children: React.ReactElement;
 }) {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{title}</CardTitle>
+    <Card className="min-w-0">
+      <CardHeader className="pb-2">
+        <div className="flex items-center gap-1.5">
+          <CardTitle className="text-base">{title}</CardTitle>
+          {tip && <InfoTip label={`About “${title}”`}>{tip}</InfoTip>}
+        </div>
       </CardHeader>
       <CardContent className="h-72">
-        <ResponsiveContainer>
-          <BarChart data={data}>
-            <CartesianGrid stroke={chartChrome.grid} strokeDasharray="3 3" />
-            <XAxis stroke={chartChrome.axis} dataKey="name" tick={{ fontSize: 10 }} />
-            <YAxis
-              stroke={chartChrome.axis}
-              tickFormatter={(value) =>
-                `${Math.round(Number(value) / 100000)}L`
-              }
-            />
-            <Tooltip
-              {...chartChrome.tooltip}
-              formatter={(value) => formatBgCurrency(Number(value || 0))}
-            />
-            <Bar dataKey="amount" fill="#4f46e5" radius={[6, 6, 0, 0]} />
-          </BarChart>
-        </ResponsiveContainer>
+        {empty ? (
+          <p className="flex h-full items-center justify-center text-sm text-muted-foreground">
+            Nothing to show yet.
+          </p>
+        ) : (
+          <ResponsiveContainer width="100%" height="100%">
+            {children}
+          </ResponsiveContainer>
+        )}
       </CardContent>
     </Card>
   );
 }
-function Metric({ label, value }: { label: string; value: string }) {
+/** Bars lying down, so long names can be read. ResponsiveContainer hands its size to the chart itself. */
+function SideBars({
+  data,
+  format,
+  name,
+  ...size
+}: {
+  data: Array<{ name: string; value: number; color?: string }>;
+  format: (value: number) => string;
+  name: string;
+  width?: number;
+  height?: number;
+}) {
   return (
-    <div className="rounded-xl border bg-slate-50 p-3">
-      <p className="text-xs text-muted-foreground">{label}</p>
-      <p className="mt-1 font-bold">{value}</p>
-    </div>
+    <BarChart
+      {...size}
+      data={data}
+      layout="vertical"
+      margin={{ left: 0, right: 56 }}
+    >
+      <XAxis type="number" hide />
+      <YAxis
+        type="category"
+        dataKey="name"
+        width={130}
+        stroke={chartChrome.axis}
+        tick={{ fontSize: 11 }}
+        tickLine={false}
+        axisLine={false}
+        tickFormatter={(value: string) =>
+          value.length > 20 ? `${value.slice(0, 19)}…` : value
+        }
+      />
+      <Tooltip
+        cursor={chartChrome.cursor}
+        {...chartChrome.tooltip}
+        formatter={(value) => [format(Number(value)), name]}
+      />
+      <Bar dataKey="value" radius={[0, 4, 4, 0]} maxBarSize={22}>
+        {data.map((row) => (
+          <Cell key={row.name} fill={row.color ?? INDIGO} />
+        ))}
+        <LabelList
+          dataKey="value"
+          position="right"
+          fontSize={11}
+          fill="hsl(var(--muted-foreground))"
+          formatter={(value: ReactNode) =>
+            name === "BGs" ? value : short(Number(value))
+          }
+        />
+      </Bar>
+    </BarChart>
   );
 }

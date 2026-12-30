@@ -1,4 +1,13 @@
 import NewBGRequestForm from "@/components/bank-guarantee/new-bg-request-form";
-export default function Page() {
-  return <NewBGRequestForm />;
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<{ entry?: string }>;
+}) {
+  const { entry } = await searchParams;
+  return (
+    <NewBGRequestForm
+      initialEntry={entry === "request" ? "request" : undefined}
+    />
+  );
 }

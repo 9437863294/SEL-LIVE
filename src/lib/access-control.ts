@@ -1830,6 +1830,7 @@ export const PRIVILEGED_PERMISSION_PATTERNS: Array<{ resource: RegExp; action: R
   { resource: /^Bank Balance\./, action: /^Delete$/, label: 'Can delete financial records' },
   { resource: /^(Recurring Payments|Tour, Travel & Expense)\.(Approvals|Payments|Payment Processing)$/, action: /^(Approve|Record Payment|Bulk Approve)$/, label: 'Can approve or release payments' },
   { resource: /^(Bank Guarantee Management|Letter of Credit Management|Fixed Deposit Management)\./, action: /^(Approve|Override|Release|Issue)$/, label: 'Can commit bank instruments' },
+  { resource: /^Bank Guarantee Management\.BG Register$/, action: /^Add$/, label: 'Can add bank guarantees without approval' },
   { resource: /^Store & Stock Management\.Inventory$/, action: /^(Manage All|Allow Negative Inventory)$/, label: 'Unrestricted inventory control' },
 ];
 

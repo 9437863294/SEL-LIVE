@@ -309,6 +309,7 @@ export const APP_GUIDE: readonly GuideModule[] = [
     ['', 'Dashboard', 'Guarantees live, expiring and pending.'],
     ['/new', 'New BG Request', 'Ask for a new bank guarantee.', 'BG Requests|BG Requests:Add', CREATE],
     ['/register', 'BG Register', 'Every bank guarantee.', 'BG Register'],
+    ['/register/new', 'Add BG to Register', 'Record a guarantee the bank has already issued, without a request.', 'BG Register:Add|BG Requests:Add', CREATE],
     ['/approvals', 'Pending Approvals', 'BG requests waiting for approval.', 'Pending Approvals'],
     ['/issuance', 'BG Issuance', 'Record guarantees issued by the bank.', 'BG Issuance'],
     ['/extensions', 'Extension & Amendment', 'Extend or change a guarantee.', 'Extension & Amendment'],
@@ -323,6 +324,13 @@ export const APP_GUIDE: readonly GuideModule[] = [
     ['/reports', 'Reports', 'Bank guarantee reports.', 'Reports', REPORT],
     ['/import', 'Import & Reconcile', 'Bring guarantees in from Excel.', 'Import & Reconciliation'],
     ['/settings', 'Settings', 'Bank guarantee settings.', 'Settings', SETUP],
+    ['/settings/approval', 'BG Approval Settings', 'Turn approval on or off, set its stages and who approves.', 'Settings', SETUP],
+    ['/settings/data-control', 'BG Data Control', 'Entry dates, editing and deleting, entry rules, checks, numbering and notices.', 'Settings', SETUP],
+    ['/settings/documents', 'BG Document Settings', 'Which documents each step asks for.', 'Settings', SETUP],
+    ['/settings/field-control', 'BG Field Control', 'Show, require or rename the fields of every bank guarantee form, and choose the columns of its registers.', 'Settings', SETUP],
+    ['/settings/reminders', 'BG Reminders', 'When expiry and claim reminders are sent, and to whom.', 'Settings', SETUP],
+    ['/settings/limits', 'Bank Limits', 'BG and LC limits of each bank.', 'Settings', SETUP],
+    ['/settings/beneficiaries', 'BG Beneficiaries', 'Who bank guarantees are given to.', 'Settings', SETUP],
   ], { entry: 'any' }),
 
   guide('Letter of Credit Management', '/letter-of-credit', 'Letters of credit: request, opening, bills, payment, recovery and closure.', [

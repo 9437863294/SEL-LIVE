@@ -1,7 +1,9 @@
 "use client";
 
+/** One guarantee, or one request that has not become one yet: the facts, the papers, and what can be done next. */
+
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   collection,
   doc,
@@ -10,502 +12,793 @@ import {
   query,
   where,
 } from "firebase/firestore";
-import { Loader2 } from "lucide-react";
-import { db } from "@/lib/firebase";
-import { useAuth } from "@/components/auth/AuthProvider";
+import { useRouter } from "next/navigation";
+import { Ban, Loader2, Pencil, Send, Trash2 } from "lucide-react";
+import { BGDecisionButtons, useBGApproval } from "@/components/bank-guarantee/bg-decisions";
+import {
+  BGDenied,
+  BGFailed,
+  BGLoading,
+  BGNotice,
+  BGStatus,
+  DateText,
+  useBG,
+  type Row,
+} from "@/components/bank-guarantee/bg-kit";
+import BGDocumentPanel from "@/components/bank-guarantee/document-panel";
+import {
+  DailyStatStrip,
+  type DailyStat,
+} from "@/components/daily-requisition/module-shell";
+import { DataList, type ListColumn } from "@/components/shared/data-list";
+import { FormDialog } from "@/components/shared/form-dialog";
+import { PageHeader } from "@/components/shared/page-header";
+import { TableCard } from "@/components/shared/table-card";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { useToast } from "@/hooks/use-toast";
 import {
   BG_COLLECTIONS,
+  BG_MARGIN_TYPES,
   bgLabel,
+  bgToday,
+  calculateRequiredBgAmount,
   daysToBgDate,
   formatBgCurrency,
+  formatBgDate,
+  isClosedBg,
+  liveBgStatus,
+  toBgDate,
   toBgDateInput,
-  type BGRequest,
   type BankGuarantee,
+  type BGRequest,
 } from "@/lib/bank-guarantee";
-import { FD_COLLECTIONS } from "@/lib/fixed-deposit";
-import { Button } from "@/components/ui/button";
-import { PageHeader } from "@/components/shared/page-header";
-import { StatusBadge } from "@/components/shared/status-badge";
-import { TableCard } from "@/components/shared/table-card";
+import { BG_DOCUMENT_STEPS, bgChangeRule } from "@/lib/bank-guarantee-config";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+  EDITABLE_BG_REQUEST,
+  cancelBGRequest,
+  deleteBankGuarantee,
+  submitBGRequest,
+} from "@/lib/bank-guarantee-service";
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-type Row = Record<string, any> & { id: string };
-export default function BGDetailPage({ id }: { id: string }) {
-  const { user } = useAuth();
-  const [bg, setBg] = useState<BankGuarantee | null>(null),
-    [request, setRequest] = useState<BGRequest | null>(null),
-    [related, setRelated] = useState<Record<string, Row[]>>({}),
-    [loading, setLoading] = useState(true),
-    [error, setError] = useState("");
-  useEffect(() => {
-    let active = true;
-    void (async () => {
-      try {
-        const [bgSnap, requestSnap] = await Promise.all([
-          getDoc(doc(db, BG_COLLECTIONS.guarantees, id)),
-          getDoc(doc(db, BG_COLLECTIONS.requests, id)),
-        ]);
-        let bgRow = bgSnap.exists()
-            ? ({ id: bgSnap.id, ...bgSnap.data() } as BankGuarantee)
-            : null,
-          requestRow = requestSnap.exists()
-            ? ({ id: requestSnap.id, ...requestSnap.data() } as BGRequest)
-            : null;
-        if (bgRow && !requestRow && bgRow.requestId) {
-          const source = await getDoc(
-            doc(db, BG_COLLECTIONS.requests, bgRow.requestId),
-          );
-          if (source.exists())
-            requestRow = { id: source.id, ...source.data() } as BGRequest;
-        }
-        if (!bgRow && requestRow && (requestRow as unknown as Row).bgId) {
-          const source = await getDoc(
-            doc(
-              db,
-              BG_COLLECTIONS.guarantees,
-              String((requestRow as unknown as Row).bgId),
-            ),
-          );
-          if (source.exists())
-            bgRow = { id: source.id, ...source.data() } as BankGuarantee;
-        }
-        if (!bgRow && !requestRow)
-          throw new Error("Bank Guarantee record was not found.");
-        const organizationId =
-          bgRow?.organizationId || requestRow?.organizationId;
-        if (
-          user?.role !== "Super Admin" &&
-          user?.organizationId &&
-          organizationId !== user.organizationId
-        )
-          throw new Error("You cannot view another organization’s BG.");
-        const bgId = bgRow?.id || "",
-          requestId = requestRow?.id || "";
-        const names = [
-          BG_COLLECTIONS.movements,
-          BG_COLLECTIONS.acknowledgements,
-          BG_COLLECTIONS.extensions,
-          BG_COLLECTIONS.amendments,
-          BG_COLLECTIONS.commissions,
-          BG_COLLECTIONS.invocations,
-          BG_COLLECTIONS.cancellations,
-          BG_COLLECTIONS.documents,
-          FD_COLLECTIONS.assignments,
-          BG_COLLECTIONS.approvals,
-          BG_COLLECTIONS.audit,
-        ];
-        const snapshots = await Promise.all(
-          names.map((name) => {
-            const key =
-              name === BG_COLLECTIONS.approvals || name === BG_COLLECTIONS.audit
-                ? "module"
-                : name === FD_COLLECTIONS.assignments
-                  ? "instrumentId"
-                  : "bgId";
-            if (key === "module")
-              return getDocs(
-                query(
-                  collection(db, name),
-                  where("organizationId", "==", organizationId),
-                ),
-              );
-            return getDocs(
-              query(collection(db, name), where(key, "==", bgId || requestId)),
-            );
-          }),
-        );
-        if (!active) return;
-        setBg(bgRow);
-        setRequest(requestRow);
-        setRelated(
-          Object.fromEntries(
-            names.map((name, index) => [
-              name,
-              snapshots[index].docs
-                .map((item) => ({ id: item.id, ...item.data() }) as Row)
-                .filter(
-                  (item) =>
-                    (name !== BG_COLLECTIONS.approvals &&
-                      name !== BG_COLLECTIONS.audit) ||
-                    item.bgId === bgId ||
-                    item.requestId === requestId ||
-                    item.recordId === bgId ||
-                    item.recordId === requestId,
-                ),
-            ]),
-          ),
-        );
-      } catch (value) {
-        if (active)
-          setError(
-            value instanceof Error ? value.message : "Unable to load BG.",
-          );
-      } finally {
-        if (active) setLoading(false);
+  FD_COLLECTIONS,
+  assignmentOutstanding,
+  type FDAssignment,
+} from "@/lib/fixed-deposit";
+import { db } from "@/lib/firebase";
+
+const RELATED = [
+  BG_COLLECTIONS.extensions,
+  BG_COLLECTIONS.amendments,
+  BG_COLLECTIONS.invocations,
+  BG_COLLECTIONS.cancellations,
+  BG_COLLECTIONS.movements,
+  BG_COLLECTIONS.acknowledgements,
+  BG_COLLECTIONS.commissions,
+] as const;
+
+interface Loaded {
+  bg: BankGuarantee | null;
+  request: BGRequest | null;
+  related: Record<string, Row[]>;
+  deposits: FDAssignment[];
+  approvals: Row[];
+  history: Row[];
+}
+const newest = (rows: Row[]) =>
+  [...rows].sort(
+    (a, b) =>
+      (toBgDate(b.createdAt || b.requestedAt)?.getTime() || 0) -
+      (toBgDate(a.createdAt || a.requestedAt)?.getTime() || 0),
+  );
+
+async function read(id: string, organizationId: string, everyone: boolean): Promise<Loaded> {
+  const one = async (name: string, key: string) => {
+    const snapshot = await getDoc(doc(db, name, key));
+    return snapshot.exists()
+      ? ({ ...snapshot.data(), id: snapshot.id } as Row)
+      : null;
+  };
+  const many = async (name: string, field: string, value: string) =>
+    (
+      await getDocs(query(collection(db, name), where(field, "==", value)))
+    ).docs.map((entry) => ({ ...entry.data(), id: entry.id }) as Row);
+  let [bg, request] = await Promise.all([
+    one(BG_COLLECTIONS.guarantees, id),
+    one(BG_COLLECTIONS.requests, id),
+  ]);
+  if (bg && !request && bg.requestId)
+    request = await one(BG_COLLECTIONS.requests, String(bg.requestId));
+  if (!bg && request?.bgId)
+    bg = await one(BG_COLLECTIONS.guarantees, String(request.bgId));
+  const record = bg ?? request;
+  if (!record) throw new Error("This record was not found.");
+  if (record.isDeleted)
+    throw new Error(
+      `This BG was deleted from the register${record.deletedByName ? ` by ${record.deletedByName}` : ""}.`,
+    );
+  if (!everyone && record.organizationId !== organizationId)
+    throw new Error("This record belongs to another organization.");
+  // By the record's own ids: reading a whole company's log to show one guarantee's is slow.
+  const both = async (name: string) => {
+    const rows = await Promise.all([
+      bg ? many(name, "bgId", bg.id) : [],
+      request ? many(name, "requestId", request.id) : [],
+    ]);
+    return newest([
+      ...new Map(rows.flat().map((row) => [row.id, row])).values(),
+    ]);
+  };
+  const [related, deposits, approvals, history] = await Promise.all([
+    Promise.all(
+      RELATED.map(async (name) => [name, bg ? newest(await many(name, "bgId", bg.id)) : []] as const),
+    ),
+    many(FD_COLLECTIONS.assignments, "instrumentId", record.id),
+    both(BG_COLLECTIONS.approvals),
+    both(BG_COLLECTIONS.audit),
+  ]);
+  return {
+    bg: bg as BankGuarantee | null,
+    request: request as BGRequest | null,
+    related: Object.fromEntries(related),
+    deposits: deposits as unknown as FDAssignment[],
+    approvals,
+    history,
+  };
+}
+
+const Facts = ({
+  title,
+  rows,
+}: {
+  title: string;
+  rows: ReadonlyArray<readonly [label: string, value: ReactNode]>;
+}) => (
+  <Card>
+    <CardHeader className="pb-3">
+      <CardTitle className="text-base">{title}</CardTitle>
+    </CardHeader>
+    <CardContent>
+      <dl className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
+        {rows.map(([label, value]) => (
+          <div key={label} className="min-w-0">
+            <dt className="text-xs text-muted-foreground">{label}</dt>
+            <dd className="break-words text-sm font-medium">{value || "-"}</dd>
+          </div>
+        ))}
+      </dl>
+    </CardContent>
+  </Card>
+);
+const List = <T extends { id: string }>({
+  title,
+  noun,
+  rows,
+  columns,
+}: {
+  title: string;
+  noun: string;
+  rows: T[];
+  columns: ListColumn<T>[];
+}) => (
+  <TableCard title={title} count={rows.length} noun={noun} scroll="natural">
+    <DataList
+      frameless
+      dense
+      rows={rows}
+      columns={columns}
+      empty={
+        <p className="p-5 text-sm text-muted-foreground">Nothing recorded.</p>
       }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [id, user?.organizationId, user?.role]);
-  if (loading)
+    />
+  </TableCard>
+);
+const status = (row: { id?: string; status?: unknown }) => (
+  <BGStatus status={row.status} />
+);
+
+export default function BGDetailPage({ id }: { id: string }) {
+  const { toast } = useToast();
+  const { actor, may, organizationId, settings, waiting } = useBG();
+  const approvalOf = useBGApproval();
+  const [state, setState] = useState<{
+    id: string;
+    loaded?: Loaded;
+    error?: string;
+  }>({ id: "" });
+  const [busy, setBusy] = useState(false);
+  const [withdrawing, setWithdrawing] = useState(false);
+  const [reason, setReason] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const router = useRouter();
+  const everyone = actor.role === "Super Admin";
+  const mayView =
+    may("View", "BG Register") ||
+    may("View", "BG Requests") ||
+    may("Add", "BG Requests") ||
+    may("View", "Pending Approvals");
+  const load = useCallback(
+    () =>
+      read(id, organizationId, everyone).then(
+        (loaded) => setState({ id, loaded }),
+        (error) =>
+          setState({
+            id,
+            error:
+              error instanceof Error ? error.message : "It could not be loaded.",
+          }),
+      ),
+    [everyone, id, organizationId],
+  );
+  useEffect(() => {
+    if (!waiting && mayView) void load();
+  }, [load, mayView, waiting]);
+
+  if (waiting) return <BGLoading />;
+  if (!mayView) return <BGDenied what="open bank guarantees" />;
+  if (state.id !== id) return <BGLoading />;
+  if (!state.loaded)
     return (
-      <div className="flex min-h-[50vh] items-center justify-center">
-        <Loader2 className="h-7 w-7 animate-spin" />
+      <div className="space-y-4">
+        <PageHeader
+          backHref="/bank-guarantee/register"
+          backLabel="Back to BG register"
+          title="Bank Guarantee"
+        />
+        <BGNotice>{state.error}</BGNotice>
+        <BGFailed onRetry={() => void load()} />
       </div>
     );
-  if (error || (!bg && !request))
-    return (
-      <Card>
-        <CardHeader>
-          <CardTitle>BG unavailable</CardTitle>
-          <CardDescription>{error}</CardDescription>
-        </CardHeader>
-      </Card>
-    );
-  const title = bg?.bankBgNumber || request?.referenceNumber || id,
-    status = bg?.status || request?.status || "";
-  const table = (
-    name: string,
-    columns: Array<[string, string, ((value: any) => React.ReactNode)?]>,
-  ) => <SimpleTable rows={related[name] || []} columns={columns} />;
+  const { bg, request, related, deposits, approvals, history } = state.loaded;
+  const record = (bg ?? request)!;
+  const contract = request ?? bg;
+  const currency = record.currency;
+  const money = (value: unknown, code = currency) =>
+    formatBgCurrency(Number(value || 0), code);
+  const live = bg ? liveBgStatus(bg, settings.extensionDueDays) : request!.status;
+  const { position, actions: decisions } = request
+    ? approvalOf(request)
+    : { position: null, actions: [] };
+
+  const editable =
+    !bg &&
+    request &&
+    EDITABLE_BG_REQUEST.includes(request.status) &&
+    (may("Edit", "BG Requests") ||
+      (request.createdBy === actor.userId && may("Add", "BG Requests")));
+  const withdrawable =
+    !bg &&
+    request &&
+    !["ISSUED", "CANCELLED"].includes(request.status) &&
+    (may("Cancel", "BG Requests") || request.createdBy === actor.userId);
+  const act = async (work: () => Promise<unknown>, done: string) => {
+    setBusy(true);
+    try {
+      await work();
+      toast({ title: done, description: request?.referenceNumber });
+      await load();
+      return true;
+    } catch (error) {
+      toast({
+        title: "That was not done",
+        description: error instanceof Error ? error.message : "Try again.",
+        variant: "destructive",
+      });
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const open = bg && !isClosedBg(bg);
+  const stepped = [
+    BG_COLLECTIONS.extensions,
+    BG_COLLECTIONS.invocations,
+    BG_COLLECTIONS.cancellations,
+  ].some((name) =>
+    related[name].some(
+      (row) => !["REJECTED", "CANCELLED"].includes(String(row.status)),
+    ),
+  );
+  const amended = related[BG_COLLECTIONS.amendments].some(
+    (row) => row.appliedAt || row.applyPending,
+  );
+  const changes = bg
+    ? bgChangeRule(
+        settings.data,
+        {
+          entryType: bg.entryType,
+          status: bg.status,
+          addedOn: toBgDateInput(bg.createdAt) || null,
+        },
+        stepped || amended,
+        bgToday(),
+      )
+    : null;
+
+  const strip: DailyStat[] = bg
+    ? [
+        {
+          label: "Amount now",
+          value: money(bg.currentAmount),
+          hint:
+            bg.originalAmount !== bg.currentAmount
+              ? `Issued for ${money(bg.originalAmount)}`
+              : undefined,
+        },
+        {
+          label: "Expiry",
+          value: formatBgDate(bg.currentExpiryDate),
+          hint: open ? dayWords(bg.currentExpiryDate) : undefined,
+        },
+        {
+          label: "Claim expiry",
+          value: formatBgDate(bg.currentClaimExpiryDate),
+          hint: open ? dayWords(bg.currentClaimExpiryDate) : undefined,
+        },
+        {
+          label: "Margin",
+          value: money(
+            bg.fdMarginAmount + bg.cashMarginAmount + bg.otherCollateralAmount,
+          ),
+          hint: `Needed ${money(bg.requiredMarginAmount)}`,
+        },
+        { label: "Original is with", value: bg.currentCustodian || "-" },
+      ]
+    : [
+        { label: "Requested amount", value: money(request!.requestedAmount) },
+        { label: "Expiry", value: formatBgDate(request!.proposedExpiryDate) },
+        {
+          label: "Claim expiry",
+          value: formatBgDate(request!.proposedClaimExpiryDate),
+        },
+        { label: "Required margin", value: money(request!.requiredMarginAmount) },
+        {
+          label: position ? "Waiting for" : "Requested by",
+          value: position ? position.stage.name : request!.requestedByName || "-",
+          hint: position
+            ? `Stage ${position.index + 1} of ${position.plan.length}`
+            : undefined,
+        },
+      ];
+
+  const needed = BG_DOCUMENT_STEPS.filter(([, , on]) =>
+    bg ? on === "bg" && open : on === "request",
+  )
+    .filter(
+      ([key]) =>
+        key !== "mandatoryRequestDocuments" ||
+        (settings.approvalRequired && editable),
+    )
+    .map(([key, step]) => ({ step, types: settings[key] }));
+
   return (
     <div className="space-y-4">
       <PageHeader
         backHref="/bank-guarantee/register"
         backLabel="Back to BG register"
-        title={title}
-        badge={
-          <StatusBadge status={status}>{bgLabel(status)}</StatusBadge>
-        }
-        description={
-          <>
-            {bg?.beneficiaryName || request?.beneficiaryName} ·{" "}
-            {bg?.projectName || request?.projectName}
-          </>
-        }
+        title={bg?.bankBgNumber || request?.referenceNumber || id}
+        badge={<BGStatus status={live} />}
         actions={
-          bg || request?.status === "APPROVED" ? (
-            <>
-              {request?.status === "APPROVED" && !bg && (
+          <>
+            {editable && (
+              <>
+                <Button asChild variant="outline">
+                  <Link href={`/bank-guarantee/${request.id}/edit`}>
+                    <Pencil className="mr-2 h-4 w-4" />
+                    Edit
+                  </Link>
+                </Button>
+                <Button
+                  disabled={busy}
+                  onClick={() =>
+                    void act(
+                      () => submitBGRequest(request.id, actor),
+                      "BG request submitted",
+                    )
+                  }
+                >
+                  {busy ? (
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="mr-2 h-4 w-4" />
+                  )}
+                  Submit
+                </Button>
+              </>
+            )}
+            {request && decisions.length > 0 && (
+              <BGDecisionButtons request={request} onDone={() => void load()} />
+            )}
+            {!bg &&
+              request?.status === "APPROVED" &&
+              (may("Issue", "BG Issuance") || may("Add", "BG Issuance")) && (
                 <Button asChild>
-                  <Link href={`/bank-guarantee/${request.id}/issue`}>Issue BG</Link>
+                  <Link href={`/bank-guarantee/${request.id}/issue`}>
+                    Issue BG
+                  </Link>
                 </Button>
               )}
-              {bg && (
-                <>
-                  <Button asChild variant="outline">
-                    <Link href={`/bank-guarantee/${bg.id}/extend`}>Extend</Link>
-                  </Button>
-                  <Button asChild variant="outline">
-                    <Link href={`/bank-guarantee/${bg.id}/invoke`}>Invoke</Link>
-                  </Button>
-                  <Button asChild>
-                    <Link href={`/bank-guarantee/${bg.id}/cancel`}>
-                      Cancel / Release
-                    </Link>
-                  </Button>
-                </>
-              )}
-            </>
-          ) : undefined
+            {withdrawable && (
+              <Button variant="outline" onClick={() => setWithdrawing(true)}>
+                <Ban className="mr-2 h-4 w-4" />
+                Cancel Request
+              </Button>
+            )}
+            {bg && changes?.edit && may("Edit", "BG Register") && (
+              <Button asChild variant="outline">
+                <Link href={`/bank-guarantee/${bg.id}/edit`}>
+                  <Pencil className="mr-2 h-4 w-4" />
+                  Edit
+                </Link>
+              </Button>
+            )}
+            {bg && changes?.remove && may("Delete", "BG Register") && (
+              <Button variant="outline" onClick={() => setDeleting(true)}>
+                <Trash2 className="mr-2 h-4 w-4" />
+                Delete
+              </Button>
+            )}
+            {open && may("Add", "Extension & Amendment") && (
+              <Button asChild variant="outline">
+                <Link href={`/bank-guarantee/${bg.id}/extend`}>Extend</Link>
+              </Button>
+            )}
+            {open && may("Add", "Invocation & Claims") && (
+              <Button asChild variant="outline">
+                <Link href={`/bank-guarantee/${bg.id}/invoke`}>
+                  Record Claim
+                </Link>
+              </Button>
+            )}
+            {open && may("Request", "Cancellation & Release") && (
+              <Button asChild variant="outline">
+                <Link href={`/bank-guarantee/${bg.id}/cancel`}>
+                  Cancel BG
+                </Link>
+              </Button>
+            )}
+          </>
         }
       />
-      {bg && (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          <Metric
-            label="Current Amount"
-            value={formatBgCurrency(bg.currentAmount, bg.currency)}
-          />
-          <Metric
-            label="Expiry"
-            value={`${toBgDateInput(bg.currentExpiryDate)} · ${daysToBgDate(bg.currentExpiryDate)}d`}
-          />
-          <Metric
-            label="Claim Expiry"
-            value={toBgDateInput(bg.currentClaimExpiryDate)}
-          />
-          <Metric
-            label="Required Margin"
-            value={formatBgCurrency(bg.requiredMarginAmount, bg.currency)}
-          />
-          <Metric
-            label="Current Custodian"
-            value={bg.currentCustodian || "Not recorded"}
-          />
-        </div>
+      {request?.approvalComments && !bg && (
+        <BGNotice>
+          {bgLabel(request.status)}: {request.approvalComments}
+        </BGNotice>
       )}
-      <Tabs defaultValue="overview">
-        <TabsList className="flex h-auto justify-start">
+      <DailyStatStrip items={strip} />
+      <Tabs defaultValue="overview" className="space-y-4">
+        <TabsList className="flex h-auto justify-start overflow-x-auto">
           <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="contract">Contract</TabsTrigger>
-          <TabsTrigger value="validity">Validity</TabsTrigger>
-          <TabsTrigger value="margin">Margin</TabsTrigger>
-          <TabsTrigger value="commission">Commission</TabsTrigger>
-          <TabsTrigger value="extensions">Extensions</TabsTrigger>
-          <TabsTrigger value="movement">Movement</TabsTrigger>
-          <TabsTrigger value="invocation">Invocation</TabsTrigger>
-          <TabsTrigger value="cancellation">Cancellation</TabsTrigger>
           <TabsTrigger value="documents">Documents</TabsTrigger>
-          <TabsTrigger value="approvals">Approvals</TabsTrigger>
-          <TabsTrigger value="audit">Audit</TabsTrigger>
+          {bg && <TabsTrigger value="changes">Changes</TabsTrigger>}
+          {bg && <TabsTrigger value="original">Original BG</TabsTrigger>}
+          <TabsTrigger value="money">Margin & Charges</TabsTrigger>
+          <TabsTrigger value="approval">Approval</TabsTrigger>
+          <TabsTrigger value="history">History</TabsTrigger>
         </TabsList>
-        <TabsContent value="overview">
-          <Info
-            items={
-              bg
-                ? {
-                    Reference: bg.internalReferenceNumber,
-                    "BG Number": bg.bankBgNumber,
-                    Bank: bg.bankName,
-                    Beneficiary: bg.beneficiaryName,
-                    Project: bg.projectName,
-                    Purpose: bgLabel(bg.purpose),
-                    Amount: formatBgCurrency(bg.currentAmount, bg.currency),
-                    "Issue Date": toBgDateInput(bg.issueDate),
-                    Status: bgLabel(bg.status),
-                  }
-                : {
-                    Reference: request?.referenceNumber,
-                    Beneficiary: request?.beneficiaryName,
-                    Project: request?.projectName,
-                    Bank: request?.preferredBankName,
-                    Amount: formatBgCurrency(
-                      request?.requestedAmount || 0,
-                      request?.currency,
+        <TabsContent value="overview" className="space-y-4">
+          <Facts
+            title="Guarantee"
+            rows={[
+              ["Reference", bg?.internalReferenceNumber || request?.referenceNumber],
+              ["Bank BG number", bg?.bankBgNumber],
+              ["Purpose", bgLabel(record.purpose)],
+              ["Beneficiary", record.beneficiaryName],
+              ["Project", record.projectName],
+              ["Bank", bg?.bankName || request?.preferredBankName],
+              ["Issue date", bg && formatBgDate(bg.issueDate)],
+              [
+                "Start date",
+                formatBgDate(bg?.startDate ?? request?.proposedStartDate),
+              ],
+              [
+                "First expiry",
+                bg &&
+                  toBgDate(bg.originalExpiryDate)?.getTime() !==
+                    toBgDate(bg.currentExpiryDate)?.getTime() &&
+                  formatBgDate(bg.originalExpiryDate),
+              ],
+              ["Claim period", `${record.claimPeriodDays || 0} days`],
+              ["Auto-extension clause", record.autoExtensionClause ? "Yes" : "No"],
+              [
+                bg?.entryType === "DIRECT" ? "Added directly by" : "Requested by",
+                bg?.entryType === "DIRECT"
+                  ? bg.createdByName
+                  : request?.requestedByName || bg?.createdByName,
+              ],
+              ["Description", request?.description],
+              ["Remarks", record.remarks],
+            ].filter(([, value]) => value) as Array<[string, ReactNode]>}
+          />
+          {(contract?.contractReference ||
+            contract?.contractNumber ||
+            contract?.tenderNumber ||
+            contract?.workOrderNumber ||
+            Number(contract?.contractValue) > 0) && (
+            <Facts
+              title="Contract"
+              rows={[
+                ["Tender", contract?.tenderNumber],
+                [
+                  "Contract",
+                  contract?.contractNumber || contract?.contractReference,
+                ],
+                ["Work order", contract?.workOrderNumber],
+                ["Contract value", money(contract?.contractValue)],
+                ["Required BG %", `${contract?.bgPercentage || 0}%`],
+                [
+                  "Required BG",
+                  money(
+                    calculateRequiredBgAmount(
+                      contract?.contractValue || 0,
+                      contract?.bgPercentage || 0,
                     ),
-                    Status: bgLabel(request?.status),
-                  }
-            }
-          />
-        </TabsContent>
-        <TabsContent value="contract">
-          <Info
-            items={{
-              Tender: request?.tenderNumber,
-              Contract: request?.contractNumber,
-              "Work Order": request?.workOrderNumber,
-              "Contract Value": formatBgCurrency(request?.contractValue || 0),
-              "BG Percentage": `${request?.bgPercentage || 0}%`,
-              "Required BG": formatBgCurrency(request?.requiredBgAmount || 0),
-              "Balance Requirement": formatBgCurrency(
-                request?.balanceBgRequirement || 0,
-              ),
-            }}
-          />
-        </TabsContent>
-        <TabsContent value="validity">
-          <Info
-            items={{
-              "Original Expiry": toBgDateInput(
-                bg?.originalExpiryDate || request?.proposedExpiryDate,
-              ),
-              "Current Expiry": toBgDateInput(
-                bg?.currentExpiryDate || request?.proposedExpiryDate,
-              ),
-              "Original Claim Expiry": toBgDateInput(
-                bg?.originalClaimExpiryDate || request?.proposedClaimExpiryDate,
-              ),
-              "Current Claim Expiry": toBgDateInput(
-                bg?.currentClaimExpiryDate || request?.proposedClaimExpiryDate,
-              ),
-              "Claim Period": `${bg?.claimPeriodDays || request?.claimPeriodDays || 0} days`,
-              "Extension Decision": bgLabel(bg?.extensionDecision),
-            }}
-          />
-        </TabsContent>
-        <TabsContent value="margin">
-          {table(FD_COLLECTIONS.assignments, [
-            ["fdNumber", "FD Number"],
-            ["bankName", "Bank"],
-            ["assignmentAmount", "Assigned", money],
-            ["activeAmount", "Active", money],
-            ["obligationEndDate", "Claim End", dateText],
-            ["status", "Status", statusText],
-          ])}
-        </TabsContent>
-        <TabsContent value="commission">
-          {table(BG_COLLECTIONS.commissions, [
-            ["commissionType", "Type", labelText],
-            ["calculatedCommission", "Internal", money],
-            ["bankChargedCommission", "Bank", money],
-            ["gstAmount", "GST", money],
-            ["differenceAmount", "Difference", money],
-            ["reconciliationStatus", "Status", statusText],
-          ])}
-        </TabsContent>
-        <TabsContent value="extensions">
-          {table(BG_COLLECTIONS.extensions, [
-            ["extensionReference", "Reference"],
-            ["previousExpiryDate", "Previous", dateText],
-            ["proposedExpiryDate", "Proposed", dateText],
-            ["additionalCommission", "Commission", money],
-            ["status", "Status", statusText],
-          ])}
-          {table(BG_COLLECTIONS.amendments, [
-            ["amendmentNumber", "Amendment"],
-            ["amendmentType", "Type", labelText],
-            ["existingValue", "Existing"],
-            ["proposedValue", "Proposed"],
-            ["status", "Status", statusText],
-          ])}
-        </TabsContent>
-        <TabsContent value="movement">
-          {table(BG_COLLECTIONS.movements, [
-            ["movementType", "Movement", labelText],
-            ["fromLocation", "From"],
-            ["toLocation", "To"],
-            ["dispatchDate", "Dispatch", dateText],
-            ["trackingNumber", "Tracking"],
-            ["currentCustodian", "Custodian"],
-          ])}
-          {table(BG_COLLECTIONS.acknowledgements, [
-            ["acknowledgementNumber", "Acknowledgement"],
-            ["deliveryDate", "Delivery", dateText],
-            ["receivedBy", "Received By"],
-            ["status", "Status", statusText],
-          ])}
-        </TabsContent>
-        <TabsContent value="invocation">
-          {table(BG_COLLECTIONS.invocations, [
-            ["noticeNumber", "Notice"],
-            ["receivedDate", "Received", dateText],
-            ["claimedAmount", "Claimed", money],
-            ["claimReason", "Reason"],
-            ["settlementAmount", "Settlement", money],
-            ["status", "Status", statusText],
-          ])}
-        </TabsContent>
-        <TabsContent value="cancellation">
-          {table(BG_COLLECTIONS.cancellations, [
-            ["requestDate", "Requested", dateText],
-            ["reason", "Reason"],
-            ["bankReference", "Bank Ref"],
-            ["bankConfirmationDate", "Confirmation", dateText],
-            ["fdReleaseAmount", "FD Release", money],
-            ["status", "Status", statusText],
-          ])}
+                  ),
+                ],
+              ]}
+            />
+          )}
         </TabsContent>
         <TabsContent value="documents">
-          {table(BG_COLLECTIONS.documents, [
-            ["documentType", "Type", labelText],
-            ["fileName", "File"],
-            ["version", "Version"],
-            ["referenceNumber", "Reference"],
-            ["status", "Status", statusText],
-          ])}
+          <BGDocumentPanel
+            requestId={request?.id}
+            bgId={bg?.id}
+            needed={needed}
+          />
         </TabsContent>
-        <TabsContent value="approvals">
-          {table(BG_COLLECTIONS.approvals, [
-            ["recordType", "Record"],
-            ["stage", "Stage", labelText],
-            ["requiredRole", "Required Role"],
-            ["status", "Status", statusText],
-            ["decidedByName", "Decided By"],
-            ["comments", "Comments"],
-          ])}
+        {bg && (
+          <TabsContent value="changes" className="space-y-4">
+            <List
+              title="Extensions"
+              noun="extension"
+              rows={related[BG_COLLECTIONS.extensions]}
+              columns={[
+                { header: "Requested", mobile: "title", cell: (row) => <DateText date={row.requestDate} /> },
+                { header: "From", cell: (row) => <DateText date={row.previousExpiryDate} /> },
+                { header: "To", cell: (row) => <DateText date={row.proposedExpiryDate} /> },
+                { header: "Commission", align: "right", cell: (row) => money(row.additionalCommission) },
+                { header: "Reason", cell: (row) => row.reason || "-" },
+                { header: "Status", mobile: "aside", cell: status },
+              ]}
+            />
+            <List
+              title="Amendments"
+              noun="amendment"
+              rows={related[BG_COLLECTIONS.amendments]}
+              columns={[
+                { header: "Number", mobile: "title", cell: (row) => row.amendmentNumber || "-" },
+                { header: "Type", cell: (row) => bgLabel(row.amendmentType) },
+                { header: "New value", cell: (row) => row.proposedValue || "-" },
+                { header: "Reason", cell: (row) => row.reason || "-" },
+                { header: "Status", mobile: "aside", cell: status },
+              ]}
+            />
+            <List
+              title="Claims"
+              noun="claim"
+              rows={related[BG_COLLECTIONS.invocations]}
+              columns={[
+                { header: "Notice", mobile: "title", cell: (row) => row.noticeNumber || "-" },
+                { header: "Received", cell: (row) => <DateText date={row.receivedDate} /> },
+                { header: "Claimed", align: "right", cell: (row) => money(row.claimedAmount) },
+                { header: "Paid", align: "right", cell: (row) => money(row.settlementAmount) },
+                { header: "Reason", cell: (row) => row.claimReason || "-" },
+                { header: "Status", mobile: "aside", cell: status },
+              ]}
+            />
+            <List
+              title="Cancellation"
+              noun="request"
+              rows={related[BG_COLLECTIONS.cancellations]}
+              columns={[
+                { header: "Requested", mobile: "title", cell: (row) => <DateText date={row.requestDate} /> },
+                { header: "Reason", cell: (row) => row.reason || "-" },
+                { header: "Bank reference", cell: (row) => row.bankReference || "-" },
+                { header: "Confirmed", cell: (row) => <DateText date={row.bankConfirmationDate} /> },
+                { header: "Status", mobile: "aside", cell: status },
+              ]}
+            />
+          </TabsContent>
+        )}
+        {bg && (
+          <TabsContent value="original" className="space-y-4">
+            <List
+              title="Movements"
+              noun="movement"
+              rows={related[BG_COLLECTIONS.movements]}
+              columns={[
+                { header: "Movement", mobile: "title", cell: (row) => bgLabel(row.movementType) },
+                { header: "Date", cell: (row) => <DateText date={row.dispatchDate} /> },
+                { header: "From", cell: (row) => row.fromLocation || "-" },
+                { header: "To", cell: (row) => row.toLocation || "-" },
+                { header: "Tracking", cell: (row) => row.trackingNumber || "-" },
+                { header: "Now with", cell: (row) => row.currentCustodian || "-" },
+              ]}
+            />
+            <List
+              title="Acknowledgements"
+              noun="acknowledgement"
+              rows={related[BG_COLLECTIONS.acknowledgements]}
+              columns={[
+                { header: "Number", mobile: "title", cell: (row) => row.acknowledgementNumber || "-" },
+                { header: "Delivered", cell: (row) => <DateText date={row.deliveryDate} /> },
+                { header: "Received by", cell: (row) => row.receivedBy || "-" },
+                { header: "Status", mobile: "aside", cell: status },
+              ]}
+            />
+          </TabsContent>
+        )}
+        <TabsContent value="money" className="space-y-4">
+          <Facts
+            title="Margin"
+            rows={[
+              ["Margin type", BG_MARGIN_TYPES.find(([value]) => value === request?.marginType)?.[1]],
+              ["Margin %", `${record.marginPercentage || 0}%`],
+              ["Required", money(record.requiredMarginAmount)],
+              ["FD margin", money(record.fdMarginAmount)],
+              ["Cash margin", money(record.cashMarginAmount)],
+              ["Other collateral", money(record.otherCollateralAmount)],
+            ]}
+          />
+          <List
+            title="Fixed deposits held"
+            noun="deposit"
+            rows={deposits}
+            columns={[
+              { header: "FD", mobile: "title", cell: (row) => row.fdNumber },
+              { header: "Assigned", align: "right", cell: (row) => money(row.assignmentAmount, "INR") },
+              { header: "Held now", align: "right", cell: (row) => money(assignmentOutstanding(row), "INR") },
+              { header: "Until", cell: (row) => <DateText date={row.obligationEndDate} /> },
+              { header: "Status", mobile: "aside", cell: status },
+            ]}
+          />
+          {bg && (
+            <List
+              title="Charges"
+              noun="entry"
+              rows={related[BG_COLLECTIONS.commissions]}
+              columns={[
+                { header: "Type", mobile: "title", cell: (row) => bgLabel(row.commissionType) },
+                { header: "From", cell: (row) => <DateText date={row.calculationFromDate} /> },
+                { header: "To", cell: (row) => <DateText date={row.calculationToDate} /> },
+                { header: "Charged", align: "right", cell: (row) => money(row.bankChargedCommission) },
+                { header: "GST", align: "right", cell: (row) => money(row.gstAmount) },
+                { header: "Difference", align: "right", cell: (row) => money(row.differenceAmount) },
+                {
+                  header: "Status",
+                  mobile: "aside",
+                  cell: (row) => status({ status: row.reconciliationStatus }),
+                },
+              ]}
+            />
+          )}
         </TabsContent>
-        <TabsContent value="audit">
-          {table(BG_COLLECTIONS.audit, [
-            ["createdAt", "Date", dateText],
-            ["action", "Action", labelText],
-            ["summary", "Summary"],
-            ["userName", "User"],
-            ["reason", "Reason"],
-          ])}
+        <TabsContent value="approval">
+          {request?.approvalStatus === "NOT_REQUIRED" ||
+          bg?.entryType === "DIRECT" ? (
+            <BGNotice>
+              {bg?.entryType === "DIRECT"
+                ? "This BG was added directly to the register, so it has no approval."
+                : "No approval was needed when this request was submitted."}
+            </BGNotice>
+          ) : (
+            <List
+              title="Approval"
+              noun="step"
+              rows={approvals}
+              columns={[
+                { header: "Stage", mobile: "title", cell: (row) => /^[A-Z_]+$/.test(String(row.stage)) ? bgLabel(row.stage) : row.stage || "-" },
+                { header: "Asked on", cell: (row) => <DateText date={row.requestedAt} /> },
+                { header: "Decided by", cell: (row) => row.decidedByName || "-" },
+                { header: "Decided on", cell: (row) => <DateText date={row.decidedAt} /> },
+                { header: "Remarks", cell: (row) => row.comments || "-" },
+                { header: "Status", mobile: "aside", cell: status },
+              ]}
+            />
+          )}
+        </TabsContent>
+        <TabsContent value="history">
+          <List
+            title="History"
+            noun="entry"
+            rows={history}
+            columns={[
+              { header: "Date", cell: (row) => <DateText date={row.createdAt} /> },
+              { header: "What", mobile: "title", cell: (row) => row.summary || bgLabel(row.action) },
+              { header: "By", cell: (row) => row.userName || "-" },
+              { header: "Reason", cell: (row) => row.reason || "-" },
+            ]}
+          />
         </TabsContent>
       </Tabs>
+      <FormDialog
+        open={deleting}
+        onOpenChange={(next) => !busy && setDeleting(next)}
+        size="sm"
+        title={`Delete ${bg?.bankBgNumber ?? ""}?`}
+        description="It leaves the register, and the bank limit, deposits and cash margin it holds are given back. The history keeps who deleted it and why."
+        submitLabel="Delete BG"
+        cancelLabel="Keep It"
+        submitting={busy}
+        submitDisabled={!reason.trim()}
+        onSubmit={async (event) => {
+          event.preventDefault();
+          setBusy(true);
+          try {
+            await deleteBankGuarantee(bg!.id, reason, actor);
+            toast({ title: "BG deleted", description: bg!.bankBgNumber });
+            router.push("/bank-guarantee/register");
+          } catch (error) {
+            toast({
+              title: "The BG was not deleted",
+              description: error instanceof Error ? error.message : "Try again.",
+              variant: "destructive",
+            });
+            setBusy(false);
+          }
+        }}
+      >
+        <div className="space-y-1.5">
+          <Label htmlFor="bg-delete" className="text-xs font-medium">
+            Reason
+            <span className="ml-0.5 text-rose-500" aria-hidden="true">
+              *
+            </span>
+          </Label>
+          <Textarea
+            id="bg-delete"
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+          />
+        </div>
+      </FormDialog>
+      <FormDialog
+        open={withdrawing}
+        onOpenChange={(next) => !busy && setWithdrawing(next)}
+        size="sm"
+        title="Cancel this request?"
+        description="The bank limit and the fixed deposits it holds are given back."
+        submitLabel="Cancel Request"
+        cancelLabel="Keep It"
+        submitting={busy}
+        submitDisabled={!reason.trim()}
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (
+            await act(
+              () => cancelBGRequest(request!.id, reason, actor),
+              "BG request cancelled",
+            )
+          )
+            setWithdrawing(false);
+        }}
+      >
+        <div className="space-y-1.5">
+          <Label htmlFor="bg-withdraw" className="text-xs font-medium">
+            Reason
+            <span className="ml-0.5 text-rose-500" aria-hidden="true">
+              *
+            </span>
+          </Label>
+          <Textarea
+            id="bg-withdraw"
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+          />
+        </div>
+      </FormDialog>
     </div>
   );
 }
-const money = (value: any) => formatBgCurrency(Number(value || 0)),
-  dateText = (value: any) => toBgDateInput(value),
-  labelText = (value: any) => bgLabel(value),
-  statusText = (value: any) =>
-    value ? (
-      <StatusBadge status={String(value)}>{bgLabel(value)}</StatusBadge>
-    ) : (
-      "-"
-    );
-function Metric({ label, value }: { label: string; value: string }) {
-  return (
-    <Card>
-      <CardContent className="p-4">
-        <p className="text-xs text-muted-foreground">{label}</p>
-        <p className="mt-1 font-bold">{value}</p>
-      </CardContent>
-    </Card>
-  );
-}
-function Info({ items }: { items: Record<string, unknown> }) {
-  return (
-    <Card>
-      <CardContent className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3">
-        {Object.entries(items).map(([key, value]) => (
-          <div key={key}>
-            <p className="text-xs text-muted-foreground">{key}</p>
-            <p className="font-medium">{String(value ?? "-")}</p>
-          </div>
-        ))}
-      </CardContent>
-    </Card>
-  );
-}
-function SimpleTable({
-  rows,
-  columns,
-}: {
-  rows: Row[];
-  columns: Array<[string, string, ((value: any) => React.ReactNode)?]>;
-}) {
-  return (
-    <TableCard className="mb-4" count={rows.length} noun="record" scroll="natural">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                {columns.map(([key, label]) => (
-                  <TableHead key={key}>{label}</TableHead>
-                ))}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((row) => (
-                <TableRow key={row.id}>
-                  {columns.map(([key, , formatter]) => (
-                    <TableCell key={key}>
-                      {formatter
-                        ? formatter(row[key])
-                        : String(row[key] ?? "-")}
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))}
-              {!rows.length && (
-                <TableRow>
-                  <TableCell
-                    colSpan={columns.length}
-                    className="h-24 text-center text-muted-foreground"
-                  >
-                    No records.
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
-    </TableCard>
-  );
+function dayWords(date: unknown) {
+  const days = daysToBgDate(date);
+  if (days === null) return undefined;
+  return days < 0
+    ? `${-days} days ago`
+    : days === 0
+      ? "Today"
+      : `In ${days} days`;
 }

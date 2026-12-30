@@ -1,590 +1,522 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { collection, getDocs, query, where } from "firebase/firestore";
-import { Check, Loader2, Plus, RefreshCw, ShieldAlert } from "lucide-react";
-import { db } from "@/lib/firebase";
-import { useAuth } from "@/components/auth/AuthProvider";
-import { useAuthorization } from "@/hooks/useAuthorization";
+/** Fixed deposits held as margin: what is held now, and holding more for a request or an issued BG. */
+
+import { useMemo, useState } from "react";
+import { Plus } from "lucide-react";
+import {
+  BG_LIST,
+  BGDenied,
+  BGFailed,
+  BGLoading,
+  BGNotice,
+  DateText,
+  FormField,
+  RefreshButton,
+  useBG,
+  useBGRecords,
+} from "@/components/bank-guarantee/bg-kit";
+import { SearchSelect } from "@/components/bill-tracking/bt-pickers";
+import { DailyStatStrip } from "@/components/daily-requisition/module-shell";
+import { DataList } from "@/components/shared/data-list";
+import { FilterBar } from "@/components/shared/filter-bar";
+import { FormDialog } from "@/components/shared/form-dialog";
+import { PageHeader } from "@/components/shared/page-header";
+import { StatusBadge } from "@/components/shared/status-badge";
+import { TableCard } from "@/components/shared/table-card";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
-import { reserveBGFdMargin, type BGActor } from "@/lib/bank-guarantee-service";
 import {
   BG_COLLECTIONS,
-  BG_PERMISSION_MODULE,
   bgLabel,
+  bgToday,
   formatBgCurrency,
+  formatBgDate,
+  isClosedBg,
   toBgDate,
   toBgDateInput,
   type BGRequest,
+  type BankGuarantee,
 } from "@/lib/bank-guarantee";
+import { reserveBGFdMargin } from "@/lib/bank-guarantee-service";
 import {
   FD_COLLECTIONS,
-  calculateAvailableAmount,
-  calculateEligibleValue,
+  RESERVED_ASSIGNMENT_STATUSES,
+  assignmentOutstanding,
   isActiveFd,
   type FDAssignment,
   type FixedDeposit,
 } from "@/lib/fixed-deposit";
-import { Button } from "@/components/ui/button";
-import { PageHeader } from "@/components/shared/page-header";
-import { StatusBadge } from "@/components/shared/status-badge";
-import { TableCard } from "@/components/shared/table-card";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Textarea } from "@/components/ui/textarea";
+
+const NAMES = [
+  BG_COLLECTIONS.requests,
+  BG_COLLECTIONS.guarantees,
+  FD_COLLECTIONS.deposits,
+  FD_COLLECTIONS.assignments,
+];
+/** A request or an issued guarantee, as the dialog needs it. */
+interface Holder {
+  id: string;
+  issued: boolean;
+  number: string;
+  party: string;
+  projectId: string;
+  projectName: string;
+  bankId: string;
+  bankName: string;
+  amount: number;
+  marginPercentage: number;
+  required: number;
+  until: unknown;
+  purpose: string;
+}
+const HOLDING = [...RESERVED_ASSIGNMENT_STATUSES, "ACTIVE", "PARTIALLY_RELEASED"];
 
 export default function BGMarginWorkspace() {
-  const { user } = useAuth();
-  const { can, isLoading: authLoading } = useAuthorization();
   const { toast } = useToast();
-  const organizationId = user?.organizationId || "default";
-  const [requests, setRequests] = useState<BGRequest[]>([]),
-    [fds, setFds] = useState<FixedDeposit[]>([]),
-    [assignments, setAssignments] = useState<FDAssignment[]>([]),
-    [requestId, setRequestId] = useState(""),
-    [selected, setSelected] = useState<Record<string, number>>({}),
-    [open, setOpen] = useState(false),
-    [remarks, setRemarks] = useState(""),
-    [loading, setLoading] = useState(true),
-    [saving, setSaving] = useState(false);
-  const canView = can("View", `${BG_PERMISSION_MODULE}.Margin & FD Linkage`),
-    canReserve =
-      can("Reserve", `${BG_PERMISSION_MODULE}.Margin & FD Linkage`) ||
-      can("Assign", `${BG_PERMISSION_MODULE}.Margin & FD Linkage`);
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [requestSnap, fdSnap, assignmentSnap] = await Promise.all([
-        getDocs(
-          query(
-            collection(db, BG_COLLECTIONS.requests),
-            where("organizationId", "==", organizationId),
-          ),
-        ),
-        getDocs(
-          query(
-            collection(db, FD_COLLECTIONS.deposits),
-            where("organizationId", "==", organizationId),
-          ),
-        ),
-        getDocs(
-          query(
-            collection(db, FD_COLLECTIONS.assignments),
-            where("organizationId", "==", organizationId),
-          ),
-        ),
-      ]);
-      setRequests(
-        requestSnap.docs
-          .map((item) => ({ id: item.id, ...item.data() }) as BGRequest)
-          .filter(
-            (item) =>
-              [
-                "APPROVED",
-                "PENDING_FINANCE_APPROVAL",
-                "PENDING_DIRECTOR_APPROVAL",
-              ].includes(item.status) &&
-              ["FD", "COMBINED"].includes(item.marginType),
-          ),
-      );
-      setFds(
-        fdSnap.docs
-          .map((item) => ({ id: item.id, ...item.data() }) as FixedDeposit)
-          .filter((item) => !item.isDeleted && isActiveFd(item)),
-      );
-      setAssignments(
-        assignmentSnap.docs
-          .map((item) => ({ id: item.id, ...item.data() }) as FDAssignment)
-          .filter((item) => item.instrumentType === "BG"),
-      );
-    } catch {
-      toast({
-        title: "Unable to load BG collateral data",
-        variant: "destructive",
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, [organizationId, toast]);
-  useEffect(() => {
-    if (!authLoading && canView) void load();
-    else if (!authLoading) setLoading(false);
-  }, [authLoading, canView, load]);
-  const request = requests.find((item) => item.id === requestId),
-    existing = assignments
-      .filter(
-        (item) =>
-          item.instrumentId === requestId &&
-          ["RESERVED", "PENDING_APPROVAL", "ACTIVE"].includes(item.status),
-      )
-      .reduce(
-        (sum, item) =>
-          sum +
-          Math.max(
-            0,
-            Number(item.activeAmount || item.assignmentAmount || 0) -
-              Number(item.releasedAmount || 0),
-          ),
-        0,
-      ),
-    required = Math.max(
-      0,
-      Number(request?.requiredMarginAmount || 0) -
-        Number(request?.cashMarginAmount || 0) -
-        Number(request?.otherCollateralAmount || 0),
-    ),
-    selectedTotal = Object.values(selected).reduce(
-      (sum, value) => sum + Number(value || 0),
-      0,
-    );
-  const available = useMemo(
+  const { actor, may, settings, waiting } = useBG();
+  const mayView = may("View", "Margin & FD Linkage");
+  const mayHold =
+    may("Reserve", "Margin & FD Linkage") || may("Assign", "Margin & FD Linkage");
+  const { rows, loading, failed, busy, reload } = useBGRecords(
+    NAMES,
+    !waiting && mayView,
+  );
+  const [open, setOpen] = useState(false);
+  const [holderId, setHolderId] = useState("");
+  const [chosen, setChosen] = useState<Record<string, number>>({});
+  const [remarks, setRemarks] = useState("");
+  const [exception, setException] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [search, setSearch] = useState("");
+
+  const assignments = rows<FDAssignment>(FD_COLLECTIONS.assignments).filter(
+    (row) => row.instrumentType === "BG",
+  );
+  const deposits = useMemo(
     () =>
-      fds
-        .map((fd) => ({
-          ...fd,
-          currentAvailable: Number(
-            fd.availableAmount ||
-              calculateAvailableAmount(
-                fd.eligibleValue ||
-                  calculateEligibleValue(
-                    fd.principalAmount,
-                    fd.eligibleMarginPercentage,
-                  ),
-                fd.bgUtilizedAmount,
-                fd.lcUtilizedAmount,
-                fd.reservedAmount,
-              ),
-          ),
-        }))
-        .filter((fd) => fd.currentAvailable > 0)
+      rows<FixedDeposit>(FD_COLLECTIONS.deposits)
+        .filter((fd) => isActiveFd(fd) && Number(fd.availableAmount || 0) > 0)
         .sort(
           (a, b) =>
             (toBgDate(a.maturityDate)?.getTime() || 0) -
             (toBgDate(b.maturityDate)?.getTime() || 0),
         ),
-    [fds],
+    [rows],
   );
-  const reserve = async () => {
-    if (!user || !request || !canReserve) return;
+  if (waiting) return <BGLoading />;
+  if (!mayView) return <BGDenied what="see BG margins" />;
+
+  const heldFor = (id: string) =>
+    assignments
+      .filter((row) => row.instrumentId === id && HOLDING.includes(row.status))
+      .reduce((sum, row) => sum + assignmentOutstanding(row), 0);
+  const holders: Holder[] = [
+    ...rows<BGRequest>(BG_COLLECTIONS.requests)
+      .filter(
+        (row) =>
+          (row.status === "APPROVED" || row.status.startsWith("PENDING_")) &&
+          ["FD", "COMBINED"].includes(row.marginType),
+      )
+      .map((row) => ({
+        id: row.id,
+        issued: false,
+        number: row.referenceNumber,
+        party: row.beneficiaryName,
+        projectId: row.projectId,
+        projectName: row.projectName,
+        bankId: row.preferredBankId,
+        bankName: row.preferredBankName,
+        amount: row.requestedAmount,
+        marginPercentage: row.marginPercentage,
+        required: Math.max(
+          0,
+          row.requiredMarginAmount -
+            Number(row.cashMarginAmount || 0) -
+            Number(row.otherCollateralAmount || 0),
+        ),
+        until: row.proposedClaimExpiryDate,
+        purpose: row.purpose,
+      })),
+    ...rows<BankGuarantee>(BG_COLLECTIONS.guarantees)
+      .filter((row) => !isClosedBg(row))
+      .map((row) => ({
+        id: row.id,
+        issued: true,
+        number: row.bankBgNumber,
+        party: row.beneficiaryName,
+        projectId: row.projectId,
+        projectName: row.projectName,
+        bankId: row.bankId,
+        bankName: row.bankName,
+        amount: row.currentAmount,
+        marginPercentage: row.marginPercentage,
+        required: Math.max(
+          Number(row.fdMarginAmount || 0),
+          row.requiredMarginAmount -
+            Number(row.cashMarginAmount || 0) -
+            Number(row.otherCollateralAmount || 0),
+          0,
+        ),
+        until: row.currentClaimExpiryDate,
+        purpose: row.purpose,
+      })),
+  ];
+  const holder = holders.find((row) => row.id === holderId);
+  const already = holder ? heldFor(holder.id) : 0;
+  const needed = holder ? Math.max(0, holder.required - already) : 0;
+  const total = Object.values(chosen).reduce((sum, value) => sum + value, 0);
+  const usable = deposits
+    .map((fd) => ({
+      ...fd,
+      available: Number(fd.availableAmount || 0),
+      otherBank: fd.bankId !== holder?.bankId,
+      early:
+        (toBgDate(fd.maturityDate)?.getTime() || 0) <
+        (toBgDate(holder?.until)?.getTime() || 0),
+    }))
+    .filter((fd) => settings.allowCrossBankFdWithApproval || !fd.otherBank);
+  const picked = usable.filter((fd) => fd.id in chosen);
+  const unusual =
+    picked.some((fd) => fd.otherBank || fd.early) ||
+    (total > 0 && Math.abs(total - needed) > 0.01);
+  const mayExcept = may("Override", "Margin & FD Linkage");
+  const money = (value: number) => formatBgCurrency(value);
+
+  const start = () => {
+    setHolderId("");
+    setChosen({});
+    setRemarks("");
+    setException(false);
+    setOpen(true);
+  };
+  const hold = async () => {
+    if (!holder) return;
     setSaving(true);
     try {
-      const actor: BGActor = {
-        userId: user.id,
-        userName: user.name,
-        role: user.role,
-        organizationId,
-        organizationName: user.organizationName,
-      };
       await reserveBGFdMargin(
         {
-          requestId: request.id,
-          instrumentId: request.id,
-          instrumentNumber: request.referenceNumber,
-          bankId: request.preferredBankId,
-          bankName: request.preferredBankName,
-          projectId: request.projectId,
-          projectName: request.projectName,
-          partyName: request.beneficiaryName,
-          instrumentAmount: request.requestedAmount,
-          marginPercentage: request.marginPercentage,
-          requiredMarginAmount: required,
-          assignmentDate: new Date().toISOString().slice(0, 10),
-          obligationEndDate: toBgDateInput(request.proposedClaimExpiryDate),
-          expectedReleaseDate: toBgDateInput(request.proposedClaimExpiryDate),
-          purpose: request.purpose,
+          issued: holder.issued,
+          instrumentId: holder.id,
+          instrumentNumber: holder.number,
+          bankId: holder.bankId,
+          bankName: holder.bankName,
+          projectId: holder.projectId,
+          projectName: holder.projectName,
+          partyName: holder.party,
+          instrumentAmount: holder.amount,
+          marginPercentage: holder.marginPercentage,
+          requiredMarginAmount: needed,
+          assignmentDate: bgToday(),
+          obligationEndDate: toBgDateInput(holder.until),
+          expectedReleaseDate: toBgDateInput(holder.until),
+          purpose: holder.purpose,
           remarks,
-          items: Object.entries(selected)
-            .filter(([, amount]) => amount > 0)
-            .map(([fdId, amount]) => ({ fdId, amount })),
+          exceptionApproved: unusual && exception,
+          exceptionReason: unusual && exception ? remarks : "",
+          items: picked.map((fd) => ({ fdId: fd.id, amount: chosen[fd.id] })),
         },
         actor,
       );
       toast({
-        title: "BG FD margin reserved",
-        description: `${formatBgCurrency(selectedTotal)} against ${request.referenceNumber}`,
+        title: holder.issued ? "Deposits linked to the BG" : "Margin reserved",
+        description: `${money(total)} for ${holder.number}`,
       });
-      setSelected({});
-      setRemarks("");
       setOpen(false);
-      await load();
+      reload();
     } catch (error) {
       toast({
-        title: "FD reservation failed",
-        description: error instanceof Error ? error.message : "",
+        title: "The deposits were not held",
+        description: error instanceof Error ? error.message : "Try again.",
         variant: "destructive",
       });
     } finally {
       setSaving(false);
     }
   };
-  if (authLoading || loading)
-    return (
-      <div className="flex min-h-[45vh] items-center justify-center">
-        <Loader2 className="h-7 w-7 animate-spin" />
-      </div>
-    );
-  if (!canView)
-    return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Access Denied</CardTitle>
-        </CardHeader>
-        <CardContent className="flex justify-center py-8">
-          <ShieldAlert className="h-12 w-12 text-destructive" />
-        </CardContent>
-      </Card>
-    );
+  const term = search.trim().toLowerCase();
+  const shown = assignments.filter(
+    (row) =>
+      !term ||
+      `${row.fdNumber} ${row.instrumentNumber} ${row.partyName} ${row.projectName} ${row.bankName}`
+        .toLowerCase()
+        .includes(term),
+  );
+  const sum = (statuses: string[]) =>
+    assignments
+      .filter((row) => statuses.includes(row.status))
+      .reduce((value, row) => value + assignmentOutstanding(row), 0);
+
   return (
     <div className="space-y-4">
       <PageHeader
         title="Margin & FD Linkage"
-        description="Reserve eligible FD value through claim expiry and monitor active collateral."
         actions={
           <>
-            {canReserve && (
-              <Button onClick={() => setOpen(true)}>
+            {mayHold && (
+              <Button onClick={start} disabled={loading}>
                 <Plus className="mr-2 h-4 w-4" />
-                Reserve FD Margin
+                Hold Deposits
               </Button>
             )}
-            <Button variant="outline" size="icon" onClick={() => void load()}>
-              <RefreshCw className="h-4 w-4" />
-            </Button>
+            <RefreshButton busy={busy} onClick={reload} />
           </>
         }
       />
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-        <Metric label="Available FDs" value={String(available.length)} />
-        <Metric
-          label="Eligible Available"
-          value={formatBgCurrency(
-            available.reduce((sum, item) => sum + item.currentAvailable, 0),
-          )}
-        />
-        <Metric
-          label="BG Reserved"
-          value={formatBgCurrency(
-            assignments
-              .filter((item) =>
-                ["RESERVED", "PENDING_APPROVAL"].includes(item.status),
-              )
-              .reduce(
-                (sum, item) =>
-                  sum + Number(item.activeAmount || item.assignmentAmount || 0),
-                0,
-              ),
-          )}
-        />
-        <Metric
-          label="BG Active Utilisation"
-          value={formatBgCurrency(
-            assignments
-              .filter((item) =>
-                ["ACTIVE", "PARTIALLY_RELEASED"].includes(item.status),
-              )
-              .reduce(
-                (sum, item) =>
-                  sum +
-                  Math.max(
+      {failed ? (
+        <BGFailed onRetry={reload} />
+      ) : loading ? (
+        <BGLoading />
+      ) : (
+        <>
+          <DailyStatStrip
+            items={[
+              { label: "Deposits with room", value: deposits.length },
+              {
+                label: "Free to use",
+                value: money(
+                  deposits.reduce(
+                    (value, fd) => value + Number(fd.availableAmount || 0),
                     0,
-                    Number(item.activeAmount || item.assignmentAmount || 0) -
-                      Number(item.releasedAmount || 0),
                   ),
-                0,
-              ),
-          )}
-        />
-      </div>
-      <TableCard
-        title="BG FD assignments"
-        count={assignments.length}
-        noun="assignment"
-      >
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>FD / Bank</TableHead>
-                  <TableHead>BG Request / Number</TableHead>
-                  <TableHead>Beneficiary / Project</TableHead>
-                  <TableHead className="text-right">Assigned</TableHead>
-                  <TableHead className="text-right">Active</TableHead>
-                  <TableHead>Claim End</TableHead>
-                  <TableHead>Status</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {assignments.map((item) => (
-                  <TableRow key={item.id}>
-                    <TableCell>
-                      <p className="font-medium">{item.fdNumber}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {item.bankName}
-                      </p>
-                    </TableCell>
-                    <TableCell>{item.instrumentNumber}</TableCell>
-                    <TableCell>
-                      {item.partyName || "-"}
-                      <p className="text-xs text-muted-foreground">
-                        {item.projectName || "-"}
-                      </p>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {formatBgCurrency(item.assignmentAmount)}
-                    </TableCell>
-                    <TableCell className="text-right font-semibold">
-                      {formatBgCurrency(
-                        Math.max(
-                          0,
-                          Number(item.activeAmount || item.assignmentAmount) -
-                            Number(item.releasedAmount || 0),
-                        ),
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      {toBgDateInput(item.obligationEndDate)}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      <StatusBadge status={item.status}>
-                        {bgLabel(item.status)}
-                      </StatusBadge>
-                    </TableCell>
-                  </TableRow>
-                ))}
-                {!assignments.length && (
-                  <TableRow>
-                    <TableCell
-                      colSpan={7}
-                      className="h-28 text-center text-muted-foreground"
-                    >
-                      No BG FD reservations or assignments.
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
-      </TableCard>
-      <Dialog open={open} onOpenChange={(value) => !saving && setOpen(value)}>
-        <DialogContent size="xl" className="max-h-[92vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Reserve BG FD Margin</DialogTitle>
-            <DialogDescription>
-              FD maturity must cover the BG claim expiry date. Cross-bank use
-              requires an approved exception.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4">
-            <div>
-              <Label className="text-xs">BG request</Label>
-              <Select
-                value={requestId}
-                onValueChange={(value) => {
-                  setRequestId(value);
-                  setSelected({});
+                ),
+              },
+              {
+                label: "Reserved for requests",
+                value: money(sum([...RESERVED_ASSIGNMENT_STATUSES])),
+              },
+              {
+                label: "Held for issued BGs",
+                value: money(sum(["ACTIVE", "PARTIALLY_RELEASED"])),
+              },
+            ]}
+          />
+          <TableCard className={BG_LIST}
+            title="Deposits held for BGs"
+            count={shown.length}
+            total={assignments.length}
+            noun="deposit"
+            toolbar={
+              <FilterBar
+                search={{
+                  value: search,
+                  onChange: setSearch,
+                  placeholder: "Search FD, BG, party…",
                 }}
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder="Select request" />
-                </SelectTrigger>
-                <SelectContent>
-                  {requests.map((item) => (
-                    <SelectItem key={item.id} value={item.id}>
-                      {item.referenceNumber} · {item.beneficiaryName} ·{" "}
-                      {formatBgCurrency(item.requiredMarginAmount)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            {request && (
-              <>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-                  <Metric
-                    label="Required FD"
-                    value={formatBgCurrency(required)}
-                  />
-                  <Metric
-                    label="Already Reserved"
-                    value={formatBgCurrency(existing)}
-                  />
-                  <Metric
-                    label="Selected"
-                    value={formatBgCurrency(selectedTotal)}
-                  />
-                  <Metric
-                    label="Shortfall"
-                    value={formatBgCurrency(
-                      Math.max(0, required - existing - selectedTotal),
-                    )}
-                  />
-                </div>
-                <TableCard
-                  title="Eligible FDs"
-                  count={available.length}
-                  noun="FD"
-                >
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead />
-                            <TableHead>FD / Bank</TableHead>
-                            <TableHead>Maturity</TableHead>
-                            <TableHead className="text-right">
-                              Available
-                            </TableHead>
-                            <TableHead className="w-44">
-                              Reserve Amount
-                            </TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {available.map((fd) => {
-                            const checked = fd.id in selected,
-                              bankMismatch =
-                                fd.bankId !== request.preferredBankId,
-                              maturityRisk =
-                                (toBgDate(fd.maturityDate)?.getTime() || 0) <
-                                (toBgDate(
-                                  request.proposedClaimExpiryDate,
-                                )?.getTime() || 0);
-                            return (
-                              <TableRow key={fd.id}>
-                                <TableCell>
-                                  <Checkbox
-                                    checked={checked}
-                                    onCheckedChange={(value) =>
-                                      setSelected((current) => {
-                                        const next = { ...current };
-                                        if (value)
-                                          next[fd.id] = Math.min(
-                                            fd.currentAvailable,
-                                            Math.max(
-                                              0,
-                                              required -
-                                                existing -
-                                                selectedTotal,
-                                            ),
-                                          );
-                                        else delete next[fd.id];
-                                        return next;
-                                      })
-                                    }
-                                  />
-                                </TableCell>
-                                <TableCell>
-                                  <p className="font-medium">{fd.fdNumber}</p>
-                                  <p className="text-xs text-muted-foreground">
-                                    {fd.bankName}
-                                    {bankMismatch ? " · cross-bank" : ""}
-                                  </p>
-                                </TableCell>
-                                <TableCell>
-                                  {toBgDateInput(fd.maturityDate)}
-                                  {maturityRisk && (
-                                    <p className="text-xs text-rose-600">
-                                      Before claim expiry
-                                    </p>
-                                  )}
-                                </TableCell>
-                                <TableCell className="text-right">
-                                  {formatBgCurrency(fd.currentAvailable)}
-                                </TableCell>
-                                <TableCell>
-                                  <Input
-                                    type="number"
-                                    disabled={!checked}
-                                    max={fd.currentAvailable}
-                                    value={selected[fd.id] || ""}
-                                    onChange={(event) =>
-                                      setSelected((current) => ({
-                                        ...current,
-                                        [fd.id]: Math.min(
-                                          fd.currentAvailable,
-                                          Number(event.target.value),
-                                        ),
-                                      }))
-                                    }
-                                  />
-                                </TableCell>
-                              </TableRow>
-                            );
-                          })}
-                        </TableBody>
-                      </Table>
-                </TableCard>
-                <div>
-                  <Label className="text-xs">Remarks / exception reason</Label>
-                  <Textarea
-                    value={remarks}
-                    onChange={(event) => setRemarks(event.target.value)}
-                  />
-                </div>
-              </>
-            )}
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              disabled={
-                saving ||
-                !request ||
-                selectedTotal <= 0 ||
-                existing + selectedTotal < required
+              />
+            }
+          >
+            <DataList
+              frameless
+              dense
+              rows={shown}
+              columns={[
+                { header: "FD", mobile: "title", cell: (row) => <span className="font-medium">{row.fdNumber}</span> },
+                { header: "Bank", cell: (row) => row.bankName },
+                { header: "BG or request", cell: (row) => row.instrumentNumber },
+                { header: "Beneficiary", cell: (row) => row.partyName || "-" },
+                { header: "Project", cell: (row) => row.projectName || "-" },
+                { header: "Assigned", align: "right", cell: (row) => <span className="tabular-nums">{money(row.assignmentAmount)}</span> },
+                {
+                  header: "Held now",
+                  align: "right",
+                  cell: (row) => (
+                    <span className="font-medium tabular-nums">
+                      {money(HOLDING.includes(row.status) ? assignmentOutstanding(row) : 0)}
+                    </span>
+                  ),
+                },
+                { header: "Until", cell: (row) => <DateText date={row.obligationEndDate} /> },
+                {
+                  header: "Status",
+                  mobile: "aside",
+                  cell: (row) => <StatusBadge status={row.status}>{bgLabel(row.status)}</StatusBadge>,
+                },
+              ]}
+              empty={
+                <p className="p-8 text-center text-sm text-muted-foreground">
+                  No deposit is held for a BG.
+                </p>
               }
-              onClick={() => void reserve()}
-            >
-              {saving ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              ) : (
-                <Check className="mr-2 h-4 w-4" />
+            />
+          </TableCard>
+        </>
+      )}
+      <FormDialog
+        open={open}
+        onOpenChange={(next) => !saving && setOpen(next)}
+        size="xl"
+        title="Hold Deposits as Margin"
+        submitLabel={holder?.issued ? "Link Deposits" : "Reserve Deposits"}
+        submitting={saving}
+        submitDisabled={
+          !holder ||
+          total <= 0 ||
+          (unusual && (!exception || !remarks.trim()))
+        }
+        onSubmit={(event) => {
+          event.preventDefault();
+          void hold();
+        }}
+      >
+        <div className="space-y-4">
+          <FormField id="bg-margin-for" label="For" required>
+            <SearchSelect
+              id="bg-margin-for"
+              value={holderId}
+              onChange={(value) => {
+                setHolderId(value);
+                setChosen({});
+                setException(false);
+              }}
+              placeholder="Choose a request or an issued BG"
+              searchPlaceholder="Number, beneficiary or project"
+              options={holders.map((row) => ({
+                value: row.id,
+                label: `${row.number} · ${row.party}`,
+                detail: `${row.issued ? "Issued BG" : "Request"} · ${row.projectName}`,
+              }))}
+            />
+          </FormField>
+          {holder && (
+            <>
+              <DailyStatStrip
+                items={[
+                  { label: "FD margin needed", value: money(holder.required) },
+                  { label: "Held already", value: money(already) },
+                  { label: "Chosen now", value: money(total) },
+                  {
+                    label: "Still short",
+                    value: money(Math.max(0, needed - total)),
+                    tone: needed - total > 0.01 ? "text-amber-700" : undefined,
+                  },
+                ]}
+              />
+              <DataList
+                dense
+                rows={usable}
+                maxHeightClassName="sm:max-h-72"
+                columns={[
+                  {
+                    header: "Use",
+                    mobile: "aside",
+                    cell: (fd) => (
+                      <Checkbox
+                        aria-label={`Use ${fd.fdNumber}`}
+                        checked={fd.id in chosen}
+                        onCheckedChange={(on) =>
+                          setChosen((now) => {
+                            const next = { ...now };
+                            if (on)
+                              next[fd.id] = Math.min(
+                                fd.available,
+                                Math.max(0, needed - total) || fd.available,
+                              );
+                            else delete next[fd.id];
+                            return next;
+                          })
+                        }
+                      />
+                    ),
+                  },
+                  { header: "FD", mobile: "title", cell: (fd) => fd.fdNumber },
+                  {
+                    header: "Bank",
+                    cell: (fd) => (
+                      <span className={fd.otherBank ? "text-amber-700" : ""}>
+                        {fd.bankName}
+                        {fd.otherBank ? " (another bank)" : ""}
+                      </span>
+                    ),
+                  },
+                  {
+                    header: "Matures",
+                    cell: (fd) => (
+                      <span className={fd.early ? "text-rose-700" : ""}>
+                        {formatBgDate(fd.maturityDate)}
+                        {fd.early ? " (before the claim ends)" : ""}
+                      </span>
+                    ),
+                  },
+                  { header: "Free", align: "right", cell: (fd) => <span className="tabular-nums">{money(fd.available)}</span> },
+                  {
+                    header: "Amount",
+                    align: "right",
+                    className: "w-40",
+                    cell: (fd) => (
+                      <Input
+                        type="number"
+                        min="0"
+                        max={fd.available}
+                        aria-label={`Amount from ${fd.fdNumber}`}
+                        className="h-8"
+                        disabled={!(fd.id in chosen)}
+                        value={chosen[fd.id] || ""}
+                        onChange={(event) =>
+                          setChosen((now) => ({
+                            ...now,
+                            [fd.id]: Math.min(
+                              fd.available,
+                              Math.max(0, Number(event.target.value)),
+                            ),
+                          }))
+                        }
+                      />
+                    ),
+                  },
+                ]}
+                empty={
+                  <p className="p-6 text-center text-sm text-muted-foreground">
+                    No deposit has room
+                    {settings.allowCrossBankFdWithApproval
+                      ? "."
+                      : " at this bank."}
+                  </p>
+                }
+              />
+              {unusual && (
+                <BGNotice>
+                  {Math.abs(total - needed) > 0.01
+                    ? "The amount is not what is still needed. "
+                    : ""}
+                  {picked.some((fd) => fd.otherBank)
+                    ? "A deposit of another bank is chosen. "
+                    : ""}
+                  {picked.some((fd) => fd.early)
+                    ? "A deposit matures before the claim period ends. "
+                    : ""}
+                  {mayExcept
+                    ? "Tick the exception and say why to go on."
+                    : "Only somebody who may override can go on."}
+                </BGNotice>
               )}
-              Reserve Margin
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+              {unusual && mayExcept && (
+                <label className="flex items-center gap-2 rounded-md border px-3 py-2 text-sm">
+                  <Checkbox
+                    checked={exception}
+                    onCheckedChange={(value) => setException(Boolean(value))}
+                  />
+                  Hold it as an exception
+                </label>
+              )}
+              <FormField
+                id="bg-margin-remarks"
+                label={unusual ? "Reason" : "Remarks"}
+                required={unusual}
+              >
+                <Textarea
+                  id="bg-margin-remarks"
+                  value={remarks}
+                  onChange={(event) => setRemarks(event.target.value)}
+                />
+              </FormField>
+            </>
+          )}
+        </div>
+      </FormDialog>
     </div>
-  );
-}
-function Metric({ label, value }: { label: string; value: string }) {
-  return (
-    <Card>
-      <CardContent className="p-4">
-        <p className="text-xs text-muted-foreground">{label}</p>
-        <p className="mt-1 text-lg font-bold">{value}</p>
-      </CardContent>
-    </Card>
   );
 }

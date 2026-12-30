@@ -1,421 +1,321 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { collection, doc, getDocs, updateDoc } from "firebase/firestore";
+/** The registers kept beside a guarantee: movements, acknowledgements, amendments, documents, charges. */
+
+import { useMemo } from "react";
+import { doc, updateDoc } from "firebase/firestore";
+import {
+  AMOUNT,
+  crudFields,
+  DATE,
+  day,
+  FILE,
+  listOf,
+  LONG,
+  money,
+  pickOf,
+  state,
+  words,
+} from "@/components/bank-guarantee/bg-crud";
+import {
+  bgOptions,
+  BGDenied,
+  BGFailed,
+  BGLoading,
+  useBG,
+  useBGRecords,
+} from "@/components/bank-guarantee/bg-kit";
 import GenericCrudPage, {
   type CrudColumnConfig,
-  type CrudFieldConfig,
 } from "@/components/vehicle-management/generic-crud-page";
-import { db } from "@/lib/firebase";
-import { useAuth } from "@/components/auth/AuthProvider";
-import { useAuthorization } from "@/hooks/useAuthorization";
 import {
   BG_COLLECTIONS,
-  BG_PERMISSION_MODULE,
+  BG_MOVEMENTS,
+  bgAmendmentChange,
   bgLabel,
-  formatBgCurrency,
+  bgToday,
+  custodyAfter,
+  isClosedBg,
   type BankGuarantee,
 } from "@/lib/bank-guarantee";
+import { amendmentStep, dateWindowProblem } from "@/lib/bank-guarantee-config";
+import { applyBGAmendment } from "@/lib/bank-guarantee-service";
+import { useToast } from "@/hooks/use-toast";
+import { db } from "@/lib/firebase";
 
 type Kind =
   "movement" | "acknowledgements" | "documents" | "amendments" | "commissions";
-const options = (values: string[]) =>
-  values.map((value) => ({ value, label: bgLabel(value) }));
-const money = (value: unknown) => formatBgCurrency(Number(value || 0));
+const NAMES = [BG_COLLECTIONS.guarantees];
+const YES_NO = pickOf(["NO", "YES"]);
+const text = (key: string, label: string): CrudColumnConfig => ({ key, label });
 
-export default function BGEntityWorkspace({ kind }: { kind: Kind }) {
-  const { user } = useAuth();
-  const { can } = useAuthorization();
-  const organizationId = user?.organizationId || "default";
-  const [guarantees, setGuarantees] = useState<BankGuarantee[]>([]);
-  useEffect(() => {
-    void getDocs(collection(db, BG_COLLECTIONS.guarantees)).then((snapshot) =>
-      setGuarantees(
-        snapshot.docs
-          .map((item) => ({ id: item.id, ...item.data() }) as BankGuarantee)
-          .filter(
-            (item) =>
-              user?.role === "Super Admin" ||
-              item.organizationId === organizationId,
+const ABOUT: Record<
+  Kind,
+  {
+    title: string;
+    item: string;
+    collection: string;
+    resource: string;
+    add: string;
+    edit: string;
+    columns: CrudColumnConfig[];
+  }
+> = {
+  movement: {
+    title: "Original BG Movement",
+    item: "Movement",
+    collection: BG_COLLECTIONS.movements,
+    resource: "Original BG Movement",
+    add: "Add",
+    edit: "Edit",
+    columns: [
+      text("bgNumber", "BG number"),
+      words("movementType", "Movement"),
+      day("dispatchDate", "Date"),
+      text("fromLocation", "From"),
+      text("toLocation", "To"),
+      text("trackingNumber", "Tracking"),
+      text("currentCustodian", "Now with"),
+    ],
+  },
+  acknowledgements: {
+    title: "Beneficiary Acknowledgement",
+    item: "Acknowledgement",
+    collection: BG_COLLECTIONS.acknowledgements,
+    resource: "Beneficiary Acknowledgement",
+    add: "Add",
+    edit: "Edit",
+    columns: [
+      text("bgNumber", "BG number"),
+      text("beneficiaryName", "Beneficiary"),
+      day("dispatchDate", "Dispatched"),
+      day("deliveryDate", "Delivered"),
+      text("acknowledgementNumber", "Acknowledgement"),
+      state("status", "Status"),
+    ],
+  },
+  amendments: {
+    title: "BG Amendments",
+    item: "Amendment",
+    collection: BG_COLLECTIONS.amendments,
+    resource: "Extension & Amendment",
+    add: "Add",
+    edit: "Edit",
+    columns: [
+      text("bgNumber", "BG number"),
+      text("amendmentNumber", "Amendment"),
+      words("amendmentType", "Type"),
+      text("existingValue", "Existing"),
+      text("proposedValue", "New value"),
+      money("commission", "Commission"),
+      state("status", "Status"),
+    ],
+  },
+  documents: {
+    title: "BG Documents",
+    item: "Document",
+    collection: BG_COLLECTIONS.documents,
+    resource: "Document Management",
+    add: "Upload",
+    edit: "Archive",
+    columns: [
+      text("bgNumber", "BG number"),
+      {
+        key: "documentType",
+        label: "Type",
+        // Older records keep a code ("BG_COPY"); newer ones the words from the settings.
+        formatter: (value) =>
+          /^[A-Z_]+$/.test(String(value))
+            ? bgLabel(value)
+            : String(value || "-"),
+      },
+      text("referenceNumber", "Reference"),
+      day("documentDate", "Document date"),
+      text("version", "Version"),
+      {
+        key: "documentUrl",
+        label: "File",
+        formatter: (value, row) =>
+          value || row.fileUrl ? (
+            <a
+              href={String(value || row.fileUrl)}
+              target="_blank"
+              rel="noreferrer"
+              className="font-medium text-indigo-700 hover:underline"
+            >
+              Open
+            </a>
+          ) : (
+            "-"
           ),
-      ),
-    );
-  }, [organizationId, user?.role]);
-  const bgField: CrudFieldConfig = useMemo(
-    () => ({
-      key: "bgId",
-      label: "Bank Guarantee",
-      type: "select",
-      required: true,
-      searchable: true,
-      options: guarantees.map((item) => ({
-        value: item.id,
-        label: `${item.bankBgNumber} · ${item.beneficiaryName}`,
-      })),
-    }),
-    [guarantees],
+      },
+      state("status", "Status"),
+    ],
+  },
+  commissions: {
+    title: "Commission Reconciliation",
+    item: "Commission",
+    collection: BG_COLLECTIONS.commissions,
+    resource: "Commission Reconciliation",
+    add: "Add",
+    edit: "Edit",
+    columns: [
+      text("bgNumber", "BG number"),
+      text("bankName", "Bank"),
+      words("commissionType", "Type"),
+      money("calculatedCommission", "Our figure"),
+      money("bankChargedCommission", "Charged"),
+      money("differenceAmount", "Difference"),
+      state("reconciliationStatus", "Status"),
+    ],
+  },
+};
+
+export default function BGEntityWorkspace({
+  kind,
+  embedded = false,
+}: {
+  kind: Kind;
+  embedded?: boolean;
+}) {
+  const { toast } = useToast();
+  const { actor, may, organizationId, settings, waiting } = useBG();
+  const about = ABOUT[kind];
+  const mayView = may("View", about.resource);
+  const { rows, loading, failed, reload } = useBGRecords(
+    NAMES,
+    !waiting && mayView,
   );
-  const config = useMemo(() => {
-    const movement = {
-      title: "Original BG Movement",
-      description:
-        "Maintain the physical chain of custody from bank receipt through beneficiary return and cancellation.",
-      itemName: "BG Movement",
-      collectionName: BG_COLLECTIONS.movements,
-      resource: "Original BG Movement",
-      fields: [
-        bgField,
-        {
-          key: "movementType",
-          label: "Movement Type",
-          type: "select",
-          required: true,
-          options: options([
-            "RECEIVED_FROM_BANK",
-            "SENT_TO_HEAD_OFFICE",
-            "SENT_TO_PROJECT",
-            "SENT_TO_BENEFICIARY",
-            "BENEFICIARY_ACKNOWLEDGED",
-            "RETURNED_BY_BENEFICIARY",
-            "SUBMITTED_TO_BANK",
-            "ARCHIVED",
-          ]),
-        },
-        { key: "fromLocation", label: "From Location", type: "text" },
-        {
-          key: "toLocation",
-          label: "To Location",
-          type: "text",
-          required: true,
-        },
-        { key: "handedOverBy", label: "Handed Over By", type: "text" },
-        { key: "receivedBy", label: "Received By", type: "text" },
-        {
-          key: "dispatchDate",
-          label: "Dispatch Date",
-          type: "date",
-          required: true,
-        },
-        { key: "courierName", label: "Courier", type: "text" },
-        { key: "trackingNumber", label: "Tracking Number", type: "text" },
-        {
-          key: "expectedDeliveryDate",
-          label: "Expected Delivery",
-          type: "date",
-        },
-        { key: "actualDeliveryDate", label: "Actual Delivery", type: "date" },
-        {
-          key: "acknowledgementReceived",
-          label: "Acknowledgement",
-          type: "select",
-          options: options(["NO", "YES"]),
-        },
-        {
-          key: "currentCustodian",
-          label: "Current Custodian",
-          type: "text",
-          required: true,
-        },
-        { key: "documentUrl", label: "Movement Document", type: "file" },
-        { key: "remarks", label: "Remarks", type: "textarea" },
-      ],
-      columns: [
-        { key: "bgNumber", label: "BG Number" },
-        { key: "movementType", label: "Movement" },
-        { key: "fromLocation", label: "From" },
-        { key: "toLocation", label: "To" },
-        { key: "dispatchDate", label: "Dispatch" },
-        { key: "trackingNumber", label: "Tracking" },
-        { key: "currentCustodian", label: "Custodian" },
-      ] as CrudColumnConfig[],
+  const guarantees = rows<BankGuarantee>(BG_COLLECTIONS.guarantees);
+  const fields = useMemo(() => {
+    const bgId = {
+      type: "select" as const,
+      searchable: true,
+      options: bgOptions(guarantees).map(({ value, label }) => ({
+        value,
+        label,
+      })),
     };
-    const acknowledgements = {
-      title: "Beneficiary Acknowledgement",
-      description:
-        "Track delivery, acceptance, objections, and revised BG requirements.",
-      itemName: "BG Acknowledgement",
-      collectionName: BG_COLLECTIONS.acknowledgements,
-      resource: "Beneficiary Acknowledgement",
-      fields: [
-        bgField,
-        { key: "dispatchDate", label: "Dispatch Date", type: "date" },
-        { key: "deliveryDate", label: "Delivery Date", type: "date" },
-        { key: "receivedBy", label: "Received By", type: "text" },
-        { key: "designation", label: "Designation", type: "text" },
-        {
-          key: "acknowledgementNumber",
-          label: "Acknowledgement Number",
-          type: "text",
+    const kinds = {
+      movement: {
+        bgId,
+        movementType: pickOf(BG_MOVEMENTS),
+        fromLocation: listOf(settings.holders),
+        toLocation: listOf(settings.holders),
+        currentCustodian: listOf(settings.holders),
+        dispatchDate: DATE,
+        expectedDeliveryDate: DATE,
+        actualDeliveryDate: DATE,
+        acknowledgementReceived: YES_NO,
+        documentUrl: FILE,
+        remarks: LONG,
+      },
+      acknowledgements: {
+        bgId,
+        dispatchDate: DATE,
+        deliveryDate: DATE,
+        acknowledgementDate: DATE,
+        acceptedWithoutObjection: pickOf(["YES", "NO"]),
+        objectionDescription: LONG,
+        revisedBgRequired: YES_NO,
+        status: pickOf([
+          "NOT_DISPATCHED",
+          "DISPATCHED",
+          "DELIVERED",
+          "ACKNOWLEDGEMENT_AWAITED",
+          "ACCEPTED",
+          "OBJECTION_RAISED",
+          "REVISED_BG_SUBMITTED",
+          "COMPLETED",
+        ]),
+        supportingDocument: FILE,
+      },
+      amendments: {
+        bgId,
+        amendmentType: pickOf([
+          "AMOUNT_INCREASE",
+          "AMOUNT_REDUCTION",
+          "VALIDITY_EXTENSION",
+          "CLAIM_PERIOD_CHANGE",
+          "BENEFICIARY_NAME_CHANGE",
+          "BENEFICIARY_ADDRESS_CHANGE",
+          "PROJECT_REFERENCE_CHANGE",
+          "CONTRACT_REFERENCE_CHANGE",
+          "WORDING_CHANGE",
+          "PURPOSE_CHANGE",
+          "BANK_CHANGE",
+          "CURRENCY_CHANGE",
+          "OTHER",
+        ]),
+        proposedValue: {
+          helperText:
+            "The new amount as a number, or the new date as DD-MM-YYYY. When the status is Completed, the BG and its bank limit are changed to match.",
         },
-        {
-          key: "acknowledgementDate",
-          label: "Acknowledgement Date",
-          type: "date",
-        },
-        {
-          key: "acceptedWithoutObjection",
-          label: "Accepted Without Objection",
-          type: "select",
-          options: options(["YES", "NO"]),
-        },
-        {
-          key: "objectionDescription",
-          label: "Objection Description",
-          type: "textarea",
-        },
-        {
-          key: "revisedBgRequired",
-          label: "Revised BG Required",
-          type: "select",
-          options: options(["NO", "YES"]),
-        },
-        {
-          key: "status",
-          label: "Status",
-          type: "select",
-          required: true,
-          options: options([
-            "NOT_DISPATCHED",
-            "DISPATCHED",
-            "DELIVERED",
-            "ACKNOWLEDGEMENT_AWAITED",
-            "ACCEPTED",
-            "OBJECTION_RAISED",
-            "REVISED_BG_SUBMITTED",
-            "COMPLETED",
+        reason: LONG,
+        marginImpact: AMOUNT,
+        commission: AMOUNT,
+        bankSubmissionDate: DATE,
+        bankConfirmationDate: DATE,
+        effectiveDate: DATE,
+        beneficiaryAcknowledged: YES_NO,
+        status: pickOf([
+          "DRAFT",
+          ...(settings.approvalRequired ? ["PENDING_APPROVAL"] : []),
+          "APPROVED",
+          "SUBMITTED_TO_BANK",
+          "BANK_CONFIRMED",
+          "COMPLETED",
+          "REJECTED",
+          "CANCELLED",
+        ]),
+        documentUrl: FILE,
+      },
+      documents: {
+        bgId,
+        documentType: listOf([
+          ...new Set([
+            ...settings.mandatoryExtensionDocuments,
+            ...settings.mandatoryInvocationDocuments,
+            ...settings.mandatoryCancellationDocuments,
+            ...settings.mandatoryClosureDocuments,
+            ...settings.documentTypes,
           ]),
+        ]),
+        documentUrl: FILE,
+        version: { type: "number" as const, defaultValue: "1", min: 1 },
+        documentDate: DATE,
+        remarks: LONG,
+        status: pickOf(["ACTIVE", "ARCHIVED"]),
+      },
+      commissions: {
+        bgId,
+        commissionType: pickOf([
+          "OPENING",
+          "EXTENSION",
+          "AMENDMENT",
+          "PROCESSING",
+          "OTHER",
+        ]),
+        calculationFromDate: DATE,
+        calculationToDate: DATE,
+        calculationBasis: pickOf([
+          "DAILY",
+          "MONTHLY",
+          "QUARTERLY_OR_PART",
+          "MANUAL",
+        ]),
+        bgAmount: AMOUNT,
+        commissionRate: { ...AMOUNT, step: "0.01" },
+        calculatedCommission: {
+          ...AMOUNT,
+          helperText: "Left empty, it is worked out from the rate and dates.",
         },
-        {
-          key: "supportingDocument",
-          label: "Supporting Document",
-          type: "file",
-        },
-      ],
-      columns: [
-        { key: "bgNumber", label: "BG Number" },
-        { key: "beneficiaryName", label: "Beneficiary" },
-        { key: "dispatchDate", label: "Dispatch" },
-        { key: "deliveryDate", label: "Delivery" },
-        { key: "acknowledgementNumber", label: "Acknowledgement" },
-        { key: "status", label: "Status" },
-      ] as CrudColumnConfig[],
-    };
-    const amendments = {
-      title: "BG Amendments",
-      description:
-        "Record amount, validity, beneficiary, wording, bank, currency, and contractual amendments as separate events.",
-      itemName: "BG Amendment",
-      collectionName: BG_COLLECTIONS.amendments,
-      resource: "Extension & Amendment",
-      fields: [
-        bgField,
-        {
-          key: "amendmentNumber",
-          label: "Amendment Number",
-          type: "text",
-          required: true,
-        },
-        {
-          key: "amendmentType",
-          label: "Amendment Type",
-          type: "select",
-          required: true,
-          options: options([
-            "AMOUNT_INCREASE",
-            "AMOUNT_REDUCTION",
-            "VALIDITY_EXTENSION",
-            "CLAIM_PERIOD_CHANGE",
-            "BENEFICIARY_NAME_CHANGE",
-            "BENEFICIARY_ADDRESS_CHANGE",
-            "PROJECT_REFERENCE_CHANGE",
-            "CONTRACT_REFERENCE_CHANGE",
-            "WORDING_CHANGE",
-            "PURPOSE_CHANGE",
-            "BANK_CHANGE",
-            "CURRENCY_CHANGE",
-            "OTHER",
-          ]),
-        },
-        { key: "existingValue", label: "Existing Value", type: "text" },
-        {
-          key: "proposedValue",
-          label: "Proposed Value",
-          type: "text",
-          required: true,
-        },
-        { key: "reason", label: "Reason", type: "textarea", required: true },
-        { key: "financialImpact", label: "Financial Impact", type: "number" },
-        { key: "limitImpact", label: "Limit Impact", type: "number" },
-        { key: "marginImpact", label: "Margin Impact", type: "number" },
-        { key: "commission", label: "Commission", type: "number" },
-        { key: "bankSubmissionDate", label: "Bank Submission", type: "date" },
-        {
-          key: "bankConfirmationDate",
-          label: "Bank Confirmation",
-          type: "date",
-        },
-        { key: "effectiveDate", label: "Effective Date", type: "date" },
-        {
-          key: "beneficiaryAcknowledged",
-          label: "Beneficiary Acknowledged",
-          type: "select",
-          options: options(["NO", "YES"]),
-        },
-        {
-          key: "status",
-          label: "Status",
-          type: "select",
-          required: true,
-          options: options([
-            "DRAFT",
-            "PENDING_APPROVAL",
-            "APPROVED",
-            "SUBMITTED_TO_BANK",
-            "BANK_CONFIRMED",
-            "COMPLETED",
-            "REJECTED",
-            "CANCELLED",
-          ]),
-        },
-        { key: "documentUrl", label: "Amendment Document", type: "file" },
-      ],
-      columns: [
-        { key: "bgNumber", label: "BG Number" },
-        { key: "amendmentNumber", label: "Amendment" },
-        { key: "amendmentType", label: "Type" },
-        { key: "existingValue", label: "Existing" },
-        { key: "proposedValue", label: "Proposed" },
-        { key: "commission", label: "Commission", formatter: money },
-        { key: "status", label: "Status" },
-      ] as CrudColumnConfig[],
-    };
-    const documents = {
-      title: "BG Document Management",
-      description:
-        "Versioned request, contract, approval, bank, collateral, dispatch, amendment, invocation, cancellation, and release evidence.",
-      itemName: "BG Document",
-      collectionName: BG_COLLECTIONS.documents,
-      resource: "Document Management",
-      fields: [
-        bgField,
-        {
-          key: "documentType",
-          label: "Document Type",
-          type: "select",
-          required: true,
-          options: options([
-            "REQUEST",
-            "TENDER",
-            "CONTRACT",
-            "APPROVAL",
-            "BANK_APPLICATION",
-            "BG_COPY",
-            "COMMISSION",
-            "MARGIN",
-            "DISPATCH",
-            "ACKNOWLEDGEMENT",
-            "EXTENSION",
-            "AMENDMENT",
-            "INVOCATION",
-            "CANCELLATION",
-            "RELEASE",
-            "OTHER",
-          ]),
-        },
-        {
-          key: "documentUrl",
-          label: "Document File",
-          type: "file",
-          required: true,
-        },
-        {
-          key: "version",
-          label: "Version",
-          type: "number",
-          defaultValue: "1",
-        },
-        { key: "documentDate", label: "Document Date", type: "date" },
-        { key: "referenceNumber", label: "Reference Number", type: "text" },
-        { key: "remarks", label: "Remarks", type: "textarea" },
-        {
-          key: "status",
-          label: "Status",
-          type: "select",
-          options: options(["ACTIVE", "ARCHIVED"]),
-        },
-      ],
-      columns: [
-        { key: "bgNumber", label: "BG Number" },
-        { key: "documentType", label: "Type" },
-        { key: "version", label: "Version" },
-        { key: "documentDate", label: "Document Date" },
-        { key: "referenceNumber", label: "Reference" },
-        { key: "status", label: "Status" },
-      ] as CrudColumnConfig[],
-    };
-    const commissions = {
-      title: "Commission Reconciliation",
-      description:
-        "Compare internal calculations against bank debits, queries, refunds, and accepted differences.",
-      itemName: "BG Commission",
-      collectionName: BG_COLLECTIONS.commissions,
-      resource: "Commission Reconciliation",
-      fields: [
-        bgField,
-        {
-          key: "commissionType",
-          label: "Commission Type",
-          type: "select",
-          required: true,
-          options: options([
-            "OPENING",
-            "EXTENSION",
-            "AMENDMENT",
-            "PROCESSING",
-            "OTHER",
-          ]),
-        },
-        {
-          key: "calculationFromDate",
-          label: "From Date",
-          type: "date",
-          required: true,
-        },
-        {
-          key: "calculationToDate",
-          label: "To Date",
-          type: "date",
-          required: true,
-        },
-        {
-          key: "calculationBasis",
-          label: "Basis",
-          type: "select",
-          options: options(["DAILY", "MONTHLY", "QUARTERLY_OR_PART", "MANUAL"]),
-        },
-        { key: "bgAmount", label: "BG Amount", type: "number", required: true },
-        { key: "commissionRate", label: "Annual Rate %", type: "number" },
-        {
-          key: "calculatedCommission",
-          label: "Internal Commission",
-          type: "number",
-          required: true,
-        },
-        {
-          key: "bankChargedCommission",
-          label: "Bank Commission",
-          type: "number",
-          required: true,
-        },
-        { key: "gstAmount", label: "GST", type: "number" },
-        { key: "otherCharges", label: "Other Charges", type: "number" },
-        { key: "differenceAmount", label: "Difference", type: "number" },
-        {
-          key: "reconciliationStatus",
-          label: "Reconciliation Status",
-          type: "select",
-          required: true,
-          options: options([
+        bankChargedCommission: AMOUNT,
+        gstAmount: AMOUNT,
+        otherCharges: AMOUNT,
+        reconciliationStatus: {
+          ...pickOf([
+            "AUTOMATIC",
             "MATCHED",
             "OVERCHARGED",
             "UNDERCHARGED",
@@ -424,112 +324,166 @@ export default function BGEntityWorkspace({ kind }: { kind: Kind }) {
             "REFUND_RECEIVED",
             "ACCEPTED",
           ]),
+          helperText: "Automatic compares the two figures.",
         },
-        {
-          key: "bankAdviceReference",
-          label: "Bank Advice Reference",
-          type: "text",
-        },
-        { key: "bankAdviceUrl", label: "Bank Advice", type: "file" },
-        { key: "transactionDate", label: "Transaction Date", type: "date" },
-        { key: "remarks", label: "Remarks", type: "textarea" },
-      ],
-      columns: [
-        { key: "bgNumber", label: "BG Number" },
-        { key: "bankName", label: "Bank" },
-        { key: "commissionType", label: "Type" },
-        { key: "calculatedCommission", label: "Internal", formatter: money },
-        { key: "bankChargedCommission", label: "Bank", formatter: money },
-        { key: "differenceAmount", label: "Difference", formatter: money },
-        { key: "reconciliationStatus", label: "Status" },
-      ] as CrudColumnConfig[],
+        bankAdviceUrl: FILE,
+        transactionDate: DATE,
+        remarks: LONG,
+      },
     };
-    return { movement, acknowledgements, documents, amendments, commissions }[
-      kind
-    ];
-  }, [bgField, kind]);
-  const canView = can("View", `${BG_PERMISSION_MODULE}.${config.resource}`),
-    canAdd = can(
-      kind === "documents" ? "Upload" : "Add",
-      `${BG_PERMISSION_MODULE}.${config.resource}`,
-    ),
-    canEdit = can(
-      kind === "documents" ? "Archive" : "Edit",
-      `${BG_PERMISSION_MODULE}.${config.resource}`,
-    );
+    return crudFields(kind, settings.fields, kinds[kind]);
+  }, [guarantees, kind, settings]);
+
+  if (waiting) return <BGLoading />;
+  if (!mayView) return <BGDenied what={`see ${about.title}`} />;
+  if (failed) return <BGFailed onRetry={reload} />;
+  if (loading) return <BGLoading />;
+
   return (
-    <GenericCrudPage
-      title={config.title}
-      description={config.description}
-      itemName={config.itemName}
-      collectionName={config.collectionName}
-      fields={config.fields as CrudFieldConfig[]}
-      columns={config.columns}
-      canView={canView}
-      canAdd={canAdd}
-      canEdit={canEdit}
-      canDelete={false}
-      canExport={canView}
-      exportFileName={`bg-${kind}`}
-      uploadPathPrefix={`organizations/${organizationId}/bank-guarantees`}
-      onAfterFetch={(rows) =>
-        rows.filter(
-          (row) =>
-            user?.role === "Super Admin" ||
-            row.organizationId === organizationId,
-        )
-      }
-      onBeforeSave={(payload) => {
-        const bg = guarantees.find((item) => item.id === payload.bgId);
-        const patch: Record<string, unknown> = {
-          ...payload,
-          organizationId,
-          bgNumber: bg?.bankBgNumber || "",
-          beneficiaryName: bg?.beneficiaryName || "",
-          projectName: bg?.projectName || "",
-          bankId: bg?.bankId || "",
-          bankName: bg?.bankName || "",
-          updatedBy: user?.id || "",
-          updatedByName: user?.name || "",
-        };
-        if (kind === "commissions") {
-          const difference =
-            Number(payload.bankChargedCommission || 0) -
-            Number(payload.calculatedCommission || 0);
-          patch.differenceAmount = difference;
-          if (!payload.reconciliationStatus)
-            patch.reconciliationStatus =
-              difference === 0
-                ? "MATCHED"
-                : difference > 0
-                  ? "OVERCHARGED"
-                  : "UNDERCHARGED";
+    // On a phone three buttons share the row: “Add Acknowledgement” needs a smaller hand.
+    <div className="max-sm:[&_.page-header-actions_button]:px-2 max-sm:[&_.page-header-actions_button]:text-xs max-sm:[&_.page-header-actions_button]:whitespace-normal max-sm:[&_.page-header-actions_button]:leading-tight">
+      <GenericCrudPage
+        embedded={embedded}
+        title={about.title}
+        description=""
+        itemName={about.item}
+        collectionName={about.collection}
+        fields={fields}
+        columns={about.columns}
+        canView
+        canAdd={may(about.add, about.resource)}
+        canEdit={may(about.edit, about.resource)}
+        canDelete={false}
+        canImport={false}
+        canExport
+        exportFileName={`bg-${kind}`}
+        uploadPathPrefix={`organizations/${organizationId}/bank-guarantees`}
+        onAfterFetch={(list) =>
+          list.filter(
+            (row) =>
+              actor.role === "Super Admin" ||
+              row.organizationId === organizationId,
+          )
         }
-        return patch;
-      }}
-      onAfterSave={async ({ payload }) => {
-        const bg = guarantees.find((item) => item.id === payload.bgId);
-        if (!bg) return;
-        if (kind === "movement")
-          await updateDoc(doc(db, BG_COLLECTIONS.guarantees, bg.id), {
-            currentCustodian: payload.currentCustodian,
-            originalDispatched: [
-              "SENT_TO_PROJECT",
-              "SENT_TO_BENEFICIARY",
-            ].includes(payload.movementType),
-            originalReturned:
-              payload.movementType === "RETURNED_BY_BENEFICIARY",
+        onBeforeSave={async (payload, current) => {
+          const bg = guarantees.find((row) => row.id === payload.bgId);
+          if (!bg) throw new Error("Choose the Bank Guarantee.");
+          const next: Record<string, unknown> = {
+            ...payload,
+            organizationId,
+            bgNumber: bg.bankBgNumber,
+            beneficiaryName: bg.beneficiaryName,
+            projectName: bg.projectName,
+            bankId: bg.bankId,
+            bankName: bg.bankName,
+            currency: bg.currency,
+            updatedBy: actor.userId,
+            updatedByName: actor.userName,
+          };
+          if (kind === "documents") next.fileUrl = payload.documentUrl || "";
+        if (kind === "movement") {
+          const outside = dateWindowProblem(
+            settings.data,
+            "The movement's date",
+            String(payload.dispatchDate || ""),
+            bgToday(),
+          );
+          if (outside) throw new Error(outside);
+        }
+          if (kind === "amendments") {
+            if (current?.appliedAt)
+              throw new Error(
+                "This amendment has already changed the BG. Record a new one instead.",
+              );
+            const status = String(payload.status || "DRAFT");
+            const step = amendmentStep(
+              settings,
+              actor,
+              may("Approve", about.resource),
+              current,
+              status,
+              ["bgId", "amendmentType", "proposedValue"].some(
+                (key) =>
+                  current &&
+                  String(payload[key] ?? "") !== String(current[key] ?? ""),
+              ),
+            );
+            if ("problem" in step) throw new Error(step.problem);
+            Object.assign(next, step);
+            if (!current) next.createdBy = actor.userId;
+            // Carried into the BG only when it is completed now, not whenever an old one is corrected.
+            next.applyPending =
+              status === "COMPLETED" &&
+              (current?.status !== "COMPLETED" ||
+                Boolean(current?.applyPending));
+            if (next.applyPending && isClosedBg(bg))
+              throw new Error("This BG is closed.");
+            const change = bgAmendmentChange(
+              String(payload.amendmentType),
+              String(payload.proposedValue ?? ""),
+            );
+            if ("problem" in change) throw new Error(change.problem);
+          }
+          if (kind === "commissions") {
+            // A field hidden in Field Control is not among what was typed: what is stored stands.
+            const now = (key: string) => payload[key] ?? current?.[key];
+            const charged = Number(now("bankChargedCommission") || 0);
+            let ours = Number(now("calculatedCommission") || 0);
+            if (!ours && Number(now("commissionRate")) > 0) {
+              const { calculateBGCommission } =
+                await import("@/lib/bank-guarantee-service");
+              ours = calculateBGCommission(
+                Number(payload.bgAmount || 0),
+                Number(now("commissionRate")),
+                String(payload.calculationFromDate),
+                String(payload.calculationToDate),
+                String(now("calculationBasis") || "DAILY"),
+              );
+            }
+            const difference = Number((charged - ours).toFixed(2));
+            next.calculatedCommission = ours;
+            next.differenceAmount = difference;
+            if (
+              !now("reconciliationStatus") ||
+              now("reconciliationStatus") === "AUTOMATIC"
+            )
+              next.reconciliationStatus =
+                difference === 0
+                  ? "MATCHED"
+                  : difference > 0
+                    ? "OVERCHARGED"
+                    : "UNDERCHARGED";
+          }
+          return next;
+        }}
+        onAfterSave={async ({ id, payload }) => {
+          const ref = doc(db, BG_COLLECTIONS.guarantees, String(payload.bgId));
+          const stamp = {
             updatedAt: new Date(),
-          });
-        if (
-          kind === "acknowledgements" &&
-          ["ACCEPTED", "COMPLETED"].includes(payload.status)
-        )
-          await updateDoc(doc(db, BG_COLLECTIONS.guarantees, bg.id), {
-            beneficiaryAcknowledged: true,
-            updatedAt: new Date(),
-          });
-      }}
-    />
+            updatedBy: actor.userId,
+            updatedByName: actor.userName,
+          };
+          if (kind === "movement")
+            await updateDoc(ref, {
+              currentCustodian: payload.currentCustodian,
+              ...custodyAfter(String(payload.movementType)),
+              ...stamp,
+            });
+          if (
+            kind === "acknowledgements" &&
+            ["ACCEPTED", "COMPLETED"].includes(String(payload.status))
+          )
+            await updateDoc(ref, { beneficiaryAcknowledged: true, ...stamp });
+          if (kind === "amendments" && payload.applyPending) {
+            if (await applyBGAmendment(id, actor))
+              toast({
+                title: "The BG has been amended",
+                description: String(payload.bgNumber || ""),
+              });
+            reload();
+          }
+        }}
+      />
+    </div>
   );
 }

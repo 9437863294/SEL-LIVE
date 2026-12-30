@@ -1,441 +1,566 @@
 "use client";
 
+/** Bringing guarantees in from Excel: matched to the real banks, projects and beneficiaries before anything is saved. */
+
 import { useMemo, useState } from "react";
+import { FileDown, Loader2, Upload } from "lucide-react";
 import {
-  collection,
-  doc,
-  getDocs,
-  query,
-  serverTimestamp,
-  Timestamp,
-  where,
-  writeBatch,
-} from "firebase/firestore";
-import { FileSpreadsheet, Loader2, ShieldAlert, Upload } from "lucide-react";
-import { db } from "@/lib/firebase";
-import { useAuth } from "@/components/auth/AuthProvider";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import { useToast } from "@/hooks/use-toast";
+  BG_LIST,
+  BGDenied,
+  BGFailed,
+  BGLoading,
+  BGNotice,
+  downloadSheets,
+  useBG,
+  useBGRecords,
+} from "@/components/bank-guarantee/bg-kit";
 import {
-  BG_COLLECTIONS,
-  BG_PERMISSION_MODULE,
-  calculateBgMargin,
-} from "@/lib/bank-guarantee";
-import { Badge } from "@/components/ui/badge";
+  beneficiaryName,
+  useBGMasters,
+} from "@/components/bank-guarantee/bg-masters";
+import { DailyStatStrip } from "@/components/daily-requisition/module-shell";
+import { DataList } from "@/components/shared/data-list";
+import { InfoTip } from "@/components/shared/info-tip";
+import { PageHeader } from "@/components/shared/page-header";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { TableCard } from "@/components/shared/table-card";
 import { Button } from "@/components/ui/button";
-import { PageHeader } from "@/components/shared/page-header";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { useToast } from "@/hooks/use-toast";
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-type ImportRow = {
-  row: number;
-  bankBgNumber: string;
-  internalReference: string;
-  bankName: string;
-  beneficiaryName: string;
-  projectName: string;
-  purpose: string;
-  currentAmount: number;
-  currency: string;
-  issueDate: string;
-  expiryDate: string;
-  claimExpiryDate: string;
-  fdMargin: number;
-  cashMargin: number;
-  commission: number;
-  status: string;
+  BG_COLLECTIONS,
+  bgLabel,
+  bgToday,
+  formatBgCurrency,
+  toBgDateInput,
+  type BankGuarantee,
+} from "@/lib/bank-guarantee";
+import { dateWindowProblem } from "@/lib/bank-guarantee-config";
+import {
+  addBankGuaranteeDirectly,
+  type BGDirectEntryInput,
+} from "@/lib/bank-guarantee-service";
+
+/** Each column of the workbook, and the other headings it is known by. */
+const COLUMNS = {
+  number: ["BG Number", "Bank BG Number", "BG No"],
+  bank: ["Bank", "Bank Short Name"],
+  beneficiary: ["Beneficiary", "Client"],
+  project: ["Project", "Site Code"],
+  purpose: ["Purpose"],
+  amount: ["Amount", "Current Amount", "BG Amount", "Issued Amount"],
+  currency: ["Currency"],
+  rate: ["Exchange Rate"],
+  issue: ["Issue Date"],
+  expiry: ["Expiry Date", "Current Expiry Date"],
+  claim: ["Claim Expiry Date", "Claim Expiry"],
+  marginPercentage: ["Margin %"],
+  fd: ["FD Margin"],
+  cash: ["Cash Margin"],
+  commission: ["Commission", "Bank Commission"],
+  contract: ["Contract Number"],
+  status: ["Status"],
+  remarks: ["Remarks"],
+} as const;
+type Column = keyof typeof COLUMNS;
+interface ImportRow {
+  id: string;
+  line: number;
+  entry: BGDirectEntryInput;
   errors: string[];
-};
-const text = (value: unknown) => String(value ?? "").trim(),
-  number = (value: unknown) =>
-    Number(String(value ?? "").replace(/[,₹$]/g, "")) || 0,
-  date = (value: unknown) => {
-    if (value instanceof Date) return value.toISOString().slice(0, 10);
-    if (typeof value === "number")
-      return new Date(Date.UTC(1899, 11, 30) + value * 86400000)
-        .toISOString()
-        .slice(0, 10);
-    const parsed = new Date(String(value || ""));
-    return Number.isNaN(parsed.getTime())
-      ? ""
-      : parsed.toISOString().slice(0, 10);
-  };
+  saved?: boolean;
+}
+const NAMES = [BG_COLLECTIONS.guarantees];
+const plain = (value: unknown) =>
+  String(value ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+/** A cell as text, whether typed, worked out by a formula, linked or styled. */
+function textOf(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  if (typeof value === "object") {
+    const cell = value as {
+      text?: unknown;
+      result?: unknown;
+      richText?: Array<{ text: string }>;
+    };
+    if (cell.richText) return cell.richText.map((part) => part.text).join("");
+    return textOf(cell.result ?? cell.text ?? "");
+  }
+  return String(value).trim();
+}
+/** "2027-03-05" from a date cell, 05-03-2027, 05/03/2027 or 2027-03-05. Day first, as written here. */
+function dateOf(value: unknown): string {
+  const text = textOf(value);
+  const dayFirst = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  const date = dayFirst
+    ? `${dayFirst[3]}-${dayFirst[2].padStart(2, "0")}-${dayFirst[1].padStart(2, "0")}`
+    : text.slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+    toBgDateInput(`${date}T12:00:00`) === date
+    ? date
+    : "";
+}
+const numberOf = (value: unknown) =>
+  Number(textOf(value).replace(/[,₹\s]/g, "")) || 0;
+
 export default function BGImportWorkspace() {
-  const { user } = useAuth();
-  const { can, isLoading } = useAuthorization();
   const { toast } = useToast();
-  const organizationId = user?.organizationId || "default",
-    canView = can("View", `${BG_PERMISSION_MODULE}.Import & Reconciliation`),
-    canImport = can(
-      "Import",
-      `${BG_PERMISSION_MODULE}.Import & Reconciliation`,
-    );
-  const [rows, setRows] = useState<ImportRow[]>([]),
-    [fileName, setFileName] = useState(""),
-    [working, setWorking] = useState(false);
-  const valid = useMemo(() => rows.filter((row) => !row.errors.length), [rows]);
-  const parse = async (file: File) => {
-    setWorking(true);
+  const { actor, may, settings, waiting } = useBG();
+  const mayView = may("View", "Import & Reconciliation");
+  const mayImport = may("Import", "Import & Reconciliation");
+  const masters = useBGMasters(!waiting && mayView);
+  const records = useBGRecords(NAMES, !waiting && mayView);
+  const [rows, setRows] = useState<ImportRow[]>([]);
+  const [fileName, setFileName] = useState("");
+  const [chosenCounted, setCounted] = useState<boolean | null>(null);
+  const counted = chosenCounted ?? settings.data.importLimitsCounted;
+  const [reading, setReading] = useState(false);
+  const [done, setDone] = useState<number | null>(null);
+  const existing = useMemo(
+    () =>
+      new Set(
+        records
+          .rows<BankGuarantee>(BG_COLLECTIONS.guarantees)
+          .map((bg) => `${bg.bankId}|${bg.bankBgNumber.trim().toLowerCase()}`),
+      ),
+    [records],
+  );
+  if (waiting) return <BGLoading />;
+  if (!mayView) return <BGDenied what="import bank guarantees" />;
+
+  const ready = rows.filter((row) => !row.errors.length && !row.saved);
+  const wrong = rows.filter((row) => row.errors.length);
+
+  const read = async (file: File) => {
+    setReading(true);
     try {
-      const ExcelJS = (await import("exceljs")).default,
-        workbook = new ExcelJS.Workbook();
+      const ExcelJS = (await import("exceljs")).default;
+      const workbook = new ExcelJS.Workbook();
       await workbook.xlsx.load((await file.arrayBuffer()) as never);
       const sheet = workbook.worksheets[0];
-      if (!sheet) throw new Error("Workbook has no worksheet.");
-      const headers = new Map<string, number>();
-      sheet
-        .getRow(1)
-        .eachCell((cell, column) =>
-          headers.set(text(cell.value).toLowerCase(), column),
+      const heads = new Map<string, number>();
+      sheet?.getRow(1).eachCell((cell, column) => {
+        heads.set(plain(textOf(cell.value)), column);
+      });
+      const at = Object.fromEntries(
+        Object.entries(COLUMNS).map(([key, names]) => [
+          key,
+          names.map((name) => heads.get(plain(name))).find(Boolean) ?? 0,
+        ]),
+      ) as Record<Column, number>;
+      if (!sheet || !at.number)
+        throw new Error(
+          "The first sheet has no “BG Number” heading in its first row. Start from the template.",
         );
-      const find = (...labels: string[]) =>
-          labels
-            .map((label) => headers.get(label.toLowerCase()))
-            .find(Boolean) || 0,
-        value = (row: number, ...labels: string[]) =>
-          sheet.getRow(row).getCell(find(...labels)).value,
-        parsed: ImportRow[] = [];
-      for (let index = 2; index <= sheet.rowCount; index++) {
-        const bankBgNumber = text(
-          value(index, "Bank BG Number", "BG Number", "BG No"),
-        );
-        if (!bankBgNumber && !text(value(index, "Bank"))) continue;
-        const next: ImportRow = {
-          row: index,
-          bankBgNumber,
-          internalReference:
-            text(value(index, "Internal Reference", "Reference Number")) ||
-            `BG/MIG/${String(index).padStart(5, "0")}`,
-          bankName: text(value(index, "Bank")),
-          beneficiaryName: text(value(index, "Beneficiary", "Client")),
-          projectName: text(value(index, "Project")),
-          purpose: text(value(index, "Purpose")) || "OTHER",
-          currentAmount: number(
-            value(index, "Current Amount", "BG Amount", "Issued Amount"),
-          ),
-          currency: text(value(index, "Currency")) || "INR",
-          issueDate: date(value(index, "Issue Date")),
-          expiryDate: date(value(index, "Expiry Date", "Current Expiry Date")),
-          claimExpiryDate: date(value(index, "Claim Expiry Date")),
-          fdMargin: number(value(index, "FD Margin")),
-          cashMargin: number(value(index, "Cash Margin")),
-          commission: number(value(index, "Commission", "Bank Commission")),
-          status:
-            text(value(index, "Status")).toUpperCase().replace(/\W+/g, "_") ||
-            "ACTIVE",
-          errors: [],
-        };
-        if (!next.bankBgNumber) next.errors.push("BG number required");
-        if (!next.bankName) next.errors.push("Bank required");
-        if (!next.beneficiaryName) next.errors.push("Beneficiary required");
-        if (!next.projectName) next.errors.push("Project required");
-        if (next.currentAmount <= 0)
-          next.errors.push("Amount must be positive");
-        if (!next.issueDate || !next.expiryDate || !next.claimExpiryDate)
-          next.errors.push("Issue, expiry and claim dates required");
-        if (next.expiryDate && next.expiryDate <= next.issueDate)
-          next.errors.push("Expiry must follow issue");
-        if (next.claimExpiryDate && next.claimExpiryDate < next.expiryDate)
-          next.errors.push("Claim date before expiry");
-        parsed.push(next);
-      }
       const seen = new Set<string>();
-      parsed.forEach((row) => {
-        const key = `${row.bankName}|${row.bankBgNumber}`.toLowerCase();
-        if (seen.has(key)) row.errors.push("Duplicate in workbook");
-        seen.add(key);
-      });
-      const existing = await getDocs(
-          query(
-            collection(db, BG_COLLECTIONS.guarantees),
-            where("organizationId", "==", organizationId),
-          ),
-        ),
-        existingKeys = new Set(
-          existing.docs.map((item) =>
-            `${item.data().bankName}|${item.data().bankBgNumber}`.toLowerCase(),
-          ),
+      const next: ImportRow[] = [];
+      for (let line = 2; line <= sheet.rowCount; line += 1) {
+        const cell = (key: Column) =>
+          at[key] ? sheet.getRow(line).getCell(at[key]).value : "";
+        const text = (key: Column) => textOf(cell(key));
+        if (!text("number") && !text("bank") && !text("amount")) continue;
+        const errors: string[] = [];
+        /** Finds a master by any of its names. Two of the same name are not guessed between. */
+        const match = <T extends { id: string }>(
+          what: string,
+          key: Column,
+          list: T[],
+          names: (row: T) => unknown[],
+        ): T | undefined => {
+          const wanted = plain(text(key));
+          if (!wanted) {
+            errors.push(`${what} is empty`);
+            return undefined;
+          }
+          const found = list.filter((row) =>
+            names(row).some((name) => plain(name) === wanted),
+          );
+          if (found.length !== 1)
+            errors.push(
+              found.length
+                ? `${what} “${text(key)}” matches ${found.length}`
+                : `${what} “${text(key)}” is not in the list`,
+            );
+          return found.length === 1 ? found[0] : undefined;
+        };
+        const bank = match("Bank", "bank", masters.banks, (row) => [
+          row.shortName,
+          `${row.shortName} ${row.accountType}`,
+          row.accountNumber,
+          // The bank's own name, when only one account carries it.
+          row.bankName,
+        ]);
+        const project = match("Project", "project", masters.projects, (row) => [
+          row.projectName,
+          row.siteCode,
+        ]);
+        const beneficiary = match(
+          "Beneficiary",
+          "beneficiary",
+          masters.beneficiaries,
+          (row) => [beneficiaryName(row), row.tradeName, row.clientCode],
         );
-      parsed.forEach((row) => {
-        if (
-          existingKeys.has(`${row.bankName}|${row.bankBgNumber}`.toLowerCase())
-        )
-          row.errors.push("Already exists");
-      });
-      setRows(parsed);
-      setFileName(file.name);
-      toast({
-        title: "BG workbook validated",
-        description: `${parsed.filter((row) => !row.errors.length).length} valid, ${parsed.filter((row) => row.errors.length).length} exceptions.`,
-      });
-    } catch (error) {
-      toast({
-        title: "Unable to read BG workbook",
-        description: error instanceof Error ? error.message : "",
-        variant: "destructive",
-      });
-    } finally {
-      setWorking(false);
-    }
-  };
-  const importRows = async () => {
-    if (!user || !valid.length) return;
-    setWorking(true);
-    try {
-      for (let offset = 0; offset < valid.length; offset += 150) {
-        const batch = writeBatch(db);
-        valid.slice(offset, offset + 150).forEach((row) => {
-          const reference = doc(collection(db, BG_COLLECTIONS.guarantees)),
-            now = Timestamp.now(),
-            margin = row.fdMargin + row.cashMargin;
-          batch.set(reference, {
-            organizationId,
-            organizationName: user.organizationName || "",
-            requestId: "",
-            requestReference: row.internalReference,
-            internalReferenceNumber: row.internalReference,
-            bankBgNumber: row.bankBgNumber,
-            bankId: row.bankName.toLowerCase().replace(/\W+/g, "-"),
-            bankName: row.bankName,
-            beneficiaryId: row.beneficiaryName
-              .toLowerCase()
-              .replace(/\W+/g, "-"),
-            beneficiaryName: row.beneficiaryName,
-            projectId: row.projectName.toLowerCase().replace(/\W+/g, "-"),
-            projectName: row.projectName,
-            purpose: row.purpose,
-            currency: row.currency,
-            exchangeRate: 1,
-            originalAmount: row.currentAmount,
-            currentAmount: row.currentAmount,
-            baseCurrencyAmount: row.currentAmount,
-            issueDate: Timestamp.fromDate(
-              new Date(`${row.issueDate}T12:00:00`),
+        const wantedPurpose = plain(text("purpose"));
+        const purpose = settings.purposes.find(
+          (value) => plain(bgLabel(value)) === wantedPurpose,
+        );
+        if (wantedPurpose && !purpose)
+          errors.push(`Purpose “${text("purpose")}” is not in the list`);
+        const currency =
+          text("currency").toUpperCase() || settings.baseCurrency;
+        const issueDate = dateOf(cell("issue"));
+        const expiryDate = dateOf(cell("expiry"));
+        const claimExpiryDate = dateOf(cell("claim"));
+        const amount = numberOf(cell("amount"));
+        const bankBgNumber = text("number");
+        const exchangeRate =
+          currency === settings.baseCurrency ? 1 : numberOf(cell("rate"));
+        if (!bankBgNumber) errors.push("BG number is empty");
+        if (amount <= 0) errors.push("Amount must be more than zero");
+        if (!issueDate) errors.push("Issue date is missing or not a date");
+        if (!expiryDate) errors.push("Expiry date is missing or not a date");
+        if (!claimExpiryDate)
+          errors.push("Claim expiry date is missing or not a date");
+        if (issueDate && expiryDate && expiryDate <= issueDate)
+          errors.push("Expiry must be after issue");
+        if (expiryDate && claimExpiryDate && claimExpiryDate < expiryDate)
+          errors.push("Claim expiry is before expiry");
+        if (!exchangeRate)
+          errors.push(`Exchange rate for ${currency} is empty`);
+        const outside =
+          settings.data.dateWindow.applyToImport &&
+          dateWindowProblem(settings.data, "Issue date", issueDate, bgToday());
+        if (outside) errors.push(outside);
+        const key = `${bank?.id}|${bankBgNumber.toLowerCase()}`;
+        if (bank && seen.has(key)) errors.push("Twice in this file");
+        if (bank && existing.has(key)) errors.push("Already in the register");
+        seen.add(key);
+        next.push({
+          id: String(line),
+          line,
+          errors,
+          entry: {
+            projectId: project?.id || "",
+            projectName: project?.projectName || text("project"),
+            beneficiaryId: beneficiary?.id || "",
+            beneficiaryName:
+              beneficiaryName(beneficiary) || text("beneficiary"),
+            contractNumber: text("contract"),
+            contractValue: 0,
+            bgPercentage: 0,
+            purpose: purpose || "OTHER",
+            currency,
+            exchangeRate,
+            amount,
+            bankBgNumber,
+            bankId: bank?.id || "",
+            bankName: bank?.bankName || text("bank"),
+            branchName: bank?.branch || "",
+            bankLimitId: "",
+            limitAlreadyCounted: true,
+            closed: ["closed", "cancelled", "released"].includes(
+              plain(text("status")),
             ),
-            startDate: Timestamp.fromDate(
-              new Date(`${row.issueDate}T12:00:00`),
-            ),
-            originalExpiryDate: Timestamp.fromDate(
-              new Date(`${row.expiryDate}T12:00:00`),
-            ),
-            currentExpiryDate: Timestamp.fromDate(
-              new Date(`${row.expiryDate}T12:00:00`),
-            ),
-            originalClaimExpiryDate: Timestamp.fromDate(
-              new Date(`${row.claimExpiryDate}T12:00:00`),
-            ),
-            currentClaimExpiryDate: Timestamp.fromDate(
-              new Date(`${row.claimExpiryDate}T12:00:00`),
-            ),
-            claimPeriodDays: Math.max(
-              0,
-              Math.round(
-                (new Date(row.claimExpiryDate).getTime() -
-                  new Date(row.expiryDate).getTime()) /
-                  86400000,
-              ),
-            ),
+            importedFrom: file.name,
+            issueDate,
+            startDate: "",
+            expiryDate,
+            claimExpiryDate,
             autoExtensionClause: false,
-            marginPercentage: row.currentAmount
-              ? (margin / row.currentAmount) * 100
-              : 0,
-            requiredMarginAmount: margin,
-            fdMarginAmount: row.fdMargin,
-            cashMarginAmount: row.cashMargin,
+            marginPercentage: numberOf(cell("marginPercentage")),
+            fdMarginAmount: numberOf(cell("fd")),
+            cashMarginAmount: numberOf(cell("cash")),
             otherCollateralAmount: 0,
-            openingCommission: row.commission,
-            extensionCommission: 0,
-            amendmentCommission: 0,
-            internalCommission: row.commission,
-            bankCommission: row.commission,
-            commissionDifference: 0,
+            bankCommission: numberOf(cell("commission")),
             gstAmount: 0,
             otherCharges: 0,
-            totalCharges: row.commission,
-            originalReceived: false,
-            numberOfOriginals: 0,
-            numberOfCopies: 0,
-            originalDispatched: false,
-            beneficiaryAcknowledged: false,
-            originalReturned: false,
-            currentCustodian: "Unknown",
-            invocationAmount: 0,
-            marginReleasedAmount: 0,
-            status: row.status,
-            extensionDecision: "NO_ACTION_YET",
-            bankCancellationConfirmed: ["CLOSED", "CANCELLED"].includes(
-              row.status,
-            ),
-            documentComplete: false,
-            migratedFrom: fileName,
-            createdBy: user.id,
-            createdByName: user.name,
-            createdAt: now,
-            updatedBy: user.id,
-            updatedByName: user.name,
-            updatedAt: now,
-            isDeleted: false,
-          });
-          batch.set(doc(collection(db, BG_COLLECTIONS.audit)), {
-            organizationId,
-            module: BG_PERMISSION_MODULE,
-            recordType: "IMPORT",
-            recordId: reference.id,
-            bgId: reference.id,
-            action: "BG_IMPORTED",
-            summary: `${row.bankBgNumber} imported from ${fileName}`,
-            newValue: { sourceRow: row.row, currentAmount: row.currentAmount },
-            userId: user.id,
-            userName: user.name,
-            userRole: user.role || "",
-            page: `/bank-guarantee/${reference.id}`,
-            createdAt: serverTimestamp(),
-          });
+            originalWith: settings.holders[0],
+            remarks: text("remarks"),
+          },
         });
-        await batch.commit();
       }
-      toast({ title: `${valid.length} Bank Guarantees imported` });
-      setRows([]);
-      setFileName("");
+      setRows(next);
+      setFileName(file.name);
+      setDone(null);
     } catch (error) {
       toast({
-        title: "BG import failed",
+        title: "The file could not be read",
         description: error instanceof Error ? error.message : "",
         variant: "destructive",
       });
     } finally {
-      setWorking(false);
+      setReading(false);
     }
   };
-  if (isLoading) return <div className="min-h-[40vh]" />;
-  if (!canView)
-    return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Access Denied</CardTitle>
-        </CardHeader>
-        <CardContent className="flex justify-center py-8">
-          <ShieldAlert className="h-12 w-12 text-destructive" />
-        </CardContent>
-      </Card>
-    );
+  const save = async () => {
+    setDone(0);
+    let saved = 0;
+    // One at a time: each takes the next reference and moves its bank's limit.
+    for (const row of ready) {
+      const limit = masters.limits.find(
+        (entry) => entry.bankId === row.entry.bankId,
+      );
+      let problem = "";
+      try {
+        await addBankGuaranteeDirectly(
+          {
+            ...row.entry,
+            bankLimitId: limit?.id || "",
+            limitAlreadyCounted: counted,
+          },
+          actor,
+        );
+        saved += 1;
+      } catch (error) {
+        problem = error instanceof Error ? error.message : "It was not saved";
+      }
+      setRows((now) =>
+        now.map((entry) =>
+          entry.id === row.id
+            ? {
+                ...entry,
+                saved: !problem,
+                errors: problem ? [problem] : entry.errors,
+              }
+            : entry,
+        ),
+      );
+      setDone((now) => (now ?? 0) + 1);
+    }
+    toast({
+      title: `${saved} of ${ready.length} BGs imported`,
+      variant: saved === ready.length ? "default" : "destructive",
+    });
+    setDone(null);
+    records.reload();
+  };
+  const template = () =>
+    downloadSheets("bg-import-template", [
+      {
+        name: "BGs",
+        columns: Object.entries(COLUMNS).map(
+          ([key, names]) => [key, names[0]] as const,
+        ),
+        rows: [],
+      },
+      {
+        name: "Banks",
+        columns: [
+          ["bank", "Bank Short Name"],
+          ["type", "Account Type"],
+        ],
+        rows: masters.banks.map((row) => ({
+          bank: row.shortName || row.bankName,
+          type: row.accountType,
+        })),
+      },
+      {
+        name: "Projects",
+        columns: [
+          ["project", "Project"],
+          ["code", "Site Code"],
+        ],
+        rows: masters.projects.map((row) => ({
+          project: row.projectName,
+          code: row.siteCode,
+        })),
+      },
+      {
+        name: "Beneficiaries",
+        columns: [["name", "Beneficiary"]],
+        rows: masters.beneficiaries.map((row) => ({
+          name: beneficiaryName(row),
+        })),
+      },
+      {
+        name: "Purposes",
+        columns: [["purpose", "Purpose"]],
+        rows: settings.purposes.map((value) => ({ purpose: bgLabel(value) })),
+      },
+    ]);
+  const saving = done !== null;
+
   return (
     <div className="space-y-4">
       <PageHeader
-        title="BG Import & Reconciliation"
-        description="Validate legacy Bank Guarantee workbooks before activating clean organization-scoped records."
-      />
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <FileSpreadsheet className="h-5 w-5 text-emerald-700" />
-            Upload BG Workbook
-          </CardTitle>
-          <CardDescription>
-            Recognized headers include BG Number, Bank, Beneficiary, Project,
-            Amount, Issue Date, Expiry Date, Claim Expiry Date, FD Margin, Cash
-            Margin, Commission, and Status.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3 sm:flex-row">
-          <Input
-            type="file"
-            accept=".xlsx,.xls"
-            disabled={!canImport || working}
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (file) void parse(file);
-              event.target.value = "";
-            }}
-          />
+        title="BG Import"
+        actions={
           <Button
-            disabled={!canImport || !valid.length || working}
-            onClick={() => void importRows()}
+            variant="outline"
+            disabled={masters.loading}
+            onClick={() => void template()}
           >
-            {working ? (
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            ) : (
-              <Upload className="mr-2 h-4 w-4" />
-            )}
-            Import {valid.length} Valid Rows
+            <FileDown className="mr-2 h-4 w-4" />
+            Template
           </Button>
-        </CardContent>
-      </Card>
-      {rows.length > 0 && (
-        <TableCard
-          title="Validation Result"
-          description={`${valid.length} valid · ${rows.length - valid.length} exceptions`}
-          count={rows.length}
-          noun="row"
-        >
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Row</TableHead>
-                    <TableHead>BG Number</TableHead>
-                    <TableHead>Bank / Beneficiary</TableHead>
-                    <TableHead>Project</TableHead>
-                    <TableHead className="text-right">Amount</TableHead>
-                    <TableHead>Dates</TableHead>
-                    <TableHead>Validation</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {rows.map((row) => (
-                    <TableRow key={row.row}>
-                      <TableCell>{row.row}</TableCell>
-                      <TableCell className="font-medium">
-                        {row.bankBgNumber}
-                      </TableCell>
-                      <TableCell>
-                        {row.bankName}
-                        <p className="text-xs text-muted-foreground">
-                          {row.beneficiaryName}
-                        </p>
-                      </TableCell>
-                      <TableCell>{row.projectName}</TableCell>
-                      <TableCell className="text-right">
-                        {row.currentAmount.toLocaleString("en-IN")}
-                      </TableCell>
-                      <TableCell>
-                        {row.issueDate}
-                        <p className="text-xs text-muted-foreground">
-                          Exp {row.expiryDate} · Claim {row.claimExpiryDate}
-                        </p>
-                      </TableCell>
-                      <TableCell>
-                        {row.errors.length ? (
-                          <div className="flex flex-wrap gap-1">
-                            {row.errors.map((error) => (
-                              <Badge key={error} variant="danger">
-                                {error}
-                              </Badge>
-                            ))}
-                          </div>
+        }
+      />
+      {masters.failed || records.failed ? (
+        <BGFailed
+          onRetry={() => {
+            masters.reload();
+            records.reload();
+          }}
+        />
+      ) : masters.loading || records.loading ? (
+        <BGLoading />
+      ) : (
+        <>
+          {!mayImport && <BGNotice>You can look, but not import.</BGNotice>}
+          <Card>
+            <CardContent className="flex flex-col gap-4 p-4 sm:flex-row sm:items-end sm:p-5">
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex items-center gap-1.5">
+                  <Label
+                    htmlFor="bg-import-file"
+                    className="text-xs font-medium"
+                  >
+                    Excel file (.xlsx)
+                  </Label>
+                  <InfoTip label="About the file">
+                    Use the template: its other sheets list the banks, projects,
+                    beneficiaries and purposes exactly as they must be written.
+                    Dates are day first. A row marked Closed is kept for the
+                    record and holds nothing on a limit.
+                  </InfoTip>
+                </div>
+                <Input
+                  id="bg-import-file"
+                  type="file"
+                  accept=".xlsx"
+                  disabled={!mayImport || reading || saving}
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    if (file) void read(file);
+                    event.target.value = "";
+                  }}
+                />
+              </div>
+              <div className="flex min-h-[2.5rem] items-center justify-between gap-3 rounded-md border px-3 py-2">
+                <Label
+                  htmlFor="bg-import-counted"
+                  className="text-sm font-normal"
+                >
+                  The bank limits already count these BGs
+                </Label>
+                <Switch
+                  id="bg-import-counted"
+                  checked={counted}
+                  disabled={saving}
+                  onCheckedChange={setCounted}
+                />
+              </div>
+              <Button
+                disabled={!mayImport || !ready.length || saving || reading}
+                onClick={() => void save()}
+              >
+                {saving || reading ? (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ) : (
+                  <Upload className="mr-2 h-4 w-4" />
+                )}
+                {saving
+                  ? `Saving ${done} of ${done + ready.length}`
+                  : `Import ${ready.length}`}
+              </Button>
+            </CardContent>
+          </Card>
+          {rows.length > 0 && (
+            <>
+              <DailyStatStrip
+                items={[
+                  { label: "Rows", value: rows.length },
+                  { label: "Ready", value: ready.length },
+                  {
+                    label: "To correct",
+                    value: wrong.length,
+                    tone: wrong.length ? "text-rose-700" : undefined,
+                  },
+                  {
+                    label: "Imported",
+                    value: rows.filter((row) => row.saved).length,
+                  },
+                ]}
+              />
+              <TableCard
+                className={BG_LIST}
+                title={fileName}
+                count={rows.length}
+                noun="row"
+              >
+                <DataList
+                  frameless
+                  dense
+                  rows={rows}
+                  columns={[
+                    { header: "Row", mobile: "omit", cell: (row) => row.line },
+                    {
+                      header: "BG number",
+                      mobile: "title",
+                      cell: (row) => row.entry.bankBgNumber || "-",
+                    },
+                    {
+                      header: "Bank",
+                      cell: (row) => row.entry.bankName || "-",
+                    },
+                    {
+                      header: "Beneficiary",
+                      cell: (row) => row.entry.beneficiaryName || "-",
+                    },
+                    {
+                      header: "Project",
+                      cell: (row) => row.entry.projectName || "-",
+                    },
+                    {
+                      header: "Amount",
+                      align: "right",
+                      cell: (row) => (
+                        <span className="whitespace-nowrap tabular-nums">
+                          {formatBgCurrency(
+                            row.entry.amount,
+                            row.entry.currency,
+                          )}
+                        </span>
+                      ),
+                    },
+                    {
+                      header: "Issue",
+                      cell: (row) => row.entry.issueDate || "-",
+                    },
+                    {
+                      header: "Expiry",
+                      cell: (row) => row.entry.expiryDate || "-",
+                    },
+                    {
+                      header: "Claim",
+                      cell: (row) => row.entry.claimExpiryDate || "-",
+                    },
+                    {
+                      header: "Check",
+                      mobile: "footer",
+                      cell: (row) =>
+                        row.errors.length ? (
+                          <span className="text-sm text-rose-700">
+                            {row.errors.join("; ")}
+                          </span>
                         ) : (
-                          <StatusBadge status="Valid" />
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-        </TableCard>
+                          <StatusBadge tone={row.saved ? "success" : "info"}>
+                            {row.saved ? "Imported" : "Ready"}
+                          </StatusBadge>
+                        ),
+                    },
+                  ]}
+                />
+              </TableCard>
+            </>
+          )}
+        </>
       )}
     </div>
   );

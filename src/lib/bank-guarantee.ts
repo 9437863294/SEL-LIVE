@@ -1,4 +1,11 @@
 import type { Timestamp } from "firebase/firestore";
+import type { BGPlanStage } from "@/lib/bank-guarantee-config";
+
+export {
+  BG_PURPOSES,
+  DEFAULT_BG_SETTINGS,
+  type BGSettings,
+} from "@/lib/bank-guarantee-config";
 
 export const BG_PERMISSION_MODULE = "Bank Guarantee Management";
 
@@ -33,24 +40,6 @@ export const BG_COLLECTIONS = {
 
 export const BG_SETTINGS_PATH = ["settings", "bankGuarantee"] as const;
 
-export const BG_PURPOSES = [
-  "EARNEST_MONEY_DEPOSIT",
-  "BID_SECURITY",
-  "PERFORMANCE_BANK_GUARANTEE",
-  "CONTRACT_PERFORMANCE_GUARANTEE",
-  "ADVANCE_BANK_GUARANTEE",
-  "RETENTION_BANK_GUARANTEE",
-  "SECURITY_DEPOSIT_GUARANTEE",
-  "PAYMENT_GUARANTEE",
-  "SUPPLY_GUARANTEE",
-  "ERECTION_GUARANTEE",
-  "MOBILISATION_ADVANCE_GUARANTEE",
-  "WARRANTY_GUARANTEE",
-  "CUSTOMS_GUARANTEE",
-  "STATUTORY_GUARANTEE",
-  "OTHER",
-] as const;
-
 export const BG_MARGIN_TYPES = [
   ["FD", "Fixed Deposit"],
   ["CASH", "Cash Margin"],
@@ -65,6 +54,8 @@ export const BG_REQUEST_STATUSES = [
   "DRAFT",
   "SUBMITTED",
   "UNDER_VERIFICATION",
+  "PENDING_APPROVAL",
+  // Before the stages could be set, the status said which one a request was at.
   "PENDING_PROJECT_APPROVAL",
   "PENDING_COMMERCIAL_APPROVAL",
   "PENDING_FINANCE_APPROVAL",
@@ -165,10 +156,27 @@ export interface BGRequest {
   estimatedOtherCharges: number;
   debitAccountId?: string;
   status: BGRequestStatus;
-  approvalStatus: "DRAFT" | "PENDING" | "APPROVED" | "RETURNED" | "REJECTED";
+  /** NOT_REQUIRED: submitted while approval was turned off in the module's settings. */
+  approvalStatus:
+    | "DRAFT"
+    | "PENDING"
+    | "APPROVED"
+    | "RETURNED"
+    | "REJECTED"
+    | "NOT_REQUIRED";
   workflowStage: string;
   approvalId?: string;
+  /** The stages this request goes through, as they were when it was submitted, and where it is. */
+  approvalPlan?: BGPlanStage[];
+  approvalStageIndex?: number;
+  submittedAt?: Timestamp | null;
+  /** When it came to the stage it is at. */
+  stageSince?: Timestamp | null;
+  /** Why it was sent back, refused or put on hold. */
+  approvalComments?: string;
   limitReservationId?: string;
+  /** The guarantee issued from it. */
+  bgId?: string;
   approvedBy?: string;
   approvedByName?: string;
   approvedAt?: Timestamp | null;
@@ -195,6 +203,11 @@ export interface BankGuarantee {
   branchId?: string;
   branchName?: string;
   bankLimitId?: string;
+  /**
+   * What one unit of the BG counts for on its bank limit, which is kept in the base currency. Those
+   * issued before this was kept counted one for one, and are given back the same way.
+   */
+  limitRate?: number;
   beneficiaryId: string;
   beneficiaryName: string;
   projectId: string;
@@ -247,6 +260,15 @@ export interface BankGuarantee {
   documentComplete: boolean;
   debitAccountId?: string;
   remarks?: string;
+  /** Added to the register directly, so there is no request; the contract facts are kept here. */
+  entryType?: "DIRECT";
+  /** The workbook an imported guarantee came from. */
+  migratedFrom?: string;
+  tenderNumber?: string;
+  contractNumber?: string;
+  workOrderNumber?: string;
+  contractValue?: number;
+  bgPercentage?: number;
   createdBy: string;
   createdByName?: string;
   createdAt: Timestamp;
@@ -364,107 +386,6 @@ export interface BGCancellation {
   createdAt: Timestamp;
 }
 
-export interface BGSettings {
-  organizationId: string;
-  referencePrefix: string;
-  baseCurrency: string;
-  expiryAlertDays: number[];
-  claimAlertDays: number[];
-  defaultClaimPeriodDays: number;
-  reservationExpiryDays: number;
-  requireMarginBeforeIssuance: boolean;
-  requireBankCancellationConfirmation: boolean;
-  requireBeneficiaryRelease: boolean;
-  requireOriginalReturn: boolean;
-  allowCrossBankFdWithApproval: boolean;
-  allowManualDateOverride: boolean;
-  mandatoryRequestDocuments: string[];
-  mandatoryIssuanceDocuments: string[];
-  mandatoryCancellationDocuments: string[];
-  mandatoryExtensionDocuments: string[];
-  mandatoryInvocationDocuments: string[];
-  mandatoryClosureDocuments: string[];
-  approvalThresholds: Array<{ amount: number; role: string }>;
-  escalationRules: Array<{
-    condition: string;
-    afterDays: number;
-    recipientRole: string;
-    escalationRole: string;
-  }>;
-  notificationChannels: string[];
-  purposes: string[];
-}
-
-export const DEFAULT_BG_SETTINGS: BGSettings = {
-  organizationId: "default",
-  referencePrefix: "BG",
-  baseCurrency: "INR",
-  expiryAlertDays: [120, 90, 60, 30, 15, 7, 3, 1],
-  claimAlertDays: [30, 15, 7, 1],
-  defaultClaimPeriodDays: 90,
-  reservationExpiryDays: 30,
-  requireMarginBeforeIssuance: true,
-  requireBankCancellationConfirmation: true,
-  requireBeneficiaryRelease: true,
-  requireOriginalReturn: true,
-  allowCrossBankFdWithApproval: true,
-  allowManualDateOverride: true,
-  mandatoryRequestDocuments: [
-    "Contract, tender or work order",
-    "Beneficiary BG format",
-    "BG requirement note",
-  ],
-  mandatoryIssuanceDocuments: [
-    "Approved BG request",
-    "Bank application",
-    "Margin confirmation",
-  ],
-  mandatoryCancellationDocuments: [
-    "Beneficiary release or original BG",
-    "Bank cancellation confirmation",
-  ],
-  mandatoryExtensionDocuments: [
-    "Client extension request or project confirmation",
-    "Extension approval note",
-  ],
-  mandatoryInvocationDocuments: [
-    "Invocation notice",
-    "Legal review note",
-  ],
-  mandatoryClosureDocuments: [
-    "Bank cancellation confirmation",
-    "Margin release confirmation",
-  ],
-  approvalThresholds: [
-    { amount: 1_000_000, role: "Finance Manager" },
-    { amount: 5_000_000, role: "Director Finance" },
-    { amount: 20_000_000, role: "Director" },
-    { amount: 999_999_999_999, role: "Managing Director" },
-  ],
-  escalationRules: [
-    {
-      condition: "Approval pending",
-      afterDays: 2,
-      recipientRole: "Assigned Approver",
-      escalationRole: "Finance Manager",
-    },
-    {
-      condition: "Cancellation pending",
-      afterDays: 15,
-      recipientRole: "Finance Manager",
-      escalationRole: "Director Finance",
-    },
-    {
-      condition: "Margin release pending",
-      afterDays: 15,
-      recipientRole: "Finance Manager",
-      escalationRole: "Director Finance",
-    },
-  ],
-  notificationChannels: ["IN_APP", "DASHBOARD"],
-  purposes: [...BG_PURPOSES],
-};
-
 export const roundBg = (value: number) => Number(Number(value || 0).toFixed(2));
 export const calculateRequiredBgAmount = (
   contractValue: number,
@@ -517,78 +438,170 @@ export function toBgDate(value: unknown): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
+/** The day on this computer's calendar, as "2026-12-30". */
+const dayOf = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+export const bgToday = () => dayOf(new Date());
 export const toBgDateInput = (value: unknown) => {
   const date = toBgDate(value);
-  return date ? date.toISOString().slice(0, 10) : "";
+  return date ? dayOf(date) : "";
 };
+/** "30 Dec 2026", or a dash. */
+export const formatBgDate = (value: unknown) =>
+  toBgDate(value)?.toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  }) ?? "-";
+/** Whole days from today: 0 today, -1 yesterday. */
 export const daysToBgDate = (value: unknown) => {
   const date = toBgDate(value);
   return date
-    ? Math.ceil((date.getTime() - new Date().setHours(0, 0, 0, 0)) / 86400000)
+    ? Math.round(
+        (new Date(date).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) /
+          86400000,
+      )
     : null;
 };
+/** Empty for a date not filled in yet. */
 export const addBgDays = (value: string | Date, days: number) => {
   const date =
     value instanceof Date ? new Date(value) : new Date(`${value}T12:00:00`);
+  if (Number.isNaN(date.getTime())) return "";
   date.setDate(date.getDate() + Number(days || 0));
-  return date.toISOString().slice(0, 10);
+  return dayOf(date);
 };
 export const financialYearForBgDate = (date: Date) =>
   date.getMonth() >= 3
     ? `${date.getFullYear()}-${String(date.getFullYear() + 1).slice(-2)}`
     : `${date.getFullYear() - 1}-${String(date.getFullYear()).slice(-2)}`;
-export const formatBgCurrency = (value: number, currency = "INR") =>
-  new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency,
-    maximumFractionDigits: 0,
-  }).format(Number(value || 0));
+export const formatBgCurrency = (value: number, currency = "INR") => {
+  const amount = Number(value || 0);
+  try {
+    return new Intl.NumberFormat("en-IN", {
+      style: "currency",
+      currency: currency || "INR",
+      maximumFractionDigits: 0,
+    }).format(amount);
+  } catch {
+    // A code Intl does not know ("RS"): the figure still shows.
+    return `${currency} ${amount.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+  }
+};
+/** What a guarantee stands for in the base currency: the only figure that may be added up. */
+export const bgBaseAmount = (
+  bg: Pick<BankGuarantee, "currentAmount" | "exchangeRate">,
+) => roundBg(Number(bg.currentAmount || 0) * Number(bg.exchangeRate || 1));
+/** Short forms that are read as letters. */
+const LETTERS = /\b(Bg|Lc|Fd|Gst|Emd|Pbg|Abg|Inr|Usd)\b/g;
 export const bgLabel = (value: unknown) =>
   String(value || "")
     .replaceAll("_", " ")
     .toLowerCase()
-    .replace(/\b\w/g, (character) => character.toUpperCase());
-export const bgStatusTone = (value: unknown) => {
-  const status = String(value || "").toUpperCase();
-  if (
-    ["CLOSED", "CANCELLED", "COMPLETED", "APPROVED", "ACTIVE", "MATCHED"].some(
-      (token) => status.includes(token),
-    )
-  )
-    return "bg-emerald-50 text-emerald-700 border-emerald-200";
-  if (
-    ["INVOKED", "EXPIRED", "REJECTED", "OVERCHARGED", "SHORTFALL"].some(
-      (token) => status.includes(token),
-    )
-  )
-    return "bg-rose-50 text-rose-700 border-rose-200";
-  if (
-    ["PENDING", "DUE", "AWAITED", "CLAIM", "UNDER_REVIEW"].some((token) =>
-      status.includes(token),
-    )
-  )
-    return "bg-amber-50 text-amber-800 border-amber-200";
-  return "bg-sky-50 text-sky-700 border-sky-200";
-};
+    .replace(/\b\w/g, (character) => character.toUpperCase())
+    .replace(LETTERS, (word) => word.toUpperCase());
+/** What the dates alone say of a live guarantee. */
+export function bgStatusByDates(
+  bg: Pick<BankGuarantee, "currentExpiryDate" | "currentClaimExpiryDate">,
+  extensionDueDays = -1,
+): BGOperationalStatus {
+  const expiry = daysToBgDate(bg.currentExpiryDate);
+  const claim = daysToBgDate(bg.currentClaimExpiryDate);
+  if (expiry !== null && expiry < 0)
+    return claim !== null && claim >= 0 ? "CLAIM_PERIOD_ACTIVE" : "EXPIRED";
+  return expiry !== null && expiry <= extensionDueDays
+    ? "EXTENSION_DUE"
+    : "ACTIVE";
+}
 
-export function deriveBgStatus(
+/**
+ * The status to show today. The stored one is written when something is done to the guarantee, and
+ * nothing is done when a date passes; a status somebody set (a claim, a cancellation) stands.
+ */
+export const liveBgStatus = (
   bg: Pick<
     BankGuarantee,
     "status" | "currentExpiryDate" | "currentClaimExpiryDate"
   >,
-  alertDays = 90,
-): BGOperationalStatus {
-  if (
-    ["ON_HOLD", "INVOKED", "REPLACED", "CANCELLED", "CLOSED"].includes(
-      bg.status,
-    )
-  )
-    return bg.status;
-  const expiry = daysToBgDate(bg.currentExpiryDate);
-  const claim = daysToBgDate(bg.currentClaimExpiryDate);
-  if (claim !== null && claim < 0) return "EXPIRED";
-  if (expiry !== null && expiry < 0 && (claim === null || claim >= 0))
-    return "CLAIM_PERIOD_ACTIVE";
-  if (expiry !== null && expiry <= alertDays) return "EXTENSION_DUE";
-  return "ACTIVE";
+  extensionDueDays = 30,
+): BGOperationalStatus =>
+  [
+    "ISSUED",
+    "ACTIVE",
+    "EXTENSION_DUE",
+    "EXPIRED",
+    "CLAIM_PERIOD_ACTIVE",
+  ].includes(bg.status)
+    ? bgStatusByDates(bg, extensionDueDays)
+    : bg.status;
+
+export const isClosedBg = (bg: Pick<BankGuarantee, "status">) =>
+  ["CLOSED", "CANCELLED", "REPLACED"].includes(bg.status);
+
+export const BG_MOVEMENTS = [
+  "RECEIVED_FROM_BANK",
+  "SENT_TO_HEAD_OFFICE",
+  "SENT_TO_PROJECT",
+  "SENT_TO_BENEFICIARY",
+  "BENEFICIARY_ACKNOWLEDGED",
+  "RETURNED_BY_BENEFICIARY",
+  "SUBMITTED_TO_BANK",
+  "ARCHIVED",
+] as const;
+
+/** What a movement of the original changes on its guarantee. Other movements only change who has it. */
+export function custodyAfter(
+  movementType: string,
+): Partial<
+  Pick<
+    BankGuarantee,
+    | "originalReceived"
+    | "originalDispatched"
+    | "beneficiaryAcknowledged"
+    | "originalReturned"
+  >
+> {
+  if (movementType === "RECEIVED_FROM_BANK") return { originalReceived: true };
+  if (movementType === "SENT_TO_BENEFICIARY")
+    return { originalDispatched: true, originalReturned: false };
+  if (movementType === "BENEFICIARY_ACKNOWLEDGED")
+    return { originalDispatched: true, beneficiaryAcknowledged: true };
+  if (movementType === "RETURNED_BY_BENEFICIARY")
+    return { originalReturned: true };
+  return {};
+}
+
+export type BGAmendmentChange =
+  | { kind: "amount"; amount: number }
+  | { kind: "expiry" | "claim"; date: string }
+  | { kind: "text"; field: "beneficiaryName" | "contractReference" | "purpose"; text: string }
+  | { kind: "none" };
+
+/** What a completed amendment does to its guarantee, read from the new value typed in; or what is wrong with it. */
+export function bgAmendmentChange(
+  type: string,
+  value: string,
+): BGAmendmentChange | { problem: string } {
+  const text = value.trim();
+  if (type === "AMOUNT_INCREASE" || type === "AMOUNT_REDUCTION") {
+    const amount = Number(text.replace(/[,\s₹]/g, ""));
+    return amount > 0
+      ? { kind: "amount", amount: roundBg(amount) }
+      : { problem: "Enter the new BG amount as a number." };
+  }
+  if (type === "VALIDITY_EXTENSION" || type === "CLAIM_PERIOD_CHANGE") {
+    const parts = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+    const date = parts
+      ? `${parts[3]}-${parts[2].padStart(2, "0")}-${parts[1].padStart(2, "0")}`
+      : text;
+    return /^\d{4}-\d{2}-\d{2}$/.test(date) && toBgDateInput(`${date}T12:00:00`) === date
+      ? { kind: type === "VALIDITY_EXTENSION" ? "expiry" : "claim", date }
+      : { problem: "Enter the new date as DD-MM-YYYY." };
+  }
+  if (!text) return { problem: "Enter the new value." };
+  if (type === "BENEFICIARY_NAME_CHANGE")
+    return { kind: "text", field: "beneficiaryName", text };
+  if (type === "CONTRACT_REFERENCE_CHANGE")
+    return { kind: "text", field: "contractReference", text };
+  return { kind: "none" };
 }

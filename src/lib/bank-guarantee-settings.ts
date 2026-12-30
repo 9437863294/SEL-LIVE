@@ -2,12 +2,11 @@
 
 import { doc, getDoc } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { BG_COLLECTIONS, BG_SETTINGS_PATH } from "@/lib/bank-guarantee";
 import {
-  BG_COLLECTIONS,
-  BG_SETTINGS_PATH,
-  DEFAULT_BG_SETTINGS,
+  normaliseBGSettings,
   type BGSettings,
-} from "@/lib/bank-guarantee";
+} from "@/lib/bank-guarantee-config";
 
 export const bgSettingsReference = (organizationId: string) =>
   doc(db, BG_COLLECTIONS.settings, organizationId || "default");
@@ -22,18 +21,8 @@ export async function loadBGSettings(
 ): Promise<BGSettings> {
   const organizationRef = bgSettingsReference(organizationId);
   const organizationSnapshot = await getDoc(organizationRef);
-  if (organizationSnapshot.exists()) {
-    return {
-      ...DEFAULT_BG_SETTINGS,
-      ...organizationSnapshot.data(),
-      organizationId,
-    } as BGSettings;
-  }
-
+  if (organizationSnapshot.exists())
+    return normaliseBGSettings(organizationSnapshot.data(), organizationId);
   const legacySnapshot = await getDoc(doc(db, ...BG_SETTINGS_PATH));
-  return {
-    ...DEFAULT_BG_SETTINGS,
-    ...(legacySnapshot.exists() ? legacySnapshot.data() : {}),
-    organizationId,
-  } as BGSettings;
+  return normaliseBGSettings(legacySnapshot.data(), organizationId);
 }

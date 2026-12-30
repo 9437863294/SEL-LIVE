@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "incremental": false
+  },
+  "include": [
+    "next-env.d.ts",
+    "src/app/(protected)/bank-guarantee/**/*.ts",
+    "src/app/(protected)/bank-guarantee/**/*.tsx",
+    "src/components/bank-guarantee/**/*.ts",
+    "src/components/bank-guarantee/**/*.tsx",
+    "src/lib/bank-guarantee*.ts",
+    "src/lib/access-control.ts",
+    "src/lib/app-guide/catalogue.ts"
+  ],
+  "exclude": ["node_modules"]
+}

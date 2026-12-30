@@ -1,4 +1,10 @@
 import BGLifecycleWorkspace from "@/components/bank-guarantee/lifecycle-workspace";
-export default function Page() {
-  return <BGLifecycleWorkspace kind="invocations" />;
+
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<{ bgId?: string }>;
+}) {
+  const { bgId } = await searchParams;
+  return <BGLifecycleWorkspace kind="invocations" initialBgId={bgId} />;
 }

@@ -24,6 +24,7 @@ import {
   Undo2,
   type LucideIcon,
 } from "lucide-react";
+import { BGSettingsProvider } from "@/components/bank-guarantee/bg-kit";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { BG_PERMISSION_MODULE } from "@/lib/bank-guarantee";
 import {
@@ -113,7 +114,7 @@ const sections: Section[] = [
   },
   {
     href: "/bank-guarantee/invocations",
-    label: "Invocation & Claims",
+    label: "Claims",
     resource: "Invocation & Claims",
     icon: AlertOctagon,
     tone: "rose",
@@ -148,14 +149,14 @@ const sections: Section[] = [
   },
   {
     href: "/bank-guarantee/import",
-    label: "Import & Reconcile",
+    label: "Import",
     resource: "Import & Reconciliation",
     icon: FileDown,
     tone: "emerald",
   },
   {
     href: "/bank-guarantee/settings",
-    label: "Settings & Global Masters",
+    label: "Settings",
     resource: "Settings",
     icon: Settings2,
     tone: "slate",
@@ -258,7 +259,7 @@ export default function BankGuaranteeLayoutShell({
           "You do not have permission to access Bank Guarantee Management.",
       }}
     >
-      {children}
+      <BGSettingsProvider>{children}</BGSettingsProvider>
     </ModuleShell>
   );
 }

@@ -1,4 +1,5 @@
-import BGSettingsWorkspace from "@/components/bank-guarantee/settings-workspace";
+import BGSettingsHub from "@/components/bank-guarantee/settings-hub";
+
 export default function Page() {
-  return <BGSettingsWorkspace />;
+  return <BGSettingsHub />;
 }

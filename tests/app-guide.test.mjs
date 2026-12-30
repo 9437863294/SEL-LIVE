@@ -76,12 +76,15 @@ test('a link served by a [slug] page is one of the names that page knows', () =>
   const known = [
     ['/hr/reports/', 'components/hr/reports-hub.tsx'],
     ['/bill-tracking/reports/', 'components/bill-tracking/reports.tsx'],
+    ['/bank-guarantee/settings/', 'components/bank-guarantee/settings-hub.tsx'],
   ];
   const loose = [...new Set(pages.filter(({ page }) => routeFor(page.href)?.exact === false).map(({ page }) => page.href))];
   const wrong = loose.filter((href) => {
     const source = known.find(([prefix]) => href.startsWith(prefix));
     if (!source) return true;
-    return !readFileSync(path.join(src, source[1]), 'utf8').includes(`'${href.slice(source[0].length)}'`);
+    const name = href.slice(source[0].length);
+    const text = readFileSync(path.join(src, source[1]), 'utf8');
+    return !text.includes(`'${name}'`) && !text.includes(`"${name}"`);
   });
   assert.deepEqual(wrong, []);
 });

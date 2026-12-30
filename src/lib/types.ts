@@ -507,7 +507,7 @@ export const permissionModules = {
       "Cancel",
       "Export",
     ],
-    "BG Register": ["View", "Edit", "Export"],
+    "BG Register": ["View", "Add", "Edit", "Delete", "Export"],
     "Pending Approvals": ["View", "Approve", "Reject", "Return", "Put On Hold"],
     "BG Issuance": ["View", "Add", "Edit", "Submit to Bank", "Issue"],
     "Extension & Amendment": [
