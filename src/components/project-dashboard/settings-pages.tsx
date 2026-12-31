@@ -17,7 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { ProjectChoice } from '@/lib/project-dashboard/figures';
 import type { RoiRules } from '@/lib/project-dashboard/roi';
-import { PER_WORDS, ROI_LISTS, pctText, rulesProblem, type RoiListKey, type RoiSettings } from '@/lib/project-dashboard/roi-settings';
+import { PER_WORDS, ROI_LISTS, pctText, roiChanges, rulesProblem, type RoiChanges, type RoiListKey } from '@/lib/project-dashboard/roi-settings';
 
 import type { RoiSettingsAnswer } from './api';
 
@@ -27,7 +27,7 @@ export interface SettingsPageProps {
   /** The project whose rules are open; null for every project. */
   target: string | null;
   onTarget: (id: string | null) => void;
-  save: (changes: Partial<RoiSettings>) => Promise<void>;
+  save: (changes: RoiChanges) => Promise<void>;
 }
 
 const EVERY = 'every';
@@ -57,19 +57,25 @@ function RulesFrame({ title, page, its, children }: { title: string; page: Setti
     { value: EVERY, label: 'Every project', hint: 'Except those with rules of their own' },
     ...projects.map((project) => ({ value: project.id, label: project.name, hint: Object.hasOwn(its.draft.own, project.id) ? 'Rules of its own' : project.code ?? undefined })),
   ];
+  const lead = (
+    <Block title="Whose rules">
+      <Line label="These rules are for">
+        <span className="w-full sm:w-80">
+          <label htmlFor="roi-target" className="sr-only">
+            Whose rules these are
+          </label>
+          <SearchSelect id="roi-target" options={options} value={target ?? EVERY} onChange={(id) => onTarget(id === EVERY ? null : id)} emptyText="No project matches." />
+        </span>
+      </Line>
+    </Block>
+  );
   return (
-    <SettingsFrame title={title} backHref="/project-dashboard/settings" backLabel="Back to Project Dashboard settings" mayEdit={answer.mayEdit} dirty={its.dirty} problem={its.problem} onSave={() => save({ rules: its.draft.rules, own: its.draft.own, onDashboard: its.draft.onDashboard })}>
-      <Block title="Whose rules">
-        <Line label="These rules are for">
-          <span className="w-full sm:w-80">
-            <label htmlFor="roi-target" className="sr-only">
-              Whose rules these are
-            </label>
-            <SearchSelect id="roi-target" options={options} value={target ?? EVERY} onChange={(id) => onTarget(id === EVERY ? null : id)} emptyText="No project matches." />
-          </span>
-        </Line>
-        {target ? <SwitchRow id="roi-own" label="This project has rules of its own" tip="Off: it follows the rules for every project. The rules on both Interest and Data Control go together." checked={!its.isBorrowed} onChange={its.setOwn} /> : null}
-      </Block>
+    <SettingsFrame title={title} backHref="/project-dashboard/settings" backLabel="Back to Project Dashboard settings" mayEdit={answer.mayEdit} dirty={its.dirty} problem={its.problem} onSave={() => save(roiChanges(answer.settings, { ...answer.settings, ...its.draft }))} lead={lead}>
+      {target ? (
+        <Block title="Rules of its own">
+          <SwitchRow id="roi-own" label="This project has rules of its own" tip="Off: it follows the rules for every project. The rules on both Interest and Data Control go together." checked={!its.isBorrowed} onChange={its.setOwn} />
+        </Block>
+      ) : null}
       <fieldset disabled={its.isBorrowed} className="min-w-0 space-y-4 disabled:opacity-60">
         {children}
       </fieldset>
@@ -117,7 +123,7 @@ export function InterestSettings(page: SettingsPageProps) {
   const { rules, set } = its;
   return (
     <RulesFrame title="Interest" page={page} its={its}>
-      <Block title="Interest on CC money" tip="What a CC (Cash Credit) account paid for the project bears interest until the client's payments have paid it back. Money from a current account bears none.">
+      <Block title="Interest on CC money" tip="What a CC (Cash Credit) account paid for the project bears interest until the client's payments have paid it back. Money from a current account bears none, even where it was moved there from a CC account.">
         <SwitchRow id="roi-charge" label="Take the interest off the ROI" checked={rules.charge} onChange={(charge) => set({ charge })} />
       </Block>
       {rules.charge ? (
@@ -147,9 +153,17 @@ export function InterestSettings(page: SettingsPageProps) {
             )}
           </Block>
           <Block title="How it is counted">
-            <Line label="Each month, on" tip="Each day's amount is how Bank Balance and the bank count it. The other two charge a whole month on one amount, the month now running included.">
-              <Choice label="Each month, on" value={rules.count} options={[['days', "Each day's amount"], ['opening', 'Opening amount'], ['highest', 'Highest amount']] as const} onChange={(count) => set({ count })} />
+            <Line label="Work out the interest" tip="Day by day, on each day's amount, is how Bank Balance and the bank count it. Week by week (Monday to Sunday) or month by month charges the whole week or month on one amount, the one now running included.">
+              <Choice
+                label="Work out the interest" value={rules.count === 'days' ? 'day' : rules.every} options={[['day', 'Day by day'], ['week', 'Week by week'], ['month', 'Month by month']] as const}
+                onChange={(every) => set(every === 'day' ? { count: 'days' } : { every, count: rules.count === 'days' ? 'highest' : rules.count })}
+              />
             </Line>
+            {rules.count !== 'days' ? (
+              <Line label={`On the ${rules.every}'s`}>
+                <Choice label={`On the ${rules.every}'s`} value={rules.count} options={[['opening', 'Opening amount'], ['highest', 'Highest amount']] as const} onChange={(count) => set({ count })} />
+              </Line>
+            ) : null}
             <Line label="Add the interest to the CC money" tip="A bank debits the interest to the CC account every month, and it then bears interest too. Never: simple interest.">
               <Choice label="Add the interest to the CC money" value={rules.adding} options={[['month', 'Every month'], ['year', 'Every 31 March'], ['never', 'Never']] as const} onChange={(adding) => set({ adding })} />
             </Line>
@@ -157,8 +171,16 @@ export function InterestSettings(page: SettingsPageProps) {
         </>
       ) : null}
       <Block title="ROI">
-        <Line label="As a percentage of" tip="Received less spent and interest, divided by this.">
-          <Choice label="ROI is a percentage of" value={rules.against} options={[['spent', 'Spent'], ['cost', 'Spent and interest'], ['invested', 'Most CC money used']] as const} onChange={(against) => set({ against })} />
+        <Line label="ROI on" tip="Received less spent and interest, divided by this. Cash flow is only the cash the project was short of: spent and not yet received, from any account. CC in use is only the bank's part of that.">
+          <Choice label="ROI on" value={rules.against} options={[['spent', 'All spending'], ['cost', 'Spending and interest'], ['flow', 'Cash flow'], ['invested', 'CC in use']] as const} onChange={(against) => set({ against })} />
+        </Line>
+        {rules.against === 'flow' || rules.against === 'invested' ? (
+          <Line label={rules.against === 'flow' ? 'Take the cash flow' : 'Take the CC in use'} tip="It goes up and down. At its highest is the most money the project ever needed at the end of a day. On an average day counts every day since the first payment or receipt.">
+            <Choice label="Take it" value={rules.flowBy} options={[['highest', 'At its highest'], ['average', 'On an average day']] as const} onChange={(flowBy) => set({ flowBy })} />
+          </Line>
+        ) : null}
+        <Line label="Open the ROI page by" tip="How its charts and rows are grouped to begin with. Anybody can switch it on the page, and that changes no figure.">
+          <Choice label="Open the ROI page by" value={rules.showBy} options={[['day', 'Day'], ['week', 'Week'], ['month', 'Month']] as const} onChange={(showBy) => set({ showBy })} />
         </Line>
       </Block>
     </RulesFrame>
@@ -188,7 +210,7 @@ export function DataControlSettings(page: SettingsPageProps) {
         <SwitchRow id="roi-unknown" label="Count a payment with no bank account on record as paid from CC" tip="For payments marked by hand in Daily Requisition, or made before Bank Balance was in use. At the bank's rate, it takes the average of the CC accounts that count." checked={rules.unknown === 'cc'} onChange={(on) => set({ unknown: on ? 'cc' : 'leave' })} />
       </Block>
       <Block title="Money in">
-        <Line label="What pays the CC money back" tip="The oldest money is paid back first. Money received before it is needed goes against what is paid from CC next.">
+        <Line label="What pays the CC money back" tip="The oldest money is paid back first. Money received before it is needed goes against what is paid from CC next. A receipt entered as an adjustment moved no money, so it pays nothing back.">
           <Choice label="What pays the CC money back" value={rules.lowers} options={[['all', 'Every client receipt'], ['cc', 'Only receipts into a CC account']] as const} onChange={(lowers) => set({ lowers })} />
         </Line>
       </Block>
@@ -206,7 +228,7 @@ export function DataControlSettings(page: SettingsPageProps) {
 export function FieldControlSettings({ answer, save }: SettingsPageProps) {
   const { draft, dirty, change } = useSettingsDraft(answer.settings, ['columns'] as const);
   return (
-    <SettingsFrame title="Field Control" backHref="/project-dashboard/settings" backLabel="Back to Project Dashboard settings" mayEdit={answer.mayEdit} dirty={dirty} onSave={() => save({ columns: draft.columns })}>
+    <SettingsFrame title="Field Control" backHref="/project-dashboard/settings" backLabel="Back to Project Dashboard settings" mayEdit={answer.mayEdit} dirty={dirty} onSave={() => save(roiChanges(answer.settings, { ...answer.settings, ...draft }))}>
       <ColumnEditor<RoiListKey> lists={ROI_LISTS} noun="field" columns={draft.columns} onChange={(columns) => change({ columns })} />
     </SettingsFrame>
   );

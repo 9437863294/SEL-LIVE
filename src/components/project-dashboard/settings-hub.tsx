@@ -17,7 +17,7 @@ import { useProjectChoices, useRoiSettings } from './api';
 import { DataControlSettings, FieldControlSettings, InterestSettings, type SettingsPageProps } from './settings-pages';
 
 const ITEMS: { section: string; title: string; about: string; icon: LucideIcon; Page: (props: SettingsPageProps) => React.ReactNode; now?: (settings: RoiSettings) => string }[] = [
-  { section: 'interest', title: 'Interest', about: 'The rate on CC money, how each month is counted, and what ROI is a percentage of', icon: Percent, Page: InterestSettings, now: (settings) => (settings.rules.charge ? 'On' : 'Off') },
+  { section: 'interest', title: 'Interest', about: 'The rate on CC money; by the day, week or month; and ROI on all spending or on cash flow', icon: Percent, Page: InterestSettings, now: (settings) => (settings.rules.charge ? 'On' : 'Off') },
   { section: 'data-control', title: 'Data Control', about: 'Which CC accounts, payments and receipts count', icon: Database, Page: DataControlSettings },
   { section: 'field-control', title: 'Field Control', about: 'The figures and columns of the ROI page: shown, named and in what order', icon: SlidersHorizontal, Page: FieldControlSettings },
 ];

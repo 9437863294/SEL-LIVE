@@ -5,19 +5,24 @@ import { test } from 'node:test';
 
 import { accruedCcInterest } from '../src/lib/bank-balance-insights.ts';
 import { buildLedgers } from '../src/lib/bank-balance-ledger.ts';
-import { DEFAULT_ROI_RULES, NO_ACCOUNT, bankRateOn, ccPlan, rateIn, roiStatement } from '../src/lib/project-dashboard/roi.ts';
-import { paymentsByAccount } from '../src/lib/project-dashboard/roi-payments.ts';
-import { DEFAULT_ROI_SETTINGS, normaliseRoiSettings, roiColumns, rulesInWords, rulesOf, rulesProblem } from '../src/lib/project-dashboard/roi-settings.ts';
+import { DEFAULT_ROI_RULES, NO_ACCOUNT, bankRateOn, ccPlan, groupDays, periodOf, rateIn, roiStatement } from '../src/lib/project-dashboard/roi.ts';
+import { namedRefs } from '../src/lib/payment-reconciliation.ts';
+import { paymentsByAccount, wholeReceipts } from '../src/lib/project-dashboard/roi-payments.ts';
+import { periodName, roiPrint, roiSheets } from '../src/lib/project-dashboard/roi-figures.ts';
+import { DEFAULT_ROI_SETTINGS, againstWords, missingRate, noReturnText, normaliseRoiSettings, roiChanges, roiColumns, rulesInWords, rulesOf, rulesProblem, withRoiChanges } from '../src/lib/project-dashboard/roi-settings.ts';
 
 const SBI = { id: 'sbi', name: 'SBI CC', rates: [{ from: '2025-01-01', to: null, pct: 12 }] };
 const PNB = { id: 'pnb', name: 'PNB CC', rates: [{ from: '2025-01-01', to: '2026-01-31', pct: 9 }, { from: '2026-02-01', to: null, pct: 10 }] };
 const cc = (date, amount, id = 'sbi') => ({ date, amount, from: { cc: id } });
 const other = (date, amount) => ({ date, amount, from: 'other' });
 const unknown = (date, amount) => ({ date, amount, from: 'unknown' });
-const got = (date, amount, isToCc = false) => ({ date, amount, isToCc });
+const got = (date, amount, isToCc = false, isCash = true) => ({ date, amount, isToCc, isCash });
 /** 1% a month, simple, so the sums can be done in the head. */
 const plain = (over = {}) => ({ ...DEFAULT_ROI_RULES, rateFrom: 'own', rates: [{ from: '', pct: 1 }], adding: 'never', ...over });
-const state = (receipts, payments, rules, today, more = {}) => roiStatement({ receipts, payments, accounts: [SBI, PNB], ...more }, rules, today);
+const state = (receipts, payments, rules, today, more = {}) => {
+  const it = roiStatement({ receipts, payments, accounts: [SBI, PNB], ...more }, rules, today);
+  return { ...it, months: groupDays(it.days, 'month').map((month) => ({ ...month, month: month.from.slice(0, 7) })) };
+};
 
 test('only what is paid from Cash Credit bears interest, never what a current account paid', () => {
   const it = state([], [cc('2026-01-01', 100000), other('2026-01-01', 900000)], plain(), '2026-01-31');
@@ -57,6 +62,30 @@ test('a receipt pays the money back first, then the interest added to it', () =>
 test('money received before it is needed goes against what is paid next', () => {
   const it = state([got('2026-01-01', 30000)], [cc('2026-02-01', 50000)], plain(), '2026-02-28');
   assert.deepEqual(it.months.map((month) => [month.interest, month.balance, month.ccSpent, month.paidBack]), [[0, 0, 0, 0], [200, 20000, 50000, 30000]]);
+});
+
+test('a credit note set off in a receipt: only what reached the bank pays the CC money back', () => {
+  const line = (id, date, amount, isCash = true) => ({ id, date, amount, isCash });
+  const paid = [cc('2026-01-01', 1000000)];
+  const of = (receipts) => { const it = state(receipts, paid, DEFAULT_ROI_RULES, '2026-07-31'); return [it.balance, it.interest, it.toBreakEven, it.received]; };
+  const once = of([got('2026-02-01', 500000)]);
+  assert.deepEqual(of(wholeReceipts([line('c1', '2026-02-01', 800000), line('c1', '2026-02-01', -300000)], null)), once);
+  assert.deepEqual(of(wholeReceipts([line('c1', '2026-02-01', -300000), line('c1', '2026-02-01', 800000)], null)), once);
+  // As two receipts of one day, or the money going back later: what had been paid back is lent again.
+  assert.deepEqual(of([got('2026-02-01', 800000), got('2026-02-01', -300000)]), once);
+  assert.deepEqual(of([got('2026-02-01', -300000), got('2026-02-01', 800000)]), once);
+  assert.equal(once[0], once[2], 'all of it was paid from CC, so what is owed is what is still to come');
+  const later = state([got('2026-02-01', 800), got('2026-03-01', -300)], [cc('2026-01-01', 1000)], plain(), '2026-03-31');
+  assert.deepEqual(later.months.map((month) => [month.balance, month.interest, month.paidBack]), [[1000, 10, 0], [200, 2, 800], [500, 5, -300]]);
+  const covered = state([got('2026-01-01', 1000), got('2026-02-15', -400)], [cc('2026-02-01', 1000)], plain(), '2026-02-28');
+  assert.deepEqual([covered.balance, covered.interest], [400, 2], '14 days of 28 on the 400 that went back');
+  const never = state([got('2026-01-01', -200), got('2026-01-02', 500)], [cc('2026-01-01', 1000)], plain(), '2026-01-31');
+  assert.equal(never.balance, 700, 'no more is owed than CC paid, and the next receipt makes the 200 good first');
+});
+
+test('an adjustment is received in the books alone: it pays nothing back and is no cash flow', () => {
+  const it = state([got('2026-01-01', 400, true, false)], [cc('2026-01-01', 1000)], plain({ against: 'flow' }), '2026-01-31');
+  assert.deepEqual([it.received, it.balance, it.interest, it.mostOut], [400, 1000, 10, 1000]);
 });
 
 test('the month now running is counted to today, and what is dated ahead not at all', () => {
@@ -107,6 +136,8 @@ test('what the return is measured against', () => {
   const of = (against) => state(...flows, plain({ against, count: 'highest' }), '2026-01-31').roiAfter;
   assert.deepEqual([of('spent'), of('cost'), of('invested')], [49, 48.5, 49]);
   assert.equal(state([got('2026-01-05', 10)], [], plain(), '2026-01-31').roiAfter, null, 'nothing spent is not an endless return');
+  const long = state([got('2026-03-31', 150000)], [cc('2026-01-01', 100000)], plain({ against: 'invested', adding: 'month' }), '2026-03-31');
+  assert.equal(long.roiBefore, 50, 'before interest, the CC money has none added to it either');
   assert.equal(state([got('2026-01-05', 10)], [other('2026-01-01', 5)], plain({ against: 'invested' }), '2026-01-31').roiAfter, null);
 });
 
@@ -122,19 +153,101 @@ test('ROI a month: the return spread over the time since the first movement', ()
   assert.deepEqual([it.roiAfter, it.roiAMonth], [24, 2.01]);
 });
 
+test('worked out week by week, Monday to Sunday', () => {
+  assert.deepEqual([periodOf('2026-12-31', 'week'), periodOf('2026-12-27', 'week').from, periodOf('2024-02-10', 'month').to], [{ from: '2026-12-28', to: '2027-01-03' }, '2026-12-21', '2024-02-29']);
+  // Thursday 1 January: 36,500 at 12% is 12 a day. 7,300 comes back on Tuesday the 13th.
+  const flows = [[got('2026-01-13', 7300)], [cc('2026-01-01', 36500)]];
+  const of = (count) => {
+    const it = state(...flows, { ...DEFAULT_ROI_RULES, adding: 'never', count, every: 'week' }, '2026-01-18');
+    return groupDays(it.days, 'week').map((week) => [week.from, week.interest]);
+  };
+  assert.deepEqual(of('opening'), [['2025-12-29', 0], ['2026-01-05', 84], ['2026-01-12', 84]]);
+  assert.deepEqual(of('highest'), [['2025-12-29', 84], ['2026-01-05', 84], ['2026-01-12', 84]]);
+  assert.deepEqual(of('days'), [['2025-12-29', 48], ['2026-01-05', 84], ['2026-01-12', 69.6]], 'four days; seven; one at 36,500 and six at 29,200');
+});
+
+test('days, weeks and months are the same figures added up differently', () => {
+  const [receipts, payments] = [[got('2026-02-15', 40000), got('2026-05-09', 71234.56)], [cc('2026-01-07', 100000), cc('2026-02-20', 25000.55, 'pnb'), other('2026-03-03', 5000)]];
+  for (const rules of [DEFAULT_ROI_RULES, { ...DEFAULT_ROI_RULES, count: 'highest', every: 'week' }, { ...DEFAULT_ROI_RULES, count: 'opening' }]) {
+    const it = state(receipts, payments, rules, '2026-06-17');
+    for (const by of ['day', 'week', 'month']) {
+      const rows = groupDays(it.days, by);
+      const sum = (key) => Math.round(rows.reduce((so, row) => so + row[key], 0) * 100) / 100;
+      assert.deepEqual([sum('interest'), sum('received'), sum('spent'), sum('ccSpent'), rows.at(-1).interestSoFar, rows.at(-1).roiPct], [it.interest, it.received, it.spent, it.ccSpent, it.interest, it.roiAfter], by);
+    }
+  }
+  const idle = state([got('2026-01-20', 100)], [cc('2026-01-01', 100)], plain(), '2026-03-31');
+  assert.deepEqual([groupDays(idle.days, 'day').length, groupDays(idle.days, 'month').length, idle.days.length], [20, 3, 90], 'a day with nothing in it is left out, a month never');
+});
+
+test('a brute-force count of every day comes to the same interest', () => {
+  let seed = 7;
+  const next = (most) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % most; };
+  const date = (n) => new Date(Date.UTC(2025, 10, 1) + n * 86_400_000).toISOString().slice(0, 10);
+  for (let round = 0; round < 25; round += 1) {
+    const payments = Array.from({ length: 12 }, () => cc(date(next(300)), 1000 + next(90000)));
+    const receipts = Array.from({ length: 8 }, () => got(date(next(300)), 500 + next(80000)));
+    const today = date(250 + next(60));
+    const it = state(receipts, payments, { ...DEFAULT_ROI_RULES, adding: 'never' }, today);
+    let [owed, ahead, interest] = [0, 0, 0];
+    for (let n = 0; date(n) <= today; n += 1) {
+      const on = (rows) => rows.filter((row) => row.date === date(n)).reduce((so, row) => so + row.amount, 0);
+      const net = owed - ahead + on(payments) - on(receipts);
+      [owed, ahead] = [Math.max(0, net), Math.max(0, -net)];
+      interest += (owed * 12) / 100 / 365;
+    }
+    assert.ok(Math.abs(interest - it.interest) < 0.011, `${round}: ${interest} and ${it.interest}`);
+  }
+});
+
+test('ROI on cash flow: only what was spent and not yet received, whichever account paid', () => {
+  const flows = [[got('2026-01-11', 800), got('2026-01-21', 700)], [other('2026-01-01', 1000), cc('2026-01-15', 300)]];
+  const of = (over) => state(...flows, plain({ charge: false, ...over }), '2026-01-31');
+  const [spent, highest, average] = [of({}), of({ against: 'flow' }), of({ against: 'flow', flowBy: 'average' })];
+  assert.deepEqual([spent.roiAfter, spent.base], [15.4, 1300], '200 on 1,300');
+  assert.deepEqual([highest.roiAfter, highest.base, highest.mostOut], [20, 1000, 1000], '200 on the 1,000 it was short of at the most');
+  // 10 days short of 1,000, 4 of 200, 6 of 500, and 11 of nothing: 13,800 over 31 days.
+  assert.deepEqual([average.roiAfter, average.base], [44.9, 445.16]);
+  assert.deepEqual([of({ against: 'invested' }).base, of({ against: 'invested', flowBy: 'average' }).base], [0, 0], 'the receipt before it covered the CC payment');
+  const never = state([got('2026-01-01', 500)], [other('2026-01-02', 100)], plain({ against: 'flow' }), '2026-01-31');
+  assert.deepEqual([never.roiAfter, noReturnText('flow')], [null, 'Never short of cash']);
+  assert.match(againstWords({ against: 'flow', flowBy: 'average' }), /spent and not yet received\), on an average day/);
+});
+
+test('the files follow the grouping', () => {
+  const statement = state([got('2026-01-20', 50000)], [cc('2026-01-01', 100000)], plain(), '2026-02-10');
+  const roi = { statement, rules: plain({ against: 'flow' }), isOwn: false, onDashboard: true, columns: {} };
+  const taken = { on: '2026-02-10', by: 'Asha' };
+  const of = (by) => roiSheets(roi, 'Boudh', by, taken)[1];
+  assert.deepEqual(['day', 'week', 'month'].map((by) => [of(by).name, of(by).columns[0].header, of(by).rows.length]), [['By day', 'Day', 41], ['By week', 'Week', 7], ['By month', 'Month', 2]]);
+  assert.deepEqual([of('week').rows[0].month, of('month').rows[1].month.toISOString().slice(0, 10), of('month').columns[0].numFmt], ['29 Dec – 04 Jan 2026', '2026-02-01', 'mmm yyyy']);
+  const paper = roiPrint(roi, 'Boudh', 'week', taken);
+  assert.deepEqual([paper.title, paper.rows.length, paper.generatedOn], ['Return on investment by week', 7, '10 Feb 2026']);
+  assert.match(paper.footNote, /percentage of the cash the project was short of.*at its highest\. That is ₹/);
+  assert.ok(!/undefined|NaN/.test(JSON.stringify(paper)));
+  assert.match(roiSheets(roi, 'Boudh', 'day', taken)[0].rows.find((row) => row.label === 'ROI after interest').note, /^-₹.+ on ₹1 L$/, 'what it is a percentage of');
+  assert.equal(periodName({ from: '2026-12-28', to: '2027-01-03' }, 'week'), '28 Dec – 03 Jan 2027');
+});
+
 test('what if more is spent from Cash Credit', () => {
   assert.deepEqual(ccPlan({ amount: 100000, months: 12, pct: 1.5, per: 'month', adding: 'never', back: null }), { interest: 18000, toGetBack: 118000, gain: null, roiPct: null });
   assert.deepEqual(ccPlan({ amount: 100000, months: 12, pct: 12, per: 'year', adding: 'month', back: 130000 }), { interest: 12682.5, toGetBack: 112682.5, gain: 17317.5, roiPct: 17.3 });
 });
 
 test('which account paid each requisition: the bank entry says, and the amount stays Daily Requisition’s', () => {
-  const requisition = (id, paid, over = {}) => ({ id, receptionNo: `R-${id}`, paid, date: '2026-05-31', ...over });
-  const debit = (over) => ({ requisitionId: '', reference: '', accountId: 'sbi', date: '2026-05-10', amount: 100, ...over });
-  const of = (requisitions, debits) => paymentsByAccount(requisitions, debits, new Set(['sbi', 'pnb'])).map((row) => [row.date, row.amount, row.from.cc ?? row.from]);
+  const requisition = (id, paid, over = {}) => ({ id, receptionNo: `R-${id}`, requestNo: '', paid, date: '2026-05-31', ...over });
+  const debit = (over) => ({ requisitionId: '', names: [], projectId: '', accountId: 'sbi', date: '2026-05-10', amount: 100, ...over });
+  const of = (requisitions, debits) => paymentsByAccount('p1', requisitions, debits, new Set(['sbi', 'pnb'])).map((row) => [row.date, row.amount, row.from.cc ?? row.from]);
   assert.deepEqual(of([requisition('a', 300)], [debit({ requisitionId: 'a', date: '2026-05-12', accountId: 'cur' }), debit({ requisitionId: 'a' })]), [['2026-05-10', 100, 'sbi'], ['2026-05-12', 100, 'other'], ['2026-05-31', 100, 'unknown']]);
   assert.deepEqual(of([requisition('a', 80)], [debit({ requisitionId: 'a' })]), [['2026-05-10', 80, 'sbi']], 'never more than was paid');
-  assert.deepEqual(of([requisition('b', 100)], [debit({ reference: ' R-b ' })]), [['2026-05-10', 100, 'sbi']], 'an older entry names the reception number');
-  assert.deepEqual(of([requisition('c', 100, { receptionNo: '' })], [debit({})]), [['2026-05-31', 100, 'unknown']], 'no number is not a match');
+  const typed = (reference, description = '', over = {}) => debit({ names: namedRefs({ paymentRequestRefNo: reference, description }), ...over });
+  assert.deepEqual(of([requisition('b', 100)], [typed(' r-B ')]), [['2026-05-10', 100, 'sbi']], 'a typed entry names the reception number, in any case');
+  assert.deepEqual(of([requisition('b', 100, { receptionNo: 'REC/00012' })], [typed('', 'Paid against rec/00012, steel')]), [['2026-05-10', 100, 'sbi']], 'or has it in the description, as Requisition Check asks');
+  assert.deepEqual(of([requisition('b', 100, { requestNo: 'DEP/0044' })], [typed('DEP/0044')]), [['2026-05-10', 100, 'sbi']]);
+  assert.deepEqual(of([requisition('b', 100), requisition('c', 100, { receptionNo: 'R-b' })], [typed('R-b')]).map((row) => row[2]), ['sbi', 'unknown'], 'one entry is taken once');
+  assert.deepEqual(of([requisition('b', 100)], [typed('R-b', '', { projectId: 'p2' })]), [['2026-05-31', 100, 'unknown']], 'another project’s entry is not this one’s');
+  assert.deepEqual(of([requisition('b', 100)], [typed('R-b', '', { accountId: 'cur', date: '2026-05-01' }), debit({ requisitionId: 'b' })]), [['2026-05-10', 100, 'sbi']], 'a voucher comes before a typed entry');
+  assert.deepEqual(of([requisition('c', 100, { receptionNo: '' })], [typed('')]), [['2026-05-31', 100, 'unknown']], 'no number is not a match');
 });
 
 /* ── The settings ────────────────────────────────────────────────────────────────────────────── */
@@ -146,18 +259,48 @@ test('settings: whatever is stored is read into something whole', () => {
   assert.deepEqual([Object.keys(it.own), rulesOf(it, 'p1').isOwn, rulesOf(it, 'p1').rules.charge, rulesOf(it, 'p9').isOwn, rulesOf(it, 'constructor').isOwn], [['p1'], true, false, false, false]);
 });
 
+test('settings: a save carries what it changed, so two people do not undo each other', () => {
+  const held = normaliseRoiSettings({ own: { p1: { adding: 'never' }, p2: {} } });
+  const [asha, ravi] = [structuredClone(held), structuredClone(held)];
+  asha.rules.rateFrom = 'own'; asha.rules.rates = [{ from: '', pct: 1.5 }]; asha.own.p1.against = 'flow'; delete asha.own.p2;
+  ravi.rules.unknown = 'cc'; ravi.own.p1.lowers = 'cc'; ravi.own.p3 = { ...held.rules, charge: false }; ravi.onDashboard = false;
+  const first = roiChanges(held, asha);
+  assert.deepEqual(first, { rules: { rateFrom: 'own', rates: [{ from: '', pct: 1.5 }] }, own: { p1: { against: 'flow' }, p2: null } });
+  const now = normaliseRoiSettings(withRoiChanges(normaliseRoiSettings(withRoiChanges(held, first)), roiChanges(held, ravi)));
+  assert.deepEqual([now.rules.rateFrom, now.rules.unknown, now.onDashboard, Object.keys(now.own)], ['own', 'cc', false, ['p1', 'p3']]);
+  assert.deepEqual([now.own.p1.adding, now.own.p1.against, now.own.p1.lowers, now.own.p3.charge], ['never', 'flow', 'cc', false]);
+  assert.deepEqual(roiChanges(held, held), {});
+  const columns = normaliseRoiSettings({ columns: { figures: [{ key: 'before', visible: false }] } });
+  assert.deepEqual(roiChanges(columns, held), { own: { p1: held.own.p1, p2: held.own.p2 }, columns: { figures: null } });
+  assert.deepEqual(normaliseRoiSettings(withRoiChanges(columns, { columns: { figures: null } })).columns, {});
+  assert.deepEqual(normaliseRoiSettings(withRoiChanges(held, { rules: 5, own: 'x', columns: [], onDashboard: 'no' })), held);
+});
+
+test('a missing rate sends to the page that puts it right', () => {
+  const of = (rules, payments, accounts) => missingRate({ statement: state([], payments, rules, '2026-02-28', { accounts }), rules });
+  const bare = [{ id: 'sbi', name: 'SBI CC', rates: [{ from: '2026-01-01', to: null, pct: 0 }] }];
+  assert.match(of(DEFAULT_ROI_RULES, [cc('2026-01-01', 5)], bare).text, /SBI CC$/, 'a rate of nought is one nobody has filled in');
+  assert.equal(of(DEFAULT_ROI_RULES, [cc('2026-01-01', 5)], bare).href, '/bank-balance/interest-rate');
+  assert.match(of({ ...DEFAULT_ROI_RULES, unknown: 'cc' }, [unknown('2026-01-01', 5)], bare).text, /for any CC account$/);
+  assert.equal(of(plain({ rates: [{ from: '2026-02', pct: 1 }] }), [cc('2026-01-01', 5)], bare).href, '/project-dashboard/settings/interest');
+  assert.equal(of(plain(), [cc('2026-01-01', 5)], bare), null);
+});
+
 test('settings: what cannot be saved says why', () => {
   assert.equal(rulesProblem(DEFAULT_ROI_RULES), null);
   assert.match(rulesProblem(plain({ rates: [] })), /Enter an interest rate/);
+  assert.match(rulesProblem(plain({ rates: [{ from: '', pct: 0 }] })), /Enter an interest rate/);
+  assert.match(rulesInWords(plain({ against: 'cost', charge: false })), /percentage of what was spent\.$/, 'there is no interest in it');
   assert.match(rulesProblem(plain({ rates: [{ from: '', pct: 1 }, { from: '', pct: 2 }] })), /same month/);
   assert.match(rulesProblem(plain({ rates: [{ from: '', pct: 101 }] })), /between 0 and 100/);
-  assert.match(rulesInWords(DEFAULT_ROI_RULES), /bank’s rate on each CC account, counted by the day, added to the amount every month/);
+  assert.match(rulesInWords(DEFAULT_ROI_RULES), /bank’s rate on each CC account, counted day by day, added to the amount every month/);
+  assert.match(rulesInWords(plain({ count: 'highest', every: 'week' })), /counted week by week on the highest amount/);
 });
 
 test('Field Control: a figure or a column can be hidden, renamed and moved, and what the page is about stays', () => {
-  const { columns } = normaliseRoiSettings({ columns: { months: [{ key: 'interest', visible: false }, { key: 'month', visible: true, label: 'Period' }, { key: 'spent', visible: false }, { key: 'gone', visible: true }] } });
+  const { columns } = normaliseRoiSettings({ columns: { months: [{ key: 'interest', visible: false }, { key: 'month', visible: true, label: 'When' }, { key: 'spent', visible: false }, { key: 'gone', visible: true }] } });
   const rules = roiColumns(columns, 'months');
   assert.deepEqual(rules.slice(0, 2).map((rule) => [rule.key, rule.visible, rule.label]), [['interest', true, 'Interest'], ['interestSoFar', true, 'Interest so far']]);
-  assert.deepEqual([rules.find((rule) => rule.key === 'month').label, rules.find((rule) => rule.key === 'spent').visible], ['Period', false]);
+  assert.deepEqual([rules.find((rule) => rule.key === 'month').label, rules.find((rule) => rule.key === 'spent').visible], ['When', false]);
   assert.equal(roiColumns({}, 'figures').filter((rule) => rule.visible).length, 8);
 });

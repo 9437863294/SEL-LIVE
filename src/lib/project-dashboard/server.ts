@@ -327,6 +327,9 @@ const SECTIONS: { [Name in SectionName]: (asked: Asked) => Promise<DashboardSect
 
 export const isSection = (name: string): name is SectionName => Object.hasOwn(SECTIONS, name);
 
-export async function dashboardSection<Name extends SectionName>(context: AccessRequestContext, name: Name, projectId: string): Promise<DashboardSections[Name]> {
-  return SECTIONS[name](await openProject(context, projectId));
+/** `hasDays` keeps every day of the ROI in the answer, for the page that lists them; the dashboard shows none. */
+export async function dashboardSection<Name extends SectionName>(context: AccessRequestContext, name: Name, projectId: string, hasDays = false): Promise<DashboardSections[Name]> {
+  const answer = await SECTIONS[name](await openProject(context, projectId));
+  if ('roi' in answer && answer.roi.state === 'shown' && answer.roi.figures && !hasDays) answer.roi.figures.statement.days = [];
+  return answer;
 }

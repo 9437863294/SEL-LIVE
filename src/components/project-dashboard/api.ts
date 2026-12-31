@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { useAuth } from '@/components/auth/AuthProvider';
 import { auth } from '@/lib/firebase';
-import type { RoiSettings } from '@/lib/project-dashboard/roi-settings';
+import type { RoiChanges, RoiSettings } from '@/lib/project-dashboard/roi-settings';
 import { SECTION_NAMES, type DashboardSections, type ProjectChoice, type SectionName } from '@/lib/project-dashboard/figures';
 import { viewAsHeaders } from '@/lib/view-as';
 
@@ -59,9 +59,9 @@ export type Sections = { [Name in SectionName]: Loaded<DashboardSections[Name]> 
 /**
  * Every section of one project, asked for side by side: each shows as soon as it is there, and one
  * that fails takes nothing else with it. The figures on screen stay while they are read again.
- * `names` is for a page that shows some of them: give it one array that stays the same.
+ * `names` is for a page that shows some of them: give it one array that stays the same. `hasDays` asks for every day of the ROI.
  */
-export function useProjectSections(projectId: string | null, names: readonly SectionName[] = SECTION_NAMES): { sections: Sections; busy: boolean; /** When the oldest of the figures on screen was read. */ readAt: number | null; reload: () => void } {
+export function useProjectSections(projectId: string | null, names: readonly SectionName[] = SECTION_NAMES, hasDays = false): { sections: Sections; busy: boolean; /** When the oldest of the figures on screen was read. */ readAt: number | null; reload: () => void } {
   const { user } = useAuth();
   const userId = user?.id;
   const [turn, setTurn] = useState(0);
@@ -80,10 +80,10 @@ export function useProjectSections(projectId: string | null, names: readonly Sec
       });
     };
     for (const name of names) {
-      ask<unknown>(`${name}?project=${encodeURIComponent(projectId)}`, stop.signal).then((data) => put(name, data, null), (error: unknown) => put(name, null, reason(error)));
+      ask<unknown>(`${name}?project=${encodeURIComponent(projectId)}${hasDays ? '&days=1' : ''}`, stop.signal).then((data) => put(name, data, null), (error: unknown) => put(name, null, reason(error)));
     }
     return () => stop.abort();
-  }, [key, projectId, turn, names]);
+  }, [key, projectId, turn, names, hasDays]);
 
   const reload = useCallback(() => setTurn((value) => value + 1), []);
   const answers = state.key === key ? state.answers : {};
@@ -103,7 +103,7 @@ export interface RoiSettingsAnswer {
 }
 
 /** The module's settings. `version` goes up with every save, for a page to start again from what is stored. */
-export function useRoiSettings(): Loaded<RoiSettingsAnswer> & { refused: boolean; version: number; reload: () => void; save: (changes: Partial<RoiSettings>) => Promise<void> } {
+export function useRoiSettings(): Loaded<RoiSettingsAnswer> & { refused: boolean; version: number; reload: () => void; save: (changes: RoiChanges) => Promise<void> } {
   const { user } = useAuth();
   const userId = user?.id;
   const [turn, setTurn] = useState(0);
@@ -119,7 +119,7 @@ export function useRoiSettings(): Loaded<RoiSettingsAnswer> & { refused: boolean
     return () => stop.abort();
   }, [key]);
   const reload = useCallback(() => setTurn((value) => value + 1), []);
-  const save = useCallback(async (changes: Partial<RoiSettings>) => {
+  const save = useCallback(async (changes: RoiChanges) => {
     const { settings } = await ask<{ settings: RoiSettings }>('settings', undefined, changes);
     setState((held) => ({ ...held, data: held.data ? { ...held.data, settings } : null }));
     setVersion((value) => value + 1);

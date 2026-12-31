@@ -24,8 +24,8 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { attentionLines, dayText, moneyMonths, pmLink, type BillPages } from '@/lib/project-dashboard/attention';
-import { SECTION_NAMES, SECTION_TITLE, SOON_DAYS, contractWorth, foldLines, noReturnText, projectReturn, shown, type DashboardSections } from '@/lib/project-dashboard/figures';
-import { AGAINST_WORDS, ROI_RIGHT, ROI_SETTINGS_RIGHT } from '@/lib/project-dashboard/roi-settings';
+import { SECTION_NAMES, SECTION_TITLE, SOON_DAYS, contractWorth, foldLines, projectReturn, shown, type DashboardSections } from '@/lib/project-dashboard/figures';
+import { ROI_RIGHT, ROI_SETTINGS_RIGHT } from '@/lib/project-dashboard/roi-settings';
 import { scopesTotal } from '@/lib/project-dashboard/scopes';
 import { cn } from '@/lib/utils';
 
@@ -99,10 +99,10 @@ function Headline({ sections }: { sections: Sections }) {
         value={
           back ? (
             <span className="inline-flex items-center gap-1.5">
-              {back.roiPct === null ? <span className="text-sm font-medium text-muted-foreground">{noReturnText(back.against)}</span> : <span className={cn(back.net < 0 && 'text-rose-600')}>{percentText(back.roiPct)}</span>}
+              {back.roiPct === null ? <span className="text-sm font-medium text-muted-foreground">{back.noReturn}</span> : <span className={cn(back.net < 0 && 'text-rose-600')}>{percentText(back.roiPct)}</span>}
               <InfoTip label="About ROI">
-                Received less spent{back.interest === null ? '' : <>, less <Amount value={back.interest} compact /> interest on the bank&apos;s CC money in the project</>}, as a percentage of {AGAINST_WORDS[back.against]}. Received is the client&apos;s payments verified in Bill Tracking, with GST and after their deductions. Spent is what Daily Requisition has paid; what is waiting to be paid is not in it.
-                {back.isShort ? ' A CC account has no interest rate in Bank Balance for some of the time, so the interest is less than it should be.' : back.isBeforeInterest ? ' Interest on CC money is not in this figure.' : ''}
+                Received less spent{back.interest === null ? '' : <>, less <Amount value={back.interest} compact /> interest on the bank&apos;s CC money in the project</>}, as a percentage of {back.measuredOn}. Received is the client&apos;s payments verified in Bill Tracking, with GST and after their deductions. Spent is what Daily Requisition has paid; what is waiting to be paid is not in it.
+                {back.isShort ? ' No interest rate is on record for some of the time, so the interest is less than it should be.' : back.isBeforeInterest ? ' Interest on CC money is not in this figure.' : ''}
               </InfoTip>
             </span>
           ) : billing.loading || spend.loading || roi.loading ? <Skeleton className="h-5 w-20" /> : <span className="text-sm font-medium text-muted-foreground">{billing.error || spend.error ? 'Not loaded' : spentLeftOut > 0 ? 'Not known in full' : 'Not open to you'}</span>

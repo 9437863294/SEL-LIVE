@@ -14,11 +14,12 @@ import type { RawDoc, Reader } from '@/lib/app-data/types';
 import { dataViewer } from '@/lib/app-data/viewer';
 import { diffRecords } from '@/lib/audit/audit-diff';
 import { getFirebaseAdminFirestore } from '@/lib/firebase-admin';
+import { namedRefs } from '@/lib/payment-reconciliation';
 import type { ProjectRef } from './links';
 import { askIn, type ProjectQueries } from './project-reader';
 import { bankRateOn, roiStatement, type CcAccount } from './roi';
-import { paymentsByAccount, type BankDebit, type PaidRequisition } from './roi-payments';
-import { PROJECT_DASHBOARD, ROI_SETTINGS_RIGHT, normaliseRoiSettings, rulesOf, rulesProblem, type RoiFigures, type RoiSettings } from './roi-settings';
+import { paymentsByAccount, wholeReceipts, type BankDebit, type PaidRequisition, type ReceiptLine } from './roi-payments';
+import { PROJECT_DASHBOARD, ROI_SETTINGS_RIGHT, normaliseRoiSettings, rulesOf, rulesProblem, withRoiChanges, type RoiFigures, type RoiSettings } from './roi-settings';
 
 const SETTINGS_PATH = 'settings/projectRoi';
 const db = () => getFirebaseAdminFirestore();
@@ -47,20 +48,23 @@ async function ccAccounts(read: Reader): Promise<CcAccount[]> {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-const DEBIT_FIELDS = ['requisitionId', 'paymentRequestRefNo', 'accountId', 'amount', 'type', 'isContra', 'date'] as const;
+const DEBIT_FIELDS = ['requisitionId', 'paymentRequestRefNo', 'description', 'projectId', 'accountId', 'amount', 'type', 'isContra', 'entryKind', 'date'] as const;
 const debitsIn = (docs: readonly RawDoc[]): BankDebit[] =>
   docs
-    .filter(({ data }) => data.type === 'Debit' && data.isContra !== true)
-    .map(({ data }) => ({ requisitionId: text(data.requisitionId) ?? '', reference: text(data.paymentRequestRefNo) ?? '', accountId: text(data.accountId) ?? '', date: day(data.date) ?? '', amount: num(data.amount) ?? 0 }));
+    .filter(({ data }) => data.type === 'Debit' && data.isContra !== true && data.entryKind !== 'bankCharge')
+    .map(({ data }) => ({ requisitionId: text(data.requisitionId) ?? '', names: text(data.requisitionId) ? [] : namedRefs({ paymentRequestRefNo: text(data.paymentRequestRefNo) ?? '', description: text(data.description) ?? '' }), projectId: text(data.projectId) ?? '', accountId: text(data.accountId) ?? '', date: day(data.date) ?? '', amount: num(data.amount) ?? 0 }));
 
-/** The bank payments that settled these requisitions: by their link, and for one it does not cover, by the reception number typed on an older entry. */
-async function debitsFor(ask: ProjectQueries, requisitions: readonly PaidRequisition[]): Promise<BankDebit[]> {
+/**
+ * The bank payments that settled these requisitions: by their link, and where that does not cover one,
+ * the entries typed with its number in the reference or the description. Those can only be found by
+ * reading them all, so they are read only then.
+ */
+async function debitsFor(read: Reader, ask: ProjectQueries, requisitions: readonly PaidRequisition[]): Promise<BankDebit[]> {
   const linked = debitsIn(await askIn(ask, 'bankExpenses', DEBIT_FIELDS, 'requisitionId', requisitions.map((requisition) => requisition.id)));
   const found = new Map<string, number>();
   for (const debit of linked) found.set(debit.requisitionId, (found.get(debit.requisitionId) ?? 0) + debit.amount);
-  const short = requisitions.filter((requisition) => requisition.receptionNo && (found.get(requisition.id) ?? 0) < requisition.paid - 0.01);
-  const named = debitsIn(await askIn(ask, 'bankExpenses', DEBIT_FIELDS, 'paymentRequestRefNo', [...new Set(short.map((requisition) => requisition.receptionNo))]));
-  return [...linked, ...named.filter((debit) => !debit.requisitionId)];
+  if (requisitions.every((requisition) => (found.get(requisition.id) ?? 0) >= requisition.paid - 0.01)) return linked;
+  return [...linked, ...debitsIn(await read.all('bankExpenses', DEBIT_FIELDS)).filter((debit) => debit.names.length > 0)];
 }
 
 /** The receipts of Bill Tracking that were credited to one of these accounts. */
@@ -74,15 +78,15 @@ async function creditedTo(accounts: ReadonlySet<string>, receiptIds: readonly st
 export async function projectRoi(
   asked: { project: ProjectRef; read: Reader; ask: ProjectQueries; today: string },
   requisitions: readonly PaidRequisition[],
-  receipts: { rows: readonly { id: string; date: string; amount: number }[]; sum: number },
+  receipts: { rows: readonly ReceiptLine[]; sum: number },
 ): Promise<RoiFigures> {
-  const [settings, accounts, debits] = await Promise.all([readRoiSettings(), ccAccounts(asked.read), debitsFor(asked.ask, requisitions)]);
+  const [settings, accounts, debits] = await Promise.all([readRoiSettings(), ccAccounts(asked.read), debitsFor(asked.read, asked.ask, requisitions)]);
   const { rules, isOwn } = rulesOf(settings, asked.project.id);
   const counted = new Set(accounts.filter((account) => !rules.accounts.length || rules.accounts.includes(account.id)).map((account) => account.id));
   const toCc = rules.lowers === 'cc' ? await creditedTo(counted, receipts.rows.map((row) => row.id)) : null;
   const statement = roiStatement({
-    accounts, payments: paymentsByAccount(requisitions, debits, new Set(accounts.map((account) => account.id))),
-    receipts: receipts.rows.map(({ id, date, amount }) => ({ date, amount, isToCc: toCc?.has(id) ?? false })), received: receipts.sum,
+    accounts, payments: paymentsByAccount(asked.project.id, requisitions, debits, new Set(accounts.map((account) => account.id))),
+    receipts: wholeReceipts(receipts.rows, toCc), received: receipts.sum,
   }, rules, asked.today);
   return { statement, rules, isOwn, onDashboard: settings.onDashboard, columns: settings.columns };
 }
@@ -106,7 +110,7 @@ export async function roiSettingsAnswer(context: AccessRequestContext): Promise<
   return { settings, mayEdit: viewer.can('Edit', ROI_SETTINGS_RIGHT), accounts: accounts.map((account) => ({ id: account.id, name: account.name, pct: bankRateOn(account, today) })) };
 }
 
-/** Saves the parts that were sent and leaves the others as they are: each settings page sends its own. */
+/** Puts what one save changed (`RoiChanges`) into the settings as they are now, and leaves the rest alone. */
 export async function saveRoiSettings(context: AccessRequestContext, request: Request, sent: unknown): Promise<RoiSettings> {
   if (!dataViewer(context).can('Edit', ROI_SETTINGS_RIGHT)) refuse(`This takes ${PROJECT_DASHBOARD} › Settings › Edit.`, 403);
   if (typeof sent !== 'object' || sent === null || Array.isArray(sent)) refuse('Nothing was sent to save.');
@@ -115,9 +119,9 @@ export async function saveRoiSettings(context: AccessRequestContext, request: Re
   const ref = db().doc(SETTINGS_PATH);
   const { before, after } = await db().runTransaction(async (transaction) => {
     const held = normaliseRoiSettings((await transaction.get(ref)).data());
-    // Asked of what was sent, since reading it into shape drops a rate that is wrong.
-    const asked = { ...held, ...changes } as RoiSettings;
-    const problem = [asked.rules, ...Object.values(asked.own ?? {})].map((rules) => (Array.isArray(rules?.rates) ? rulesProblem(rules) : null)).find(Boolean);
+    // Asked before it is read into shape, which would drop a rate that is wrong without a word.
+    const asked = withRoiChanges(held, changes);
+    const problem = [asked.rules, ...Object.values(asked.own)].map((rules) => (Array.isArray(rules.rates) ? rulesProblem(rules) : null)).find(Boolean);
     if (problem) refuse(problem);
     const next = normaliseRoiSettings(asked);
     transaction.set(ref, { ...next, updatedAt: new Date().toISOString(), updatedById: context.userId, updatedByName: context.userName });

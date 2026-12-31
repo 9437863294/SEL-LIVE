@@ -9,8 +9,8 @@
 
 import { formatINRCompact } from '../bill-tracking/money.ts';
 import { attentionLines, moneyMonths, type AttentionLine, type MoneyMonth } from './attention.ts';
-import { SECTION_NAMES, SECTION_TITLE, SOON_DAYS, contractWorth, noReturnText, projectReturn, shown, type BillingFigures, type DashboardSections, type Line, type NextDate, type Part, type SectionName } from './figures.ts';
-import { AGAINST_WORDS } from './roi-settings.ts';
+import { SECTION_NAMES, SECTION_TITLE, SOON_DAYS, contractWorth, projectReturn, shown, type BillingFigures, type DashboardSections, type Line, type NextDate, type Part, type SectionName } from './figures.ts';
+import { missingRate } from './roi-settings.ts';
 import { scopesTotal, type ScopeStatus, type ScopesTotal } from './scopes.ts';
 
 export interface ReportFigure {
@@ -82,7 +82,8 @@ export function projectReport(sections: Partial<DashboardSections>, project: { n
   const work = scopes?.scopes ?? [];
   const workTotal = work.length ? scopesTotal(work) : null;
   const back = projectReturn(billing, spend, roi);
-  const its = shown(roi?.roi)?.statement;
+  const its = shown(roi?.roi);
+  const noRate = its && missingRate(its);
   const netTone = back && back.net < 0 ? { tone: 'danger' as const } : {};
   const without = scopes?.closed.length ? `Without ${scopes.closed.join(' and ')}` : '';
   const strip: ReportFigure[] = [
@@ -92,12 +93,12 @@ export function projectReport(sections: Partial<DashboardSections>, project: { n
     money('Outstanding', bills?.outstanding ?? null, bills ? (bills.overdue > 0 ? { note: `${formatINRCompact(bills.overdue)} overdue`, tone: 'danger' } : { note: 'Nothing overdue' }) : { note: absent('billing', billing?.billing) }),
     money('Spent', spending?.paid ?? null, spending ? (spentLeftOut ? { note: `Without ${many(spentLeftOut, 'requisition')} that ${spentLeftOut === 1 ? 'is' : 'are'} not open`, tone: 'warning' } : { note: `${formatINRCompact(spending.paidThisMonth)} this month` }) : { note: absent('spend', spend?.spend) }),
     money('Waiting to be paid', spending?.waiting ?? null, { note: spending ? many(spending.waitingCount, 'requisition') : absent('spend', spend?.spend) }),
-    { label: 'ROI', kind: 'percent', value: back?.roiPct ?? null, note: back ? `${back.roiPct === null ? `${noReturnText(back.against)}. ` : ''}${formatINRCompact(back.net)} ${back.interest !== null ? 'after interest' : back.isBeforeInterest ? 'before interest' : 'received less spent'}` : spentLeftOut ? 'Not known in full' : 'Takes both Received and Spent', ...netTone },
+    { label: 'ROI', kind: 'percent', value: back?.roiPct ?? null, note: back ? `${back.roiPct === null ? `${back.noReturn}. ` : ''}${formatINRCompact(back.net)} ${back.interest !== null ? 'after interest' : back.isBeforeInterest ? 'before interest' : 'received less spent'}` : spentLeftOut ? 'Not known in full' : 'Takes both Received and Spent', ...netTone },
     { label: 'Work done', kind: 'percent', value: workTotal?.donePct ?? null, note: workTotal ? without || (workTotal.total > 0 ? 'Of Supply, Civil and Erection' : 'No priced BOQ') : absent('scopes', scopes ? { state: 'closed', needs: scopes.closed.map((name) => `Project Management › ${name}`).join(' or ') } : undefined) },
   ];
   const moreMoney: ReportFigure[] = [
     ...(back && bills && spending ? [money('Received less spent', Math.round((bills.received - spending.paid) * 100) / 100, bills.received < spending.paid ? { tone: 'danger' } : {})] : []),
-    ...(back && back.interest !== null && its ? [money('Paid from CC accounts', its.ccSpent), money('CC money in the project now', its.balance), money('Interest on CC money so far', back.interest, back.isShort ? { note: `No rate recorded for some of the time: ${its.unrated.join(', ')}`, tone: 'warning' } : {}), money('Left after interest', back.net, netTone)] : []),
+    ...(back && back.interest !== null && its ? [money('Paid from CC accounts', its.statement.ccSpent), money('CC money in the project now', its.statement.balance), money('Interest on CC money so far', back.interest, noRate ? { note: noRate.text, tone: 'warning' } : {}), money('Left after interest', back.net, netTone)] : []),
     ...(bills
       ? [
           money('Billed before GST', bills.taxable), money('Received this month', bills.collectedThisMonth), money('Overdue from the client', bills.overdue, bills.overdue > 0 ? { tone: 'danger' } : {}), money('Retention held by the client', bills.retentionHeld),
@@ -190,7 +191,7 @@ export function projectReport(sections: Partial<DashboardSections>, project: { n
     project: about?.name ?? project.name,
     facts: facts.filter((fact) => fact.value !== null && fact.value !== ''),
     money: strip,
-    roiNote: back ? `ROI is received less spent${back.interest === null ? '' : ' and the interest on the bank’s CC money in the project'}, as a percentage of ${AGAINST_WORDS[back.against]}.${back.isBeforeInterest ? ' Interest on CC money is not in it.' : ''}` : '',
+    roiNote: back ? `ROI is received less spent${back.interest === null ? '' : ' and the interest on the bank’s CC money in the project'}, as a percentage of ${back.measuredOn}.${back.isBeforeInterest ? ' Interest on CC money is not in it.' : ''}` : '',
     moreMoney,
     work,
     workTotal,

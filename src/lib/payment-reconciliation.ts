@@ -242,7 +242,7 @@ const byHandAmount = (req: CheckRequisition): number => {
  * The requisition numbers a direct payment names: its reference, whole or as a list, and any word
  * of its description that is one. A short or digitless word is never taken for a number.
  */
-function namedRefs(debit: CheckDebit): string[] {
+export function namedRefs(debit: Pick<CheckDebit, 'paymentRequestRefNo' | 'description'>): string[] {
   const reference = text(debit.paymentRequestRefNo);
   const words = text(debit.description)
     .split(/[\s,;()|]+/)

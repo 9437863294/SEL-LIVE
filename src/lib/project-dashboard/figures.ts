@@ -8,8 +8,7 @@
 
 import type { DataRow, DataValue } from '../app-data/types.ts';
 import type { PaidRequisition } from './roi-payments.ts';
-import type { RoiRules } from './roi.ts';
-import type { RoiFigures } from './roi-settings.ts';
+import { againstWords, noReturnText, type RoiFigures } from './roi-settings.ts';
 import type { BoqWorth, ScopeStatus } from './scopes.ts';
 
 /** "Soon", everywhere on this page: what falls due within these days. */
@@ -77,7 +76,7 @@ const isLive = (row: DataRow): boolean => word(row.values.status) !== 'Cancelled
 const isPaid = (row: DataRow): boolean => no(row.values.paid) > 0;
 /** The requisitions `paid` below is the sum of, for ROI to find the bank account each was paid from. */
 export const paidRequisitions = (requisitions: readonly DataRow[]): PaidRequisition[] =>
-  requisitions.filter((row) => isLive(row) && isPaid(row)).map((row) => ({ id: row.id, receptionNo: word(row.values.reception_no), paid: no(row.values.paid), date: (word(row.values.paid_on) || word(row.values.date)).slice(0, 10) }));
+  requisitions.filter((row) => isLive(row) && isPaid(row)).map((row) => ({ id: row.id, receptionNo: word(row.values.reception_no), requestNo: word(row.values.expense_no), paid: no(row.values.paid), date: (word(row.values.paid_on) || word(row.values.date)).slice(0, 10) }));
 
 /**
  * What was paid for the project and what is still to be paid, from Daily Requisition alone (the user's
@@ -470,7 +469,9 @@ export interface ProjectReturn {
   net: number;
   /** `net` as a percentage of what the settings measure it against. Null while that is nought: there is nothing to measure it against. */
   roiPct: number | null;
-  against: RoiRules['against'];
+  /** What it is a percentage of, in words; and what is said in its place while that is nought. */
+  measuredOn: string;
+  noReturn: string;
   /** The interest taken off. Null where it is not. */
   interest: number | null;
   /** Interest may be due and is not in the figure: ROI is not open to this person, could not be read, or is set to show before interest here. */
@@ -490,17 +491,16 @@ export function projectReturn(billing: BillingSection | null | undefined, spend:
   const spending = shown(spend?.spend);
   if (!bills || !spending || (spend?.spend.state === 'shown' && spend.spend.leftOut > 0)) return null;
   const its = shown(roi?.roi);
-  if (its?.onDashboard && its.statement.isCharged) {
+  const { against, flowBy } = its?.rules ?? { against: 'spent' as const, flowBy: 'highest' as const };
+  const hasInterest = Boolean(its?.onDashboard && its.statement.isCharged);
+  const words = { measuredOn: againstWords({ against, flowBy }, hasInterest), noReturn: noReturnText(against) };
+  if (its && hasInterest) {
     const { after, roiAfter, interest, unrated } = its.statement;
-    return { net: after, roiPct: roiAfter, against: its.rules.against, interest, isBeforeInterest: false, isShort: unrated.length > 0 };
+    return { net: after, roiPct: roiAfter, ...words, interest, isBeforeInterest: false, isShort: unrated.length > 0 };
   }
   const net = Math.round((bills.received - spending.paid) * 100) / 100;
-  const against = its?.rules.against ?? 'spent';
-  return { net, roiPct: its ? its.statement.roiBefore : spending.paid > 0 ? Math.round((net / spending.paid) * 1000) / 10 : null, against, interest: null, isBeforeInterest: !its || its.statement.isCharged, isShort: false };
+  return { net, roiPct: its ? its.statement.roiBefore : spending.paid > 0 ? Math.round((net / spending.paid) * 1000) / 10 : null, ...words, interest: null, isBeforeInterest: !its || its.statement.isCharged, isShort: false };
 }
-
-/** What a missing percentage says in its place. */
-export const noReturnText = (against: RoiRules['against']): string => (against === 'invested' ? 'No CC money used yet' : 'Nothing spent yet');
 
 export interface ContractWorth {
   value: number | null;

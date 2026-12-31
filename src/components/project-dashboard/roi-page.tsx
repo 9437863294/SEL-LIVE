@@ -2,17 +2,18 @@
 
 /**
  * ROI of one project (`/project-dashboard/roi`): what came back for what was spent, after the bank's
- * interest on the Cash Credit money in it, month by month. The server works the statement out; this
- * shows it as Field Control has it.
+ * interest on the Cash Credit money in it, by day, week or month. The server works the statement out;
+ * this groups its days and shows them as Field Control has it.
  */
 
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { AlertTriangle, Download, FileSpreadsheet, Info, Printer, RefreshCw, Settings2, TrendingUp } from 'lucide-react';
 
 import { useAuth } from '@/components/auth/AuthProvider';
 import { BG_LIST } from '@/components/bank-guarantee/bg-kit';
+import { Choice } from '@/components/bank-guarantee/settings-control';
 import { Amount, BtEmpty, BtError } from '@/components/bill-tracking/bt-ui';
 import { ChartPanel, ChartSkeleton } from '@/components/bill-tracking/chart-panel';
 import { DprStat, DprStatStrip } from '@/components/project-management/dpr/reports-parts';
@@ -25,12 +26,11 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useUiText } from '@/hooks/use-company-profile';
 import { useToast } from '@/hooks/use-toast';
-import { monthLabel } from '@/lib/bill-tracking/calculations';
 import { openPrintWindow } from '@/lib/open-print-window';
 import { shown, type SectionName } from '@/lib/project-dashboard/figures';
-import type { RoiMonth } from '@/lib/project-dashboard/roi';
-import { monthColumns, percentWords, rateText, roiFigures, roiFileName, roiPrint, roiSheets, type MonthColumn } from '@/lib/project-dashboard/roi-figures';
-import { PER_WORDS, ROI_SETTINGS_RIGHT, rulesInWords, type RoiFigures } from '@/lib/project-dashboard/roi-settings';
+import { groupDays, type Period, type RoiPeriod } from '@/lib/project-dashboard/roi';
+import { PERIOD_NAME, percentWords, periodName, rateText, roiFigures, roiFileName, roiNotes, roiPrint, roiSheets, rowColumns, type RowColumn } from '@/lib/project-dashboard/roi-figures';
+import { PER_WORDS, ROI_SETTINGS_RIGHT, missingRate, noReturnText, type RoiFigures } from '@/lib/project-dashboard/roi-settings';
 import { exportWorkbook } from '@/lib/report-excel';
 import { cn } from '@/lib/utils';
 
@@ -41,12 +41,15 @@ import { RoiPlanner } from './roi-planner';
 
 const loadCharts = () => import('./roi-charts');
 const RoiLine = dynamic(() => loadCharts().then((module) => module.RoiLine), { ssr: false, loading: () => <ChartSkeleton /> });
-const MonthBars = dynamic(() => loadCharts().then((module) => module.MonthBars), { ssr: false, loading: () => <ChartSkeleton /> });
+const PeriodBars = dynamic(() => loadCharts().then((module) => module.PeriodBars), { ssr: false, loading: () => <ChartSkeleton /> });
 
 const ONLY_ROI: readonly SectionName[] = ['roi'];
-/** Months a chart has room for; the table has them all. */
-const CHARTED = 24;
-const DOT: Record<string, string> = { after: '#1baf7a', before: '#1baf7a', aMonth: '#1baf7a', ccSpent: '#eb6834', balance: '#2a78d6', interest: '#eb6834', left: '#1baf7a', breakEven: '#64748b', most: '#2a78d6', received: '#1baf7a', spent: '#eb6834' };
+const PERIODS: readonly Period[] = ['day', 'week', 'month'];
+/** What a chart has room for: a month of days, half a year of weeks, two years of months. The table has them all. */
+const CHARTED: Record<Period, number> = { day: 31, week: 26, month: 24 };
+/** Rows the table shows at first, and adds each time more are asked for. */
+const ROWS = 60;
+const DOT: Record<string, string> = { after: '#1baf7a', before: '#1baf7a', aMonth: '#1baf7a', ccSpent: '#eb6834', balance: '#2a78d6', interest: '#eb6834', left: '#1baf7a', breakEven: '#64748b', base: '#64748b', mostOut: '#2a78d6', most: '#2a78d6', received: '#1baf7a', spent: '#eb6834' };
 const BAD = '#e11d48';
 const TODAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' });
 
@@ -64,12 +67,13 @@ function Notes({ roi }: { roi: RoiFigures }) {
   const { can } = useAuthorization();
   const { statement, rules } = roi;
   if (!rules.charge) return null;
+  const noRate = missingRate(roi);
   return (
     <>
-      {statement.unrated.length ? (
+      {noRate ? (
         <Note>
-          No interest rate is recorded for some of the time for {statement.unrated.join(', ')}, so the interest is less than it should be.
-          {can('View', 'Bank Balance.Interest Rate') ? <> <Link href="/bank-balance/interest-rate" className="font-medium underline">Record it in Bank Balance</Link></> : null}
+          {noRate.text}, so the interest is less than it should be.
+          {can('View', rules.rateFrom === 'own' ? ROI_SETTINGS_RIGHT : 'Bank Balance.Interest Rate') ? <> <Link href={noRate.href} className="font-medium underline">{noRate.action}</Link></> : null}
         </Note>
       ) : null}
       {statement.unknownSpent > 0 ? (
@@ -94,7 +98,7 @@ function Figures({ roi }: { roi: RoiFigures }) {
           key={key}
           accent={isBad ? BAD : DOT[key] ?? '#64748b'}
           label={label}
-          value={value === null ? <span className="text-sm font-medium text-muted-foreground">Not known yet</span> : kind === 'money' ? <Amount value={value} compact signed={isBad} /> : <span className={cn(isBad && 'text-rose-600')}>{percentWords(value, places)}</span>}
+          value={value === null ? <span className="text-sm font-medium text-muted-foreground">{noReturnText(roi.rules.against)}</span> : kind === 'money' ? <Amount value={value} compact signed={isBad} /> : <span className={cn(isBad && 'text-rose-600')}>{percentWords(value, places)}</span>}
           detail={note}
         />
       ))}
@@ -105,23 +109,23 @@ function Figures({ roi }: { roi: RoiFigures }) {
   );
 }
 
-function Charts({ roi }: { roi: RoiFigures }) {
+function Charts({ roi, periods, by }: { roi: RoiFigures; periods: readonly RoiPeriod[]; by: Period }) {
   const { statement } = roi;
-  const months = statement.months.slice(-CHARTED);
-  if (!months.length) return null;
+  const rows = periods.slice(-CHARTED[by]);
+  if (!rows.length) return null;
   const hasCc = statement.ccSpent > 0;
   return (
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-      <ChartPanel title="ROI so far" description={`At the end of each month, ${statement.isCharged ? 'after interest' : 'with interest switched off'}.`}>
-        <RoiLine months={months} />
+      <ChartPanel title="ROI so far" description={`At the end of each ${by}, ${statement.isCharged ? 'after interest' : 'with interest switched off'}.`}>
+        <RoiLine rows={rows} by={by} />
       </ChartPanel>
       {hasCc ? (
         <>
-          <ChartPanel title="CC money in the project" description="What was paid from CC accounts and not paid back yet, at the end of each month, with the interest added to it.">
-            <MonthBars months={months} of="balance" name="CC money at month end" tone="billing" />
+          <ChartPanel title="CC money in the project" description="What was paid from CC accounts and not paid back yet, with the interest added to it.">
+            <PeriodBars rows={rows} by={by} of="balance" name="CC in use at the end" tone="billing" />
           </ChartPanel>
-          <ChartPanel title="Interest each month" description="The bank's interest on that money. The month now running is counted to today.">
-            <MonthBars months={months} of="interest" name="Interest" tone="outstanding" />
+          <ChartPanel title={`Interest each ${by}`} description={roi.rules.count === 'days' ? 'The interest on that money, up to today.' : `The interest on that money. The ${roi.rules.every} now running is charged whole.`}>
+            <PeriodBars rows={rows} by={by} of="interest" name="Interest" tone="outstanding" />
           </ChartPanel>
           <ChartPanel title="By CC account" description="What each account paid for this project, and the interest on it so far.">
             <dl className="divide-y divide-slate-100">
@@ -140,29 +144,33 @@ function Charts({ roi }: { roi: RoiFigures }) {
   );
 }
 
-type Row = RoiMonth & { id: string };
-function cellOf(column: MonthColumn, row: Row): ReactNode {
+type Row = RoiPeriod & { id: string };
+function cellOf(column: RowColumn, row: Row, by: Period): ReactNode {
   const value = column.of(row);
-  if (column.kind === 'month') return <span className="whitespace-nowrap font-medium">{monthLabel(row.month)}</span>;
+  if (column.kind === 'period') return <span className="whitespace-nowrap font-medium">{periodName(row, by)}</span>;
   if (column.kind === 'rate') return rateText(row) || '—';
   if (column.kind === 'percent') return <span className={cn('tabular-nums', typeof value === 'number' && value < 0 && 'text-rose-600')}>{percentWords(value as number | null)}</span>;
   return <Amount value={Number(value)} muted />;
 }
 
-function Months({ roi }: { roi: RoiFigures }) {
-  const rows = roi.statement.months.map((month): Row => ({ ...month, id: month.month })).reverse();
-  const columns = monthColumns(roi.columns).map((column): ListColumn<Row> => ({
+function Rows({ roi, periods, by }: { roi: RoiFigures; periods: readonly RoiPeriod[]; by: Period }) {
+  const [most, setMost] = useState(ROWS);
+  const rows = periods.map((row): Row => ({ ...row, id: row.from })).reverse();
+  const columns = rowColumns(roi.columns, by).map((column): ListColumn<Row> => ({
     header: column.kind === 'rate' ? `${column.label} ${PER_WORDS[roi.statement.ratePer]}` : column.label,
-    cell: (row) => cellOf(column, row), align: column.kind === 'month' ? 'left' : 'right', mobile: column.kind === 'month' ? 'title' : column.key === 'interest' ? 'aside' : 'detail',
+    cell: (row) => cellOf(column, row, by), align: column.kind === 'period' ? 'left' : 'right', mobile: column.kind === 'period' ? 'title' : column.key === 'interest' ? 'aside' : 'detail',
   }));
   return (
-    <TableCard title="Month by month" descriptionAs="info" description={rulesInWords(roi.rules)} count={rows.length} noun="month" className={BG_LIST}>
-      <DataList rows={rows} columns={columns} dense frameless empty={<Nothing>Nothing has been received or spent on this project yet.</Nothing>} />
+    <TableCard
+      title={`${PERIOD_NAME[by]} by ${by}`} descriptionAs="info" description={`${roiNotes(roi)[0]}${by === 'month' ? '' : ` A ${by} in which nothing moved and no interest ran is left out.`}`} count={rows.length} noun={by} className={BG_LIST}
+      footer={rows.length > most ? <Button type="button" variant="outline" size="sm" onClick={() => setMost((shownNow) => shownNow + ROWS)}>Show {Math.min(ROWS, rows.length - most)} more</Button> : undefined}
+    >
+      <DataList rows={rows.slice(0, most)} columns={columns} dense frameless empty={<Nothing>Nothing has been received or spent on this project yet.</Nothing>} />
     </TableCard>
   );
 }
 
-function ExportMenu({ roi, project, readAt }: { roi: RoiFigures; project: string; readAt: number | null }) {
+function ExportMenu({ roi, project, by, readAt }: { roi: RoiFigures; project: string; by: Period; readAt: number | null }) {
   const { user } = useAuth();
   const { toast } = useToast();
   const t = useUiText();
@@ -180,13 +188,13 @@ function ExportMenu({ roi, project, readAt }: { roi: RoiFigures; project: string
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
-        <DropdownMenuItem onSelect={() => void exportWorkbook(`${roiFileName(project, taken().on)}.xlsx`, roiSheets(roi, project, taken())).catch(failed)}>
+        <DropdownMenuItem onSelect={() => void exportWorkbook(`${roiFileName(project, by, taken().on)}.xlsx`, roiSheets(roi, project, by, taken())).catch(failed)}>
           <FileSpreadsheet className="mr-2 h-4 w-4" aria-hidden="true" /> Excel (.xlsx)
         </DropdownMenuItem>
         <DropdownMenuItem
           onSelect={() => {
             try {
-              if (!openPrintWindow(roiPrint(roi, project, taken()))) toast({ title: 'Nothing opened to print', description: 'Allow pop-ups for this site, then print again.', variant: 'destructive' });
+              if (!openPrintWindow(roiPrint(roi, project, by, taken()))) toast({ title: 'Nothing opened to print', description: 'Allow pop-ups for this site, then print again.', variant: 'destructive' });
             } catch (error) {
               failed(error);
             }
@@ -203,10 +211,14 @@ export default function RoiPage() {
   const { can } = useAuthorization();
   const choice = useProjectChoice();
   const { choices, options, asked, chosen } = choice;
-  const { sections, busy, readAt, reload } = useProjectSections(chosen?.id ?? null, ONLY_ROI);
+  const { sections, busy, readAt, reload } = useProjectSections(chosen?.id ?? null, ONLY_ROI, true);
   const { data, error, loading } = sections.roi;
   const roi = shown(data?.roi);
-  const lastRate = roi?.statement.months.findLast((month) => month.ratePct !== null)?.ratePct ?? null;
+  /** What this person chose on the page; until then, what Settings say. */
+  const [picked, setPicked] = useState<Period | null>(null);
+  const by = picked ?? roi?.rules.showBy ?? 'month';
+  const days = roi?.statement.days;
+  const periods = useMemo(() => groupDays(days ?? [], by), [days, by]);
 
   useEffect(() => {
     void loadCharts();
@@ -223,7 +235,7 @@ export default function RoiPage() {
         actions={
           <>
             <ProjectPicker choice={choice} />
-            {chosen && roi ? <ExportMenu roi={roi} project={chosen.name} readAt={readAt} /> : null}
+            {chosen && roi ? <ExportMenu roi={roi} project={chosen.name} by={by} readAt={readAt} /> : null}
             {chosen ? (
               <Button type="button" variant="outline" size="icon" onClick={reload} disabled={busy} aria-label="Refresh the figures" title="Refresh the figures">
                 <RefreshCw className={cn('h-4 w-4', busy && 'animate-spin')} aria-hidden="true" />
@@ -259,9 +271,15 @@ export default function RoiPage() {
             <>
               <Notes roi={roi} />
               <Figures roi={roi} />
-              <Charts roi={roi} />
-              <Months roi={roi} />
-              <RoiPlanner key={`${chosen.id}|${roi.statement.ratePer}|${lastRate ?? ''}`} per={roi.statement.ratePer} pct={lastRate} adding={roi.rules.adding} />
+              {periods.length ? (
+                <div className="flex items-center justify-end gap-2">
+                  <span className="text-xs font-medium text-muted-foreground">Group by</span>
+                  <Choice label="Group by" value={by} options={PERIODS.map((period) => [period, PERIOD_NAME[period]] as const)} onChange={setPicked} />
+                </div>
+              ) : null}
+              <Charts roi={roi} periods={periods} by={by} />
+              <Rows key={`${chosen.id}|${by}`} roi={roi} periods={periods} by={by} />
+              <RoiPlanner key={`${chosen.id}|${roi.statement.ratePer}|${roi.statement.lastRatePct ?? ''}`} per={roi.statement.ratePer} pct={roi.statement.lastRatePct} adding={roi.rules.adding} />
             </>
           ) : loading ? (
             <div className="space-y-4" role="status" aria-label="Loading the ROI">

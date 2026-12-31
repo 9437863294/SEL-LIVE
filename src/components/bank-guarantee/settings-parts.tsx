@@ -76,6 +76,7 @@ export function SettingsFrame({
   mayEdit,
   dirty,
   problem,
+  lead,
   onSave,
   children,
 }: {
@@ -85,6 +86,8 @@ export function SettingsFrame({
   mayEdit: boolean;
   dirty: boolean;
   problem?: string | null;
+  /** Above the settings, and open to somebody who may only look: whose settings are shown. */
+  lead?: ReactNode;
   onSave: () => Promise<unknown>;
   children: ReactNode;
 }) {
@@ -132,6 +135,7 @@ export function SettingsFrame({
           {problem}
         </p>
       )}
+      {lead}
       {/* Somebody who may only look sees the same page, with nothing to press. */}
       <fieldset disabled={!mayEdit || saving} className="min-w-0 space-y-4">
         {children}

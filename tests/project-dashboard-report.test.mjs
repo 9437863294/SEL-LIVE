@@ -20,7 +20,7 @@ const next = (date, days, what) => ({ date, days, what });
 /** ₹1,000 paid from Cash Credit on 1 December and the rest from elsewhere; nothing received until today. */
 const roi = (rules = {}, over = {}) => {
   const its = { ...DEFAULT_ROI_RULES, rateFrom: 'own', rates: [{ from: '', pct: 1 }], ...rules };
-  const statement = roiStatement({ receipts: [{ date: TODAY, amount: 1590, isToCc: false }], payments: [{ date: '2026-12-01', amount: 1000, from: { cc: 'a' } }, { date: '2026-11-01', amount: 1000, from: 'other' }], accounts: [{ id: 'a', name: 'SBI CC', rates: [] }] }, its, TODAY);
+  const statement = roiStatement({ receipts: [{ date: TODAY, amount: 1590, isToCc: false, isCash: true }], payments: [{ date: '2026-12-01', amount: 1000, from: { cc: 'a' } }, { date: '2026-11-01', amount: 1000, from: 'other' }], accounts: [{ id: 'a', name: 'SBI CC', rates: [] }] }, its, TODAY);
   return { roi: on({ statement, rules: its, isOwn: false, onDashboard: true, columns: {}, ...over }) };
 };
 const sections = () => ({
@@ -90,7 +90,7 @@ test('ROI after interest: on the page and in the files, with what was taken off'
   const { billing, spend } = sections();
   const back = projectReturn(billing, spend, roi());
   // 30 days of 31 on ₹1,000 at 1%: the receipt of the 31st pays it back that day.
-  assert.deepEqual(back, { net: -419.68, roiPct: -21, against: 'spent', interest: 9.68, isBeforeInterest: false, isShort: false });
+  assert.deepEqual(back, { net: -419.68, roiPct: -21, measuredOn: 'what was spent', noReturn: 'Nothing spent yet', interest: 9.68, isBeforeInterest: false, isShort: false });
   const whole = report({ roi: roi() });
   assert.deepEqual([of(whole.money, 'ROI').value, of(whole.money, 'ROI').tone], [-21, 'danger']);
   assert.match(of(whole.money, 'ROI').note, /₹4(20|19\.68) after interest$/);
@@ -113,8 +113,8 @@ test('ROI without its interest says so: no right to it, not read, or set to show
 
 test('a CC account with no rate is said, on the page and in the file', () => {
   const whole = report({ roi: roi({ rateFrom: 'bank' }) });
-  assert.ok(whole.attention.some((line) => /No interest rate for SBI CC/.test(line.title)));
-  assert.match(of(whole.moreMoney, 'Interest on CC money so far').note, /No rate recorded.*SBI CC/);
+  assert.ok(whole.attention.some((line) => /No interest rate is recorded.*SBI CC/.test(line.title) && line.href === '/bank-balance/interest-rate'));
+  assert.match(of(whole.moreMoney, 'Interest on CC money so far').note, /No interest rate is recorded.*SBI CC/);
 });
 
 test('the typed contract value stands in only where the BOQ is known to have none', () => {

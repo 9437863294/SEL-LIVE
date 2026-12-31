@@ -7,6 +7,7 @@
 
 import { formatINRCompact } from '../bill-tracking/money.ts';
 import { SOON_DAYS, shown, type DashboardSections, type NextDate, type Part } from './figures.ts';
+import { missingRate } from './roi-settings.ts';
 
 export interface AttentionLine {
   key: string;
@@ -85,8 +86,8 @@ export function attentionLines(sections: Partial<DashboardSections>, opens: Bill
     add(others > 0, 'papers', 'warning', `${many(others, 'vehicle paper')} expired or missing`, 'PUC, fitness, road tax or permit.', '/vehicle-management/renewals');
   });
   of(roi?.roi, (figures) => {
-    const names = figures?.statement.isCharged ? figures.statement.unrated : [];
-    add(names.length > 0, 'cc-rate', 'warning', `No interest rate for ${names.join(', ')}`, 'The CC money in this project bears less interest in the ROI than it should. Record the rate in Bank Balance.', '/bank-balance/interest-rate');
+    const missing = figures && missingRate(figures);
+    if (missing) add(true, 'cc-rate', 'warning', missing.text, `The CC money in this project bears less interest in the ROI than it should. ${missing.action}.`, missing.href);
   });
   of(overview?.controls, (figures) => {
     const late = figures.kinds.filter((kind) => kind.overdue > 0);
