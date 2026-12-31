@@ -42,6 +42,7 @@ import { requestPushDelivery } from "@/lib/notifications";
 import {
   BG_COLLECTIONS,
   BG_PERMISSION_MODULE,
+  BG_STEP_ENDED,
   addBgDays,
   bgAmendmentChange,
   bgBaseAmount,
@@ -2441,13 +2442,7 @@ export const BG_STEP_STATUSES = {
   ],
 } as const;
 export type BGStepKind = keyof typeof BG_STEP_STATUSES;
-export const BG_STEP_ENDED = [
-  "COMPLETED",
-  "REJECTED",
-  "CANCELLED",
-  "CLOSED",
-  "SETTLED",
-];
+export { BG_STEP_ENDED };
 const STEP = {
   extensions: { name: "extension", record: "BG_EXTENSION" },
   invocations: { name: "claim", record: "BG_INVOCATION" },

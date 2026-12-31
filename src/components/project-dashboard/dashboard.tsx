@@ -66,6 +66,11 @@ function Headline({ sections }: { sections: Sections }) {
   const contract = shown(overview.data?.contract);
   const bills = shown(billing.data?.billing);
   const spending = shown(spend.data?.spend);
+  const boq = shown(scopes.data?.boq);
+  /** The contract value is the sum of the BOQ; what was typed on the project stands in where the BOQ has none. */
+  const isFromBoq = boq !== null && boq.value > 0;
+  const hasNoBoqValue = boq !== null && !isFromBoq;
+  const typedValue = hasNoBoqValue ? contract?.value || null : null;
   const work = scopes.data?.scopes.length ? scopesTotal(scopes.data.scopes) : null;
   /** Requisitions of the project this person may not see: the spending is then a part of it, and says so. */
   const spentLeftOut = spend.data?.spend.state === 'shown' ? spend.data.spend.leftOut : 0;
@@ -78,7 +83,16 @@ function Headline({ sections }: { sections: Sections }) {
   const net = bills && spending && spentLeftOut === 0 ? bills.received - spending.paid : null;
   return (
     <DprStatStrip label="The project's money" columns={8}>
-      <DprStat accent={DOT.plain} label="Contract value" value={say(overview, contract?.value, closed(overview.data?.contract, 'Not open to you', 'Not entered'))} detail={contract?.client ?? undefined} />
+      <DprStat
+        accent={DOT.plain}
+        label="Contract value"
+        value={say(hasNoBoqValue ? overview : scopes, isFromBoq ? boq.value : typedValue, closed(scopes.data?.boq, 'Not open to you', 'No priced BOQ'))}
+        detail={
+          isFromBoq
+            ? boq.unpriced > 0 ? <span className="text-amber-700">Without {many(boq.unpriced, 'unpriced BOQ line')}</span> : boq.other > 0 ? <>With <Amount value={boq.other} compact /> in other scopes</> : 'Supply, Civil and Erection'
+            : typedValue !== null ? 'As entered on the project' : undefined
+        }
+      />
       <DprStat accent={DOT.bill} label="Billed, with GST" value={say(billing, bills?.billed, 'Not open to you')} detail={bills ? <><Amount value={bills.taxable} compact /> before GST</> : undefined} />
       <DprStat accent={DOT.in} label="Received" value={say(billing, bills?.received, 'Not open to you')} detail={bills ? <><Amount value={bills.collectedThisMonth} compact /> this month</> : undefined} />
       <DprStat
@@ -99,7 +113,7 @@ function Headline({ sections }: { sections: Sections }) {
         accent={DOT.plain}
         label="Work done"
         value={work ? percentText(work.donePct) : scopes.loading ? <Skeleton className="h-5 w-20" /> : <span className="text-sm font-medium text-muted-foreground">{scopes.error ? 'Not loaded' : 'Not open to you'}</span>}
-        detail={work ? scopes.data?.closed.length ? <span className="text-amber-700">Without {scopes.data.closed.join(' and ')}</span> : work.total > 0 ? 'Of the BOQ value' : 'No priced BOQ' : undefined}
+        detail={work ? scopes.data?.closed.length ? <span className="text-amber-700">Without {scopes.data.closed.join(' and ')}</span> : work.total > 0 ? boq?.other ? 'Of Supply, Civil and Erection' : 'Of the BOQ value' : 'No priced BOQ' : undefined}
       />
     </DprStatStrip>
   );
@@ -236,6 +250,7 @@ function headerMeta(overview: DashboardSections['overview'] | null): HeaderMeta[
   const facts: (HeaderMeta | null)[] = [
     overview.project.code ? { label: 'Site code', value: overview.project.code } : null,
     overview.project.site ? { label: 'Site', value: overview.project.site } : null,
+    contract?.client ? { label: 'Client', value: contract.client } : null,
     contract?.manager ? { label: 'Manager', value: contract.manager } : null,
     contract?.starts ? { label: 'Start', value: dayText(contract.starts) } : null,
     contract?.ends ? { label: 'End', value: dayText(contract.ends), hint: contract.daysLeft === null ? undefined : contract.daysLeft < 0 ? `${many(-contract.daysLeft, 'day')} past` : `${many(contract.daysLeft, 'day')} left` } : null,

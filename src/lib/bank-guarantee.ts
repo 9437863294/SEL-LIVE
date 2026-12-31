@@ -535,6 +535,15 @@ export const liveBgStatus = (
     ? bgStatusByDates(bg, extensionDueDays)
     : bg.status;
 
+/** An extension, amendment, claim or cancellation that asks nothing more of anybody. */
+export const BG_STEP_ENDED = [
+  "COMPLETED",
+  "REJECTED",
+  "CANCELLED",
+  "CLOSED",
+  "SETTLED",
+];
+
 export const isClosedBg = (bg: Pick<BankGuarantee, "status">) =>
   ["CLOSED", "CANCELLED", "REPLACED"].includes(bg.status);
 

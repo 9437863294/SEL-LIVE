@@ -449,7 +449,10 @@ export interface BGColumnRule {
 }
 /** In the order they are shown. A column's own name is kept only where it was changed. */
 export type BGColumnSettings = Partial<
-  Record<BGListKey, Array<{ key: string; visible: boolean; label?: string }>>
+  Record<
+    BGListKey | "dashboard",
+    Array<{ key: string; visible: boolean; label?: string }>
+  >
 >;
 
 /** "!key:Label" is always shown, "+key:Label" is offered but not shown at first. */
@@ -568,6 +571,37 @@ export const BG_LISTS: Record<BGListKey, { title: string; columns: BGColumnDef[]
   },
 };
 export const BG_LIST_KEYS = Object.keys(BG_LISTS) as BGListKey[];
+
+/** The parts of the dashboard, chosen, named and ordered like the columns of a register. */
+export const BG_DASHBOARD_PARTS = {
+  dashboard: {
+    title: "BG Dashboard",
+    columns: columns(
+      "limitFigures:Bank limit figures",
+      "liveFigures:Live BG figures",
+      "attention:Needs attention",
+      "expiring:Expiring in the next 12 months",
+      "flow:Issued and closed",
+      "timeLeft:Time left to expiry",
+      "limits:Bank limits",
+      "statuses:BGs by status",
+      "purposes:Live BGs by purpose",
+      "banks:Live BGs by bank",
+      "projects:Live BGs by project",
+      "beneficiaries:Live BGs by beneficiary",
+      "requests:Requests and approval",
+      "originals:Original BGs",
+      "documents:Documents",
+      "margin:Margin held",
+      "charges:Commission and charges",
+      "extensions:Extensions and amendments",
+      "claims:Claims",
+      "cancellations:Cancellation and release",
+    ),
+  },
+};
+export const bgDashboardParts = (settings: BGColumnSettings): BGColumnRule[] =>
+  columnRulesOf(BG_DASHBOARD_PARTS.dashboard.columns, settings.dashboard);
 
 export type SavedColumns =
   | Array<{ key: string; visible: boolean; label?: string }>

@@ -7,7 +7,7 @@
  */
 
 import type { DataRow, DataValue } from '../app-data/types.ts';
-import type { ScopeStatus } from './scopes.ts';
+import type { BoqWorth, ScopeStatus } from './scopes.ts';
 
 /** "Soon", everywhere on this page: what falls due within these days. */
 export const SOON_DAYS = 30;
@@ -346,6 +346,7 @@ export interface OverviewSection {
 
 export interface ContractFacts {
   client: string | null;
+  /** As typed on the project. The page shows it only where the BOQ has no value. */
   value: number | null;
   starts: string | null;
   ends: string | null;
@@ -358,6 +359,8 @@ export interface ScopesSection {
   scopes: ScopeStatus[];
   /** Scopes this person has no right to, by name. */
   closed: string[];
+  /** The whole BOQ, the lines outside the three scopes included. */
+  boq: Part<BoqWorth>;
 }
 
 export interface BillingFigures {

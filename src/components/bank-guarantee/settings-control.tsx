@@ -1,8 +1,8 @@
 "use client";
 
 /**
- * Field Control: the fields of every form, and the columns of every register. Data Control: which
- * dates are taken, what may still be changed, what a request may ask for, how the registers open,
+ * Field Control: the fields of every form, the columns of every register, and the parts of the
+ * dashboard. Data Control: which dates are taken, what may still be changed, what a request may ask for, how the registers open,
  * the checks along the way, the starting values, and which notices go out.
  */
 
@@ -36,6 +36,7 @@ import {
   type BGDataControl,
 } from "@/lib/bank-guarantee-config";
 import {
+  BG_DASHBOARD_PARTS,
   BG_FORMS,
   BG_LISTS,
   columnRulesOf,
@@ -47,6 +48,8 @@ import {
   type BGColumnRule,
   type BGFieldDef,
   type BGFieldRule,
+  type BGFormKey,
+  type BGListKey,
   type OwnFields,
   type SavedColumns,
 } from "@/lib/bank-guarantee-fields";
@@ -115,12 +118,20 @@ export function FieldControlSettings() {
         JSON.stringify(draft.columns) !== JSON.stringify(stored.columns)
       }
     >
-      <FieldControlEditor
+      <FieldControlEditor<BGFormKey, BGListKey>
         forms={BG_FORMS}
         lists={BG_LISTS}
         fields={draft.fields}
         columns={draft.columns}
         onChange={change}
+        dashboard={
+          <ListEditor<"dashboard">
+            lists={BG_DASHBOARD_PARTS}
+            noun="part"
+            columns={draft.columns}
+            onChange={(columns) => change({ columns })}
+          />
+        }
       />
     </SettingsPage>
   );
@@ -137,8 +148,9 @@ export function FieldControlEditor<F extends string, L extends string>({
   forms,
   lists,
   fields,
-  columns: chosen,
+  columns,
   onChange: change,
+  dashboard,
 }: {
   forms: Forms<F>;
   lists: Lists<L>;
@@ -148,11 +160,10 @@ export function FieldControlEditor<F extends string, L extends string>({
     fields?: OwnForms<F>;
     columns?: OwnLists<L>;
   }) => void;
+  /** A module whose dashboard is made of parts chooses them on a tab of its own. */
+  dashboard?: ReactNode;
 }) {
   const [form, setForm] = useState(() => Object.keys(forms)[0] as F);
-  const [list, setList] = useState(() => Object.keys(lists)[0] as L);
-  // Kept as it is typed, spaces and all, and tidied only for saving.
-  const [names, setNames] = useState<Record<string, string>>({});
   const tidy = trimFieldsOf(forms, fields);
   const setField = (key: string, changes: Partial<BGFieldRule>) =>
     change({
@@ -169,82 +180,31 @@ export function FieldControlEditor<F extends string, L extends string>({
     fieldRuleOf(about.fields, fields[form], field.key),
   );
 
-  const defs = lists[list].columns;
-  const columns = columnRulesOf(defs, chosen[list]);
-  const setColumns = (rows: BGColumnRule[]) => {
-    const { [list]: _was, ...rest } = chosen;
-    const kept = trimColumnsOf(defs, rows);
-    change({
-      columns: (kept ? { ...rest, [list]: kept } : rest) as OwnLists<L>,
-    });
-  };
-  const patchColumn = (key: string, changes: Partial<BGColumnRule>) =>
-    setColumns(
-      columns.map((row) => (row.key === key ? { ...row, ...changes } : row)),
-    );
-  const move = (index: number, by: -1 | 1) => {
-    const next = [...columns];
-    [next[index], next[index + by]] = [next[index + by], next[index]];
-    setColumns(next);
-  };
-  const picker = <T extends string>(
-    label: string,
-    value: T,
-    options: ReadonlyArray<readonly [T, string]>,
-    onChange: (value: T) => void,
-    reset: { disabled: boolean; run: () => void },
-  ) => (
-    <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-      <Select value={value} onValueChange={(next) => onChange(next as T)}>
-        <SelectTrigger aria-label={label} className="w-full sm:w-64">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {options.map(([key, title]) => (
-            <SelectItem key={key} value={key}>
-              {title}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <Button
-        type="button"
-        variant="outline"
-        disabled={reset.disabled}
-        onClick={reset.run}
-      >
-        <RotateCcw className="mr-2 h-4 w-4" />
-        Reset
-      </Button>
-    </div>
-  );
-
   return (
     <Tabs defaultValue="fields" className="space-y-4">
       <TabsList>
         <TabsTrigger value="fields">Form fields</TabsTrigger>
         <TabsTrigger value="columns">Register columns</TabsTrigger>
+        {dashboard && <TabsTrigger value="dashboard">Dashboard</TabsTrigger>}
       </TabsList>
       <TabsContent value="fields">
         <TableCard
           title={about.title}
           scroll="natural"
           description={`${rules.filter((rule) => rule.visible).length} of ${rules.length} fields shown, ${rules.filter((rule) => rule.required).length} required`}
-          actions={picker(
-            "Form",
-            form,
-            (Object.keys(forms) as F[]).map(
-              (key) => [key, forms[key].title] as const,
-            ),
-            setForm,
-            {
-              disabled: !tidy[form],
-              run: () => {
+          actions={
+            <Picker
+              label="Form"
+              value={form}
+              options={forms}
+              onChange={setForm}
+              untouched={!tidy[form]}
+              onReset={() => {
                 const { [form]: _gone, ...rest } = fields;
                 change({ fields: rest as OwnForms<F> });
-              },
-            },
-          )}
+              }}
+            />
+          }
         >
           <ul className="divide-y">
             {about.fields.map((field, index) => (
@@ -289,92 +249,177 @@ export function FieldControlEditor<F extends string, L extends string>({
         </TableCard>
       </TabsContent>
       <TabsContent value="columns">
-        <TableCard
-          title={lists[list].title}
-          scroll="natural"
-          description={`${columns.filter((row) => row.visible).length} of ${columns.length} columns shown, in this order`}
-          actions={picker(
-            "Register",
-            list,
-            (Object.keys(lists) as L[]).map(
-              (key) => [key, lists[key].title] as const,
-            ),
-            setList,
-            {
-              disabled: !chosen[list],
-              run: () => {
-                const { [list]: _gone, ...rest } = chosen;
-                setNames({});
-                change({ columns: rest as OwnLists<L> });
-              },
-            },
-          )}
-        >
-          <ol className="divide-y">
-            {columns.map((row, index) => {
-              const def = defs.find((entry) => entry.key === row.key)!;
-              const id = `${list}-${row.key}`;
-              return (
-                <li
-                  key={row.key}
-                  className="flex flex-wrap items-center gap-2 px-4 py-2.5 sm:flex-nowrap sm:gap-4 sm:px-5"
-                >
-                  <span className="flex shrink-0 gap-0.5">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8"
-                      aria-label={`Move ${row.label} earlier`}
-                      disabled={index === 0}
-                      onClick={() => move(index, -1)}
-                    >
-                      <ArrowUp className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8"
-                      aria-label={`Move ${row.label} later`}
-                      disabled={index === columns.length - 1}
-                      onClick={() => move(index, 1)}
-                    >
-                      <ArrowDown className="h-4 w-4" />
-                    </Button>
-                  </span>
-                  <Input
-                    aria-label={`Name of ${def.label}`}
-                    className="h-9 min-w-0 flex-1 sm:max-w-xs"
-                    placeholder={def.label}
-                    value={names[id] ?? row.label}
-                    onChange={(event) => {
-                      const label = event.target.value;
-                      setNames((now) => ({ ...now, [id]: label }));
-                      patchColumn(row.key, { label });
-                    }}
-                  />
-                  <span className="hidden min-w-0 flex-1 truncate text-xs text-muted-foreground sm:block">
-                    {row.label !== def.label ? `Was “${def.label}”` : ""}
-                  </span>
-                  {def.locked ? (
-                    <Locked>Always shown</Locked>
-                  ) : (
-                    <Switch
-                      aria-label={`Show ${def.label}`}
-                      checked={row.visible}
-                      onCheckedChange={(visible) =>
-                        patchColumn(row.key, { visible })
-                      }
-                    />
-                  )}
-                </li>
-              );
-            })}
-          </ol>
-        </TableCard>
+        <ListEditor
+          lists={lists}
+          columns={columns}
+          onChange={(next) => change({ columns: next })}
+        />
       </TabsContent>
+      {dashboard && <TabsContent value="dashboard">{dashboard}</TabsContent>}
     </Tabs>
+  );
+}
+
+/** Which form or register is being set, when there is more than one, and back to the standard. */
+function Picker<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+  untouched,
+  onReset,
+}: {
+  label: string;
+  value: T;
+  options: Record<T, { title: string }>;
+  onChange: (value: T) => void;
+  untouched: boolean;
+  onReset: () => void;
+}) {
+  const keys = Object.keys(options) as T[];
+  return (
+    <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+      {keys.length > 1 && (
+        <Select value={value} onValueChange={(next) => onChange(next as T)}>
+          <SelectTrigger aria-label={label} className="w-full sm:w-64">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {keys.map((key) => (
+              <SelectItem key={key} value={key}>
+                {options[key].title}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+      <Button
+        type="button"
+        variant="outline"
+        disabled={untouched}
+        onClick={onReset}
+      >
+        <RotateCcw className="mr-2 h-4 w-4" />
+        Reset
+      </Button>
+    </div>
+  );
+}
+
+/** The columns of a register, or the parts of a dashboard: which, in what order, under what name. */
+function ListEditor<L extends string>({
+  lists,
+  columns: chosen,
+  onChange,
+  noun = "column",
+}: {
+  lists: Lists<L>;
+  columns: OwnLists<L>;
+  onChange: (columns: OwnLists<L>) => void;
+  noun?: string;
+}) {
+  const [list, setList] = useState(() => Object.keys(lists)[0] as L);
+  // Kept as it is typed, spaces and all, and tidied only for saving.
+  const [names, setNames] = useState<Record<string, string>>({});
+  const defs = lists[list].columns;
+  const columns = columnRulesOf(defs, chosen[list]);
+  const setColumns = (rows: BGColumnRule[]) => {
+    const { [list]: _was, ...rest } = chosen;
+    const kept = trimColumnsOf(defs, rows);
+    onChange((kept ? { ...rest, [list]: kept } : rest) as OwnLists<L>);
+  };
+  const patchColumn = (key: string, changes: Partial<BGColumnRule>) =>
+    setColumns(
+      columns.map((row) => (row.key === key ? { ...row, ...changes } : row)),
+    );
+  const move = (index: number, by: -1 | 1) => {
+    const next = [...columns];
+    [next[index], next[index + by]] = [next[index + by], next[index]];
+    setColumns(next);
+  };
+  return (
+    <TableCard
+      title={lists[list].title}
+      scroll="natural"
+      description={`${columns.filter((row) => row.visible).length} of ${columns.length} ${noun}s shown, in this order`}
+      actions={
+        <Picker
+          label="Register"
+          value={list}
+          options={lists}
+          onChange={setList}
+          untouched={!chosen[list]}
+          onReset={() => {
+            const { [list]: _gone, ...rest } = chosen;
+            setNames({});
+            onChange(rest as OwnLists<L>);
+          }}
+        />
+      }
+    >
+      <ol className="divide-y">
+        {columns.map((row, index) => {
+          const def = defs.find((entry) => entry.key === row.key)!;
+          const id = `${list}-${row.key}`;
+          return (
+            <li
+              key={row.key}
+              className="flex flex-wrap items-center gap-2 px-4 py-2.5 sm:flex-nowrap sm:gap-4 sm:px-5"
+            >
+              <span className="flex shrink-0 gap-0.5">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8"
+                  aria-label={`Move ${row.label} earlier`}
+                  disabled={index === 0}
+                  onClick={() => move(index, -1)}
+                >
+                  <ArrowUp className="h-4 w-4" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8"
+                  aria-label={`Move ${row.label} later`}
+                  disabled={index === columns.length - 1}
+                  onClick={() => move(index, 1)}
+                >
+                  <ArrowDown className="h-4 w-4" />
+                </Button>
+              </span>
+              <Input
+                aria-label={`Name of ${def.label}`}
+                className="h-9 min-w-0 flex-1 sm:max-w-xs"
+                placeholder={def.label}
+                value={names[id] ?? row.label}
+                onChange={(event) => {
+                  const label = event.target.value;
+                  setNames((now) => ({ ...now, [id]: label }));
+                  patchColumn(row.key, { label });
+                }}
+              />
+              <span className="hidden min-w-0 flex-1 truncate text-xs text-muted-foreground sm:block">
+                {row.label !== def.label ? `Was “${def.label}”` : ""}
+              </span>
+              {def.locked ? (
+                <Locked>Always shown</Locked>
+              ) : (
+                <Switch
+                  aria-label={`Show ${def.label}`}
+                  checked={row.visible}
+                  onCheckedChange={(visible) =>
+                    patchColumn(row.key, { visible })
+                  }
+                />
+              )}
+            </li>
+          );
+        })}
+      </ol>
+    </TableCard>
   );
 }
 const Locked = ({ children }: { children: ReactNode }) => (

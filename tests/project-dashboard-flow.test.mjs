@@ -102,7 +102,7 @@ test('with only the page’s right every section is closed, naming what it takes
   }
   const { body } = await ask('overview', 'p1', bare);
   assert.deepEqual([body.contract.state, body.controls.state, body.mappingId], ['closed', 'closed', null]);
-  assert.deepEqual((await ask('scopes', 'p1', bare)).body, { scopes: [], closed: ['Supply', 'Civil', 'Erection'] });
+  assert.deepEqual((await ask('scopes', 'p1', bare)).body, { scopes: [], closed: ['Supply', 'Civil', 'Erection'], boq: { state: 'closed', needs: 'Project Management › BOQ' } });
 });
 
 test('overview: the facts of Project Management', async () => {
@@ -120,6 +120,11 @@ test('scopes: this project’s BOQ only', async () => {
   const civilOnly = person({ 'Project Dashboard': ['View Module'], 'Project Management.Civil': ['View'] });
   const narrow = (await ask('scopes', 'p1', civilOnly)).body;
   assert.deepEqual([narrow.scopes.map((scope) => scope.key), narrow.closed], [['civil'], ['Supply', 'Erection']]);
+  assert.deepEqual(body.boq, { state: 'shown', figures: { value: 11000, other: 0, unpriced: 0 }, leftOut: 0 }, 'the contract value is the sum of the scopes, not the 5000000 typed on the project');
+  assert.equal(narrow.boq.state, 'closed', 'one scope does not open the value of the whole BOQ');
+  const boqOnly = person({ 'Project Dashboard': ['View Module'], 'Project Management.BOQ': ['View'] });
+  const whole = (await ask('scopes', 'p1', boqOnly)).body;
+  assert.deepEqual([whole.scopes, whole.boq.figures.value], [[], 11000]);
 });
 
 test('spending: what Daily Requisition paid for this project, and has still to pay', async () => {

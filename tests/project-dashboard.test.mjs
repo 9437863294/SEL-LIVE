@@ -10,7 +10,7 @@ import {
 import { cardRows, cardsBeside } from '../src/lib/project-dashboard/layout.ts';
 import { belongsTo, divisionOf } from '../src/lib/project-dashboard/links.ts';
 import { headsOfAccount, projectReader } from '../src/lib/project-dashboard/project-reader.ts';
-import { executionStatus, scopesTotal, supplyStatus } from '../src/lib/project-dashboard/scopes.ts';
+import { boqWorth, executionStatus, scopesTotal, supplyStatus } from '../src/lib/project-dashboard/scopes.ts';
 import { reader } from './helpers/app-data-kit.mjs';
 
 const TODAY = '2026-12-29';
@@ -221,6 +221,13 @@ test('civil and erection: worth, done, certified and left', () => {
   const erection = executionStatus('Erection', registers, TODAY);
   assert.deepEqual([erection.total, erection.done, erection.agreed, erection.donePct], [1000, 600, 600, 60], 'what is certified is done, even with no daily report');
   assert.deepEqual(scopesTotal([civil, erection]), { total: 11000, done: 4600, left: 6400, donePct: 41.8 });
+});
+
+test('contract value: every BOQ line, headings and unpriced lines apart', () => {
+  const heading = { id: 'h', 'Scope 2': 'Civil', Description: 'Foundations', 'Total Amount': 999999 };
+  const { 'Unit Rate': _rate, ...unpriced } = line('c2', 'Civil', 4, 0);
+  assert.deepEqual(boqWorth([line('s1', 'Supply', 10, 100), line('c1', 'Civil', 10, 1000), line('e1', 'Erection', 5, 200), line('t1', 'Testing', 1, 50), heading, unpriced]), { value: 12050, other: 50, unpriced: 1 });
+  assert.deepEqual(boqWorth([]), { value: 0, other: 0, unpriced: 0 });
 });
 
 test('supply without an order is all still to do; without a BOQ there is nothing to measure', () => {

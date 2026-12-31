@@ -10,6 +10,7 @@
 
 import type { MeasurementEntryLike } from '../civil-execution.ts';
 import { buildCivilBoqLines, buildCivilHeadline, civilSubItemLinks, type ExecutionHubScope } from '../project-management-civil-progress.ts';
+import { summariseBoq } from '../project-management-boq-dashboard.ts';
 import { buildDprBreakdown, type DprSubItem } from '../project-management-dpr-breakdown.ts';
 import { buildDprPlan, dprCalendar, dprUnitDecimals, sanitizeDprSettings } from '../project-management-dpr-plan.ts';
 import type { DprEntry, DprTarget } from '../project-management-dpr.ts';
@@ -85,6 +86,21 @@ export function executionStatus(scope: ExecutionHubScope, registers: ExecutionRe
     // Without a projection there is nothing to be ahead of or behind.
     aheadPoints: headline.plannedToDateValue > 0 ? headline.gapPoints : null,
   });
+}
+
+/** The whole BOQ in rupees: the project's contract value (the user's rule, 2026-12-30). */
+export interface BoqWorth {
+  value: number;
+  /** The part of it on lines that are of none of the three scopes. */
+  other: number;
+  /** Lines with no price at all: they are not in `value`. */
+  unpriced: number;
+}
+
+/** Added up as the BOQ page adds up its own "Contract value". */
+export function boqWorth(boqItems: readonly Record<string, unknown>[]): BoqWorth {
+  const { summary } = summariseBoq(boqItems.map((item) => ({ id: String(item.id ?? ''), item })));
+  return { value: money(summary.contractValue), other: money(summary.byScope.other.value), unpriced: summary.unpriced };
 }
 
 export interface ScopesTotal {

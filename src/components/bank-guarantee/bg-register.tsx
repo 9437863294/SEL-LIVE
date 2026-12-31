@@ -47,6 +47,12 @@ import {
   type BankGuarantee,
 } from "@/lib/bank-guarantee";
 
+import {
+  BG_NEEDS,
+  bgHasNeed,
+  isBGNeed,
+} from "@/lib/bank-guarantee-dashboard";
+
 const NAMES = [BG_COLLECTIONS.guarantees, BG_COLLECTIONS.requests];
 const time = (value: unknown) => toBgDate(value)?.getTime() || 0;
 const LINK = "font-medium text-indigo-700 hover:underline";
@@ -55,10 +61,21 @@ const unique = (values: Array<string | undefined>) =>
     .sort()
     .map((value) => ({ value, label: value }));
 
+/** What the register opens on when the dashboard sends somebody here. */
+export interface BGRegisterStart {
+  tab?: string;
+  show?: string;
+  bank?: string;
+  project?: string;
+  beneficiary?: string;
+  purpose?: string;
+}
 export default function BGRegister({
   mode = "register",
+  start = {},
 }: {
   mode?: "register" | "approvals";
+  start?: BGRegisterStart;
 }) {
   const { may, mayAddDirect, settings, waiting } = useBG();
   const approvalOf = useBGApproval();
@@ -69,12 +86,18 @@ export default function BGRegister({
     NAMES,
     !waiting && mayView,
   );
-  const [tab, setTab] = useState("guarantees");
+  const [tab, setTab] = useState(
+    start.tab === "requests" ? "requests" : "guarantees",
+  );
   const [search, setSearch] = useState("");
-  const [bank, setBank] = useState("");
-  const [project, setProject] = useState("");
+  const [bank, setBank] = useState(start.bank ?? "");
+  const [project, setProject] = useState(start.project ?? "");
+  const [beneficiary, setBeneficiary] = useState(start.beneficiary ?? "");
+  const [purpose, setPurpose] = useState(start.purpose ?? "");
   // Null until somebody chooses: the register then opens as Data Control says.
-  const [chosenState, setState] = useState<string | null>(null);
+  const [chosenState, setState] = useState<string | null>(
+    isBGNeed(start.show) ? start.show : null,
+  );
 
   const guarantees = useMemo(
     () =>
@@ -123,7 +146,14 @@ export default function BGRegister({
     (bg) =>
       (!bank || bg.bankName === bank) &&
       (!project || bg.projectName === project) &&
-      (!state || (state === "LIVE" ? !isClosedBg(bg) : bg.status === state)) &&
+      (!beneficiary || bg.beneficiaryName === beneficiary) &&
+      (!purpose || bg.purpose === purpose) &&
+      (!state ||
+        (state === "LIVE"
+          ? !isClosedBg(bg)
+          : isBGNeed(state)
+            ? bgHasNeed(bg, state)
+            : bg.status === state)) &&
       holds([
         bg.bankBgNumber,
         bg.internalReferenceNumber,
@@ -140,6 +170,8 @@ export default function BGRegister({
     (request) =>
       (!bank || request.preferredBankName === bank) &&
       (!project || request.projectName === project) &&
+      (!beneficiary || request.beneficiaryName === beneficiary) &&
+      (!purpose || request.purpose === purpose) &&
       (!state || request.status === state) &&
       holds([
         request.referenceNumber,
@@ -368,11 +400,16 @@ export default function BGRegister({
         onChange: setSearch,
         placeholder: "Search number, party, project…",
       }}
-      activeCount={[bank, project, chosenState].filter(Boolean).length}
+      activeCount={
+        [bank, project, beneficiary, purpose, chosenState].filter(Boolean)
+          .length
+      }
       onClear={() => {
         setSearch("");
         setBank("");
         setProject("");
+        setBeneficiary("");
+        setPurpose("");
         setState(null);
       }}
     >
@@ -398,6 +435,28 @@ export default function BGRegister({
           ),
         )}
       />
+      <SearchSelect
+        aria-label="Beneficiary"
+        value={beneficiary}
+        onChange={setBeneficiary}
+        emptyLabel="All beneficiaries"
+        options={unique(
+          (showing === "requests" ? requests : guarantees).map(
+            (row) => row.beneficiaryName,
+          ),
+        )}
+      />
+      <SearchSelect
+        aria-label="Purpose"
+        value={purpose}
+        onChange={setPurpose}
+        emptyLabel="All purposes"
+        options={unique(
+          (showing === "requests" ? requests : guarantees).map(
+            (row) => row.purpose,
+          ),
+        ).map(({ value }) => ({ value, label: bgLabel(value) }))}
+      />
       {!approvals && (
         <SearchSelect
           aria-label="Status"
@@ -413,6 +472,12 @@ export default function BGRegister({
                 (row) => row.status,
               ),
             ).map(({ value }) => ({ value, label: bgLabel(value) })),
+            ...(showing === "guarantees"
+              ? Object.entries(BG_NEEDS)
+                  // "Extension due" is a status of its own already.
+                  .filter(([key]) => key !== "due" || state === "due")
+                  .map(([value, label]) => ({ value, label }))
+              : []),
           ]}
         />
       )}

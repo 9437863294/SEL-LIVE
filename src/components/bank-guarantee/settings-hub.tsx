@@ -62,7 +62,7 @@ const GROUPS: Array<{ title: string; items: Item[] }> = [
       {
         section: "field-control",
         title: "Field Control",
-        about: "Show, require or rename fields, and choose register columns",
+        about: "Fields, register columns, and what the dashboard shows",
         icon: SlidersHorizontal,
       },
       {

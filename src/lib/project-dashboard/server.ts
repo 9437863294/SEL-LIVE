@@ -42,7 +42,7 @@ import {
 } from './figures';
 import { divisionOf, type ProjectRef } from './links';
 import { headsOfAccount, projectReader, type ProjectQueries } from './project-reader';
-import { executionStatus, supplyStatus, type ScopeStatus } from './scopes';
+import { boqWorth, executionStatus, supplyStatus, type ScopeStatus } from './scopes';
 
 export const PROJECT_DASHBOARD = 'Project Dashboard';
 const PM = 'Project Management';
@@ -167,7 +167,10 @@ const LANES = [['supply', 'Supply'], ['civil', 'Civil'], ['erection', 'Erection'
 async function scopes(asked: Asked): Promise<DashboardSections['scopes']> {
   const open = LANES.filter(([, name]) => asked.viewer.can('View', `${PM}.${name}`, asked.project.id));
   const closed = LANES.filter((lane) => !open.includes(lane)).map(([, name]) => name);
-  if (!open.length) return { scopes: [], closed };
+  // Whoever may see all three scopes sees what they add up to; anybody else needs the BOQ itself.
+  const seesBoq = !closed.length || asked.viewer.can('View', `${PM}.BOQ`, asked.project.id);
+  const shut = { state: 'closed', needs: `${PM} › BOQ` } as const;
+  if (!open.length && !seesBoq) return { scopes: [], closed, boq: shut };
   const isOpen = (key: string) => open.some(([lane]) => lane === key);
   const boqItems = await under<Record<string, unknown> & { id: string }>(asked, 'boqItems');
   const execution = async (): Promise<ScopeStatus[]> => {
@@ -180,7 +183,7 @@ async function scopes(asked: Asked): Promise<DashboardSections['scopes']> {
     return [...(isOpen('civil') ? [executionStatus('Civil', registers, asked.today)] : []), ...(isOpen('erection') ? [executionStatus('Erection', registers, asked.today)] : [])];
   };
   const [supply, others] = await Promise.all([isOpen('supply') ? supplyRegisters(asked, boqItems).then((registers) => [supplyStatus({ ...registers, boqItems })]) : [], execution()]);
-  return { scopes: [...supply, ...others], closed };
+  return { scopes: [...supply, ...others], closed, boq: seesBoq ? { state: 'shown', figures: boqWorth(boqItems), leftOut: 0 } : shut };
 }
 
 /** Bill Tracking's own dashboard, asked for this project alone. */
