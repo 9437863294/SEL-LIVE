@@ -79,7 +79,7 @@
     "typecheck:bank-guarantee": "tsc -p tsconfig.bank-guarantee.json",
     "test:fixed-deposit": "node --experimental-strip-types --test tests/fixed-deposit-settings.test.mjs tests/fixed-deposit-flow.test.mjs && node --experimental-strip-types --import ./tests/helpers/server-module-hooks.mjs --test tests/fixed-deposit-daily.test.mjs",
     "typecheck:fixed-deposit": "tsc -p tsconfig.fixed-deposit.json",
-    "test:project-dashboard": "node --no-warnings --experimental-transform-types --import ./tests/helpers/bill-tracking-hooks.mjs --test tests/project-dashboard.test.mjs tests/project-dashboard-flow.test.mjs",
+    "test:project-dashboard": "node --no-warnings --experimental-transform-types --import ./tests/helpers/bill-tracking-hooks.mjs --test tests/project-dashboard.test.mjs tests/project-dashboard-flow.test.mjs tests/project-dashboard-report.test.mjs",
     "typecheck:project-dashboard": "tsc -p tsconfig.project-dashboard.json",
     "typecheck:navigation": "tsc -p tsconfig.navigation.json",
     "theme:dark-compat": "node scripts/generate-dark-compat.mjs",

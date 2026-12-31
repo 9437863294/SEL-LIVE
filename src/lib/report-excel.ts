@@ -23,6 +23,11 @@ export interface ExcelSheet {
   name: string;
   columns: ExcelColumn[];
   rows: Array<Record<string, unknown>>;
+  /**
+   * The number format of one cell, by the index of its row, for a column that holds amounts, dates
+   * and percentages together. Where it returns nothing the column's own `numFmt` stands.
+   */
+  cellFormat?: (rowIndex: number, key: string) => string | undefined;
 }
 
 function styleSheet(sheet: {
@@ -90,10 +95,17 @@ export async function buildWorkbookBuffer(sheets: ExcelSheet[]) {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'SEL Live';
   workbook.created = new Date();
-  sheets.forEach(({ name, columns, rows }) => {
+  sheets.forEach(({ name, columns, rows, cellFormat }) => {
     const sheet = workbook.addWorksheet(name);
     sheet.columns = columns.map(({ numFmt, ...column }) => (numFmt ? { ...column, style: { numFmt } } : column));
-    rows.forEach((row) => sheet.addRow(row));
+    rows.forEach((row, index) => {
+      const added = sheet.addRow(row);
+      if (!cellFormat) return;
+      for (const { key } of columns) {
+        const numFmt = cellFormat(index, key);
+        if (numFmt) added.getCell(key).numFmt = numFmt;
+      }
+    });
     if (rows.length) styleSheet(sheet as Parameters<typeof styleSheet>[0]);
   });
   return workbook.xlsx.writeBuffer();

@@ -521,7 +521,7 @@ export const APP_GUIDE: readonly GuideModule[] = [
   ]),
 
   guide('Project Dashboard', '/project-dashboard', 'One project on one page, read from every module.', [
-    ['', 'Project Dashboard', 'What a project has billed, received and spent; how far Supply, Civil and Erection have come; its bank guarantees, insurance, licences, vehicles, employees and orders. Pick the project on the page.'],
+    ['', 'Project Dashboard', 'What a project has billed, received and spent; how far Supply, Civil and Erection have come; its bank guarantees, insurance, licences, vehicles, employees and orders. Pick the project on the page, and use Export for an Excel file or a PDF.'],
   ]),
 
   guide('Project Management', '/project-management', 'Projects from engineering and supply through civil and erection to billing. Pick a project first.', [

@@ -25,11 +25,12 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { attentionLines, dayText, moneyMonths, pmLink, type BillPages } from '@/lib/project-dashboard/attention';
-import { SECTION_NAMES, SOON_DAYS, foldLines, shown, type DashboardSections, type ProjectChoice, type SectionName } from '@/lib/project-dashboard/figures';
+import { SECTION_NAMES, SECTION_TITLE, SOON_DAYS, contractWorth, foldLines, shown, type DashboardSections, type ProjectChoice } from '@/lib/project-dashboard/figures';
 import { scopesTotal } from '@/lib/project-dashboard/scopes';
 import { cn } from '@/lib/utils';
 
 import { useProjectChoices, useProjectSections, type Loaded, type Sections } from './api';
+import { ExportMenu } from './export-menu';
 import { Panels } from './panels';
 import { Closed, Nothing, ScopeCard } from './parts';
 
@@ -63,14 +64,10 @@ const DOT = { plain: '#64748b', in: '#1baf7a', out: '#eb6834', bill: '#2a78d6', 
 
 function Headline({ sections }: { sections: Sections }) {
   const { overview, billing, spend, scopes } = sections;
-  const contract = shown(overview.data?.contract);
   const bills = shown(billing.data?.billing);
   const spending = shown(spend.data?.spend);
   const boq = shown(scopes.data?.boq);
-  /** The contract value is the sum of the BOQ; what was typed on the project stands in where the BOQ has none. */
-  const isFromBoq = boq !== null && boq.value > 0;
-  const hasNoBoqValue = boq !== null && !isFromBoq;
-  const typedValue = hasNoBoqValue ? contract?.value || null : null;
+  const contract = contractWorth(scopes.data, overview.data);
   const work = scopes.data?.scopes.length ? scopesTotal(scopes.data.scopes) : null;
   /** Requisitions of the project this person may not see: the spending is then a part of it, and says so. */
   const spentLeftOut = spend.data?.spend.state === 'shown' ? spend.data.spend.leftOut : 0;
@@ -86,11 +83,12 @@ function Headline({ sections }: { sections: Sections }) {
       <DprStat
         accent={DOT.plain}
         label="Contract value"
-        value={say(hasNoBoqValue ? overview : scopes, isFromBoq ? boq.value : typedValue, closed(scopes.data?.boq, 'Not open to you', 'No priced BOQ'))}
+        // Only a BOQ known to have no value waits for what was typed on the project.
+        value={say(boq && contract.source !== 'boq' ? overview : scopes, contract.value, closed(scopes.data?.boq, 'Not open to you', 'No priced BOQ'))}
         detail={
-          isFromBoq
-            ? boq.unpriced > 0 ? <span className="text-amber-700">Without {many(boq.unpriced, 'unpriced BOQ line')}</span> : boq.other > 0 ? <>With <Amount value={boq.other} compact /> in other scopes</> : 'Supply, Civil and Erection'
-            : typedValue !== null ? 'As entered on the project' : undefined
+          contract.source === 'boq'
+            ? contract.unpriced > 0 ? <span className="text-amber-700">Without {many(contract.unpriced, 'unpriced BOQ line')}</span> : contract.other > 0 ? <>With <Amount value={contract.other} compact /> in other scopes</> : 'Supply, Civil and Erection'
+            : contract.source === 'typed' ? 'As entered on the project' : undefined
         }
       />
       <DprStat accent={DOT.bill} label="Billed, with GST" value={say(billing, bills?.billed, 'Not open to you')} detail={bills ? <><Amount value={bills.taxable} compact /> before GST</> : undefined} />
@@ -258,11 +256,6 @@ function headerMeta(overview: DashboardSections['overview'] | null): HeaderMeta[
   return facts.filter((fact): fact is HeaderMeta => fact !== null);
 }
 
-/** The sections in words, for saying which could not be read. */
-const SECTION_TITLE: Record<SectionName, string> = {
-  overview: 'Project facts', scopes: 'Work status', billing: 'Billing', spend: 'Spending', orders: 'Orders', guarantees: 'Bank guarantees', insurance: 'Insurance', vehicles: 'Vehicles', people: 'People',
-};
-
 const optionsOf = (choices: readonly ProjectChoice[]) => {
   const ended = choices.some((choice) => !choice.active);
   return choices.map((choice) => ({ value: choice.id, label: choice.name, hint: choice.code ?? undefined, group: ended ? (choice.active ? 'Running' : 'Closed or inactive') : undefined }));
@@ -283,7 +276,7 @@ export default function ProjectDashboard() {
 
   const offered = (id: string | null) => (id ? choices.data?.find((choice) => choice.id === id) ?? null : null);
   const chosen = offered(asked) ?? (asked ? null : offered(last) ?? (choices.data?.length === 1 ? choices.data[0]! : null));
-  const { sections, busy, reload } = useProjectSections(chosen?.id ?? null);
+  const { sections, busy, readAt, reload } = useProjectSections(chosen?.id ?? null);
 
   const choose = (id: string | null) => {
     if (!id) return;
@@ -324,9 +317,12 @@ export default function ProjectDashboard() {
               <SearchSelect id="project-dashboard-project" options={options} value={chosen?.id ?? null} onChange={choose} placeholder={choices.loading ? 'Loading projects…' : 'Choose a project'} emptyText="No project matches." disabled={!options.length} />
             </div>
             {chosen ? (
-              <Button type="button" variant="outline" size="icon" onClick={reload} disabled={busy} aria-label="Refresh the figures" title="Refresh the figures">
-                <RefreshCw className={cn('h-4 w-4', busy && 'animate-spin')} aria-hidden="true" />
-              </Button>
+              <>
+                <ExportMenu sections={sections} project={chosen} readAt={readAt} busy={busy} />
+                <Button type="button" variant="outline" size="icon" onClick={reload} disabled={busy} aria-label="Refresh the figures" title="Refresh the figures">
+                  <RefreshCw className={cn('h-4 w-4', busy && 'animate-spin')} aria-hidden="true" />
+                </Button>
+              </>
             ) : null}
           </>
         }

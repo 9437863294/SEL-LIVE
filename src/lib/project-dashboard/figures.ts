@@ -435,6 +435,11 @@ export interface DashboardSections {
 export type SectionName = keyof DashboardSections;
 export const SECTION_NAMES: readonly SectionName[] = ['overview', 'scopes', 'billing', 'spend', 'orders', 'guarantees', 'insurance', 'vehicles', 'people'];
 
+/** The sections in words, for saying which could not be read. */
+export const SECTION_TITLE: Record<SectionName, string> = {
+  overview: 'Project facts', scopes: 'Work status', billing: 'Billing', spend: 'Spending', orders: 'Orders', guarantees: 'Bank guarantees', insurance: 'Insurance', vehicles: 'Vehicles', people: 'People',
+};
+
 export interface ProjectChoice {
   id: string;
   name: string;
@@ -444,3 +449,22 @@ export interface ProjectChoice {
 
 /** A part's figures, when they are shown. */
 export const shown = <T>(part: Part<T> | undefined): T | null => (part?.state === 'shown' ? part.figures : null);
+
+export interface ContractWorth {
+  value: number | null;
+  /** Where it is from: the sum of the BOQ, or the amount typed on the project. Null when neither is known. */
+  source: 'boq' | 'typed' | null;
+  other: number;
+  unpriced: number;
+}
+
+/**
+ * The contract value is the sum of the whole BOQ (the user's rule, 2026-12-30). What was typed on the
+ * project stands in only where the BOQ is known to have no value, and never where it is closed.
+ */
+export function contractWorth(scopes: ScopesSection | null, overview: OverviewSection | null): ContractWorth {
+  const boq = shown(scopes?.boq);
+  if (boq && boq.value > 0) return { value: boq.value, source: 'boq', other: boq.other, unpriced: boq.unpriced };
+  const typed = boq ? shown(overview?.contract)?.value || null : null;
+  return { value: typed, source: typed === null ? null : 'typed', other: 0, unpriced: 0 };
+}

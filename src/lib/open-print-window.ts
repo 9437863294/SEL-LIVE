@@ -10,13 +10,18 @@ import { buildPrintDocument, type PrintReport } from './print-table-report';
  * caller is expected to say so rather than leave the button looking broken.
  */
 export function openPrintWindow(report: PrintReport): boolean {
+  return openPrintHtml(buildPrintDocument(report));
+}
+
+/** The same for a document that is already built: a whole HTML page, with its own styles. */
+export function openPrintHtml(html: string): boolean {
   if (typeof window === 'undefined') return false;
 
   const win = window.open('', '_blank', 'width=1100,height=800');
   if (!win) return false;
 
   win.document.open();
-  win.document.write(buildPrintDocument(report));
+  win.document.write(html);
   win.document.close();
 
   /*

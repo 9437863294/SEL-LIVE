@@ -49,14 +49,14 @@ export function useProjectChoices(): Loaded<ProjectChoice[]> & { refused: boolea
   return { data: state.data, error: state.error, refused: state.refused, loading: state.key !== key || !key, reload };
 }
 
-type Answers = { [Name in SectionName]?: { turn: number; data: DashboardSections[Name] | null; error: string | null } };
+type Answers = { [Name in SectionName]?: { turn: number; data: DashboardSections[Name] | null; error: string | null; /** When `data` was read. */ at: number | null } };
 export type Sections = { [Name in SectionName]: Loaded<DashboardSections[Name]> };
 
 /**
  * Every section of one project, asked for side by side: each shows as soon as it is there, and one
  * that fails takes nothing else with it. The figures on screen stay while they are read again.
  */
-export function useProjectSections(projectId: string | null): { sections: Sections; busy: boolean; reload: () => void } {
+export function useProjectSections(projectId: string | null): { sections: Sections; busy: boolean; /** When the oldest of the figures on screen was read. */ readAt: number | null; reload: () => void } {
   const { user } = useAuth();
   const userId = user?.id;
   const [turn, setTurn] = useState(0);
@@ -71,7 +71,7 @@ export function useProjectSections(projectId: string | null): { sections: Sectio
       setState((held) => {
         // Another project's figures never show while this one's are on their way.
         const answers = held.key === key ? held.answers : {};
-        return { key, answers: { ...answers, [name]: { turn, data: data ?? answers[name]?.data ?? null, error } } };
+        return { key, answers: { ...answers, [name]: { turn, data: data ?? answers[name]?.data ?? null, error, at: data ? Date.now() : answers[name]?.at ?? null } } };
       });
     };
     for (const name of SECTION_NAMES) {
@@ -85,5 +85,6 @@ export function useProjectSections(projectId: string | null): { sections: Sectio
   const sections = Object.fromEntries(
     SECTION_NAMES.map((name) => [name, { data: answers[name]?.data ?? null, error: answers[name]?.error ?? null, loading: !answers[name] }]),
   ) as unknown as Sections;
-  return { sections, busy: key !== '' && SECTION_NAMES.some((name) => answers[name]?.turn !== turn), reload };
+  const times = SECTION_NAMES.flatMap((name) => answers[name]?.at ?? []);
+  return { sections, readAt: times.length ? Math.min(...times) : null, busy: key !== '' && SECTION_NAMES.some((name) => answers[name]?.turn !== turn), reload };
 }
