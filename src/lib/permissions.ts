@@ -773,9 +773,12 @@ export const permissionModules = {
   },
   // /project-dashboard: one project read from every module (src/lib/project-dashboard). "View Module"
   // opens the page, app-wide or for one project; each section then answers to its own module's right.
-  // Nobody holds it until it is ticked.
+  // Nobody holds it until it is ticked. "ROI" is the return after the interest on the bank's
+  // Cash Credit money, with those accounts' names and rates; "Settings" is how it is worked out.
   "Project Dashboard": {
     "View Module": [],
+    ROI: ["View"],
+    Settings: ["View", "Edit"],
   },
   "Project Management": {
     "View Module": [],

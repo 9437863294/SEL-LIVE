@@ -12,7 +12,8 @@ const NO_STORE = { 'Cache-Control': 'private, no-store' };
 /**
  * `GET /api/project-dashboard/projects`: the projects this person may open.
  * `GET /api/project-dashboard/{section}?project={id}`: one section of one project's dashboard
- * (`SECTION_NAMES` in src/lib/project-dashboard/figures.ts). Reads only, and honours Switch User.
+ * (`SECTION_NAMES` in src/lib/project-dashboard/figures.ts), `roi` among them. Reads only, and honours
+ * Switch User. The ROI settings have a route of their own beside this one.
  */
 export async function GET(request: Request, segment: { params: Promise<{ section: string }> }) {
   try {

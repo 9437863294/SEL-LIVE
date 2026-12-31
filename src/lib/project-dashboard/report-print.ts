@@ -196,7 +196,7 @@ export function printedReport(report: ProjectReport, taken: PrintedBy): string {
   const held = report.moreMoney.filter((figure) => /retention|certification|not raised/i.test(figure.label) && figure.value);
   const notes = [
     ...report.missing,
-    'Spent is what Daily Requisition has paid on this project. Work is in rupees of the BOQ: Supply is done when it is received at site, Civil and Erection as recorded in Daily Progress or certified in a JMC, whichever is more.',
+    `Spent is what Daily Requisition has paid on this project.${report.roiNote ? ` ${report.roiNote}` : ''} Work is in rupees of the BOQ: Supply is done when it is received at site, Civil and Erection as recorded in Daily Progress or certified in a JMC, whichever is more.`,
   ];
   return `<!doctype html>
 <html lang="en">

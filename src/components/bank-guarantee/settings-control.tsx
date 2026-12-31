@@ -307,7 +307,7 @@ function Picker<T extends string>({
 }
 
 /** The columns of a register, or the parts of a dashboard: which, in what order, under what name. */
-function ListEditor<L extends string>({
+export function ListEditor<L extends string>({
   lists,
   columns: chosen,
   onChange,

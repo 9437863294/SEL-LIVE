@@ -515,7 +515,9 @@ export const APP_GUIDE: readonly GuideModule[] = [
   ]),
 
   guide('Project Dashboard', '/project-dashboard', 'One project on one page, read from every module.', [
-    ['', 'Project Dashboard', 'What a project has billed, received and spent; how far Supply, Civil and Erection have come; its bank guarantees, insurance, licences, vehicles, employees and orders. Pick the project on the page, and use Export for an Excel file or a PDF.'],
+    ['', 'Project Dashboard', 'What a project has billed, received and spent, and its ROI; how far Supply, Civil and Erection have come; its bank guarantees, insurance, licences, vehicles, employees and orders. Pick the project on the page, and use Export for an Excel file or a PDF.'],
+    ['/roi', 'ROI', 'Return on investment of a project, month by month, after the interest on what was paid for it from Cash Credit (CC) accounts. Also works out the interest if more is spent from CC.', 'ROI', REPORT],
+    ['/settings', 'Settings', 'How ROI is worked out, for every project or one: the interest rate and how it is counted, which CC accounts, payments and receipts count, and the fields the ROI page shows.', 'Settings:View|Settings:Edit', SETUP],
   ]),
 
   guide('Project Management', '/project-management', 'Projects from engineering and supply through civil and erection to billing. Pick a project first.', [

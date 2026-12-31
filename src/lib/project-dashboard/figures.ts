@@ -7,6 +7,9 @@
  */
 
 import type { DataRow, DataValue } from '../app-data/types.ts';
+import type { PaidRequisition } from './roi-payments.ts';
+import type { RoiRules } from './roi.ts';
+import type { RoiFigures } from './roi-settings.ts';
 import type { BoqWorth, ScopeStatus } from './scopes.ts';
 
 /** "Soon", everywhere on this page: what falls due within these days. */
@@ -70,6 +73,12 @@ export interface SpendFigures {
   months: { month: string; paid: number }[];
 }
 
+const isLive = (row: DataRow): boolean => word(row.values.status) !== 'Cancelled';
+const isPaid = (row: DataRow): boolean => no(row.values.paid) > 0;
+/** The requisitions `paid` below is the sum of, for ROI to find the bank account each was paid from. */
+export const paidRequisitions = (requisitions: readonly DataRow[]): PaidRequisition[] =>
+  requisitions.filter((row) => isLive(row) && isPaid(row)).map((row) => ({ id: row.id, receptionNo: word(row.values.reception_no), paid: no(row.values.paid), date: (word(row.values.paid_on) || word(row.values.date)).slice(0, 10) }));
+
 /**
  * What was paid for the project and what is still to be paid, from Daily Requisition alone (the user's
  * choice, 2026-12-29). A cancelled requisition is in neither, as in that module's reports, so the two
@@ -77,9 +86,9 @@ export interface SpendFigures {
  */
 export function spendFigures(requisitions: readonly DataRow[], heads: ReadonlyMap<string, string>, today: string): SpendFigures {
   const rows = requisitions
-    .filter((row) => word(row.values.status) !== 'Cancelled')
+    .filter(isLive)
     .map((row): DataRow => ({ ...row, values: { ...row.values, head: heads.get(word(row.values.expense_no)) ?? '' } }));
-  const paid = rows.filter((row) => no(row.values.paid) > 0);
+  const paid = rows.filter(isPaid);
   const waiting = rows.filter((row) => no(row.values.balance) > 0);
   const months = new Map<string, number>();
   for (const row of paid) {
@@ -390,6 +399,11 @@ export interface SpendSection {
   site: Part<SiteAccountFigures | null>;
 }
 
+export interface RoiSection {
+  /** Null, with `leftOut` saying how many, where some requisitions are not open to this person: a part of the spending would show a better return than there is. */
+  roi: Part<RoiFigures | null>;
+}
+
 export interface OrdersSection {
   orders: Part<OrderFigures>;
   workOrders: Part<WorkOrderFigures>;
@@ -425,6 +439,7 @@ export interface DashboardSections {
   scopes: ScopesSection;
   billing: BillingSection;
   spend: SpendSection;
+  roi: RoiSection;
   orders: OrdersSection;
   guarantees: GuaranteesSection;
   insurance: InsuranceSection;
@@ -433,11 +448,11 @@ export interface DashboardSections {
 }
 
 export type SectionName = keyof DashboardSections;
-export const SECTION_NAMES: readonly SectionName[] = ['overview', 'scopes', 'billing', 'spend', 'orders', 'guarantees', 'insurance', 'vehicles', 'people'];
+export const SECTION_NAMES: readonly SectionName[] = ['overview', 'scopes', 'billing', 'spend', 'roi', 'orders', 'guarantees', 'insurance', 'vehicles', 'people'];
 
 /** The sections in words, for saying which could not be read. */
 export const SECTION_TITLE: Record<SectionName, string> = {
-  overview: 'Project facts', scopes: 'Work status', billing: 'Billing', spend: 'Spending', orders: 'Orders', guarantees: 'Bank guarantees', insurance: 'Insurance', vehicles: 'Vehicles', people: 'People',
+  overview: 'Project facts', scopes: 'Work status', billing: 'Billing', spend: 'Spending', roi: 'ROI', orders: 'Orders', guarantees: 'Bank guarantees', insurance: 'Insurance', vehicles: 'Vehicles', people: 'People',
 };
 
 export interface ProjectChoice {
@@ -449,6 +464,43 @@ export interface ProjectChoice {
 
 /** A part's figures, when they are shown. */
 export const shown = <T>(part: Part<T> | undefined): T | null => (part?.state === 'shown' ? part.figures : null);
+
+export interface ProjectReturn {
+  /** Received less spent, and less the interest where it is counted. */
+  net: number;
+  /** `net` as a percentage of what the settings measure it against. Null while that is nought: there is nothing to measure it against. */
+  roiPct: number | null;
+  against: RoiRules['against'];
+  /** The interest taken off. Null where it is not. */
+  interest: number | null;
+  /** Interest may be due and is not in the figure: ROI is not open to this person, could not be read, or is set to show before interest here. */
+  isBeforeInterest: boolean;
+  /** Some of the money was at an account with no rate on record, so the interest is less than it should be. */
+  isShort: boolean;
+}
+
+/**
+ * The return so far: what has been received from the client, net of what the client deducted, against
+ * what has been spent (the user's rule, 2026-12-31), less the interest on the bank's Cash Credit money
+ * in it as the ROI page works it out. Null unless both sides are known in full, because a part of the
+ * spending would show a better return than there is.
+ */
+export function projectReturn(billing: BillingSection | null | undefined, spend: SpendSection | null | undefined, roi: RoiSection | null | undefined): ProjectReturn | null {
+  const bills = shown(billing?.billing);
+  const spending = shown(spend?.spend);
+  if (!bills || !spending || (spend?.spend.state === 'shown' && spend.spend.leftOut > 0)) return null;
+  const its = shown(roi?.roi);
+  if (its?.onDashboard && its.statement.isCharged) {
+    const { after, roiAfter, interest, unrated } = its.statement;
+    return { net: after, roiPct: roiAfter, against: its.rules.against, interest, isBeforeInterest: false, isShort: unrated.length > 0 };
+  }
+  const net = Math.round((bills.received - spending.paid) * 100) / 100;
+  const against = its?.rules.against ?? 'spent';
+  return { net, roiPct: its ? its.statement.roiBefore : spending.paid > 0 ? Math.round((net / spending.paid) * 1000) / 10 : null, against, interest: null, isBeforeInterest: !its || its.statement.isCharged, isShort: false };
+}
+
+/** What a missing percentage says in its place. */
+export const noReturnText = (against: RoiRules['against']): string => (against === 'invested' ? 'No CC money used yet' : 'Nothing spent yet');
 
 export interface ContractWorth {
   value: number | null;

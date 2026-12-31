@@ -49,7 +49,7 @@ export function attentionLines(sections: Partial<DashboardSections>, opens: Bill
     const figures = shown(part);
     if (figures !== null) say(figures);
   };
-  const { overview, scopes, billing, spend, orders, guarantees, insurance, vehicles } = sections;
+  const { overview, scopes, billing, spend, roi, orders, guarantees, insurance, vehicles } = sections;
   const pm = (path: string) => pmLink(overview?.mappingId, path);
   const project = overview?.project.id;
   const bills = (path: string, isOpen = opens.bills) => (project && isOpen ? `/bill-tracking/${path}${path.includes('?') ? '&' : '?'}project=${encodeURIComponent(project)}` : undefined);
@@ -83,6 +83,10 @@ export function attentionLines(sections: Partial<DashboardSections>, opens: Bill
     // The insurance is told apart above, so it is not counted again here.
     const others = Math.max(0, figures.expired + figures.missing - uninsured);
     add(others > 0, 'papers', 'warning', `${many(others, 'vehicle paper')} expired or missing`, 'PUC, fitness, road tax or permit.', '/vehicle-management/renewals');
+  });
+  of(roi?.roi, (figures) => {
+    const names = figures?.statement.isCharged ? figures.statement.unrated : [];
+    add(names.length > 0, 'cc-rate', 'warning', `No interest rate for ${names.join(', ')}`, 'The CC money in this project bears less interest in the ROI than it should. Record the rate in Bank Balance.', '/bank-balance/interest-rate');
   });
   of(overview?.controls, (figures) => {
     const late = figures.kinds.filter((kind) => kind.overdue > 0);

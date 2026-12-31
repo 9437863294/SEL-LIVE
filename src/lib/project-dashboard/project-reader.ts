@@ -29,7 +29,7 @@ const withFields = (fields: readonly string[], ...more: string[]): string[] => [
 const onceEach = (docs: readonly RawDoc[]): RawDoc[] => [...new Map(docs.map((doc) => [doc.path, doc])).values()];
 
 /** The rows whose `field` is one of any number of values. */
-async function askIn(ask: ProjectQueries, collection: string, fields: readonly string[], field: string, values: readonly string[]): Promise<RawDoc[]> {
+export async function askIn(ask: ProjectQueries, collection: string, fields: readonly string[], field: string, values: readonly string[]): Promise<RawDoc[]> {
   const parts: string[][] = [];
   for (let start = 0; start < values.length; start += IN_MAX) parts.push(values.slice(start, start + IN_MAX));
   return (await Promise.all(parts.map((part) => ask.where(collection, fields, field, 'in', part)))).flat();

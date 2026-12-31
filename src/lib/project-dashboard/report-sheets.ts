@@ -51,6 +51,7 @@ export function reportSheets(report: ProjectReport, taken: { on: string; by: str
     if (without) say(title, WITHOUT[without], '', without === 'closed' ? `It takes ${remark}.` : remark);
     figures.forEach((figure, index) => put(title, index === 0 && remark ? { ...figure, note: [figure.note, remark].filter(Boolean).join('. ') } : figure));
   }
+  if (report.roiNote) say('About this file', 'ROI', '', report.roiNote);
   for (const line of report.missing) say('About this file', 'Please note', '', line);
 
   const sheets: ExcelSheet[] = [

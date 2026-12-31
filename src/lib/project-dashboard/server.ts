@@ -36,15 +36,16 @@ import type { SupplyChainRecords } from '@/lib/project-management-supply-chain-l
 import { SUPPLY_LEDGER_STAGES, supplyStage, type SupplyDoc, type SupplyDocItem } from '@/lib/project-management-supply-ledger';
 import { PO_COLLECTION, type PurchaseOrder } from '@/lib/purchase-orders';
 import {
-  controlFigures, creditFigures, guaranteeFigures, licenceFigures, orderFigures, paperFigures, policyFigures, siteAccountFigures, siteLabourFigures, spendFigures, staffFigures,
+  controlFigures, creditFigures, guaranteeFigures, licenceFigures, orderFigures, paidRequisitions, paperFigures, policyFigures, siteAccountFigures, siteLabourFigures, spendFigures, staffFigures,
   subcontractorBillFigures, tripFigures, vacancyFigures, vehicleFigures, workOrderFigures,
   type BillingFigures, type ContractFacts, type DashboardSections, type Part, type ProjectChoice, type SectionName,
 } from './figures';
 import { divisionOf, type ProjectRef } from './links';
 import { headsOfAccount, projectReader, type ProjectQueries } from './project-reader';
+import { projectRoi } from './roi-server';
+import { PROJECT_DASHBOARD, ROI_RIGHT } from './roi-settings';
 import { boqWorth, executionStatus, supplyStatus, type ScopeStatus } from './scopes';
 
-export const PROJECT_DASHBOARD = 'Project Dashboard';
 const PM = 'Project Management';
 
 /** "Today" in India, whatever time zone the server runs in. */
@@ -186,18 +187,39 @@ async function scopes(asked: Asked): Promise<DashboardSections['scopes']> {
   return { scopes: [...supply, ...others], closed, boq: seesBoq ? { state: 'shown', figures: boqWorth(boqItems), leftOut: 0 } : shut };
 }
 
-/** Bill Tracking's own dashboard, asked for this project alone. */
-async function billing(asked: Asked): Promise<DashboardSections['billing']> {
+const BILLING_RIGHT = 'Bill Tracking › Dashboard';
+const SPENDING_RIGHT = 'Daily Requisition › Reports';
+
+/** Billing and ROI are asked for at the same moment and read the same bills: the second waits for the first. */
+const billsUnderway = new Map<string, ReturnType<typeof readBilling>>();
+function billingOf(asked: Asked): ReturnType<typeof readBilling> {
+  const key = `${asked.context.organizationId}|${asked.context.userId}|${asked.project.id}`;
+  const underway = billsUnderway.get(key);
+  if (underway) return underway;
+  const reading = readBilling(asked).finally(() => billsUnderway.delete(key));
+  billsUnderway.set(key, reading);
+  return reading;
+}
+
+/** Bill Tracking's own dashboard, asked for this project alone. Null for somebody it is not open to. */
+async function readBilling(asked: Asked) {
   const { context, project, today } = asked;
   const access = resolveBtAccess(context.access, context.projectIds);
-  if (!access.hasModule || !access.can('Dashboard', 'View', project.id)) return { billing: { state: 'closed', needs: 'Bill Tracking › Dashboard' } };
+  if (!access.hasModule || !access.can('Dashboard', 'View', project.id)) return null;
   const can: BtContext['can'] = (resource, action, projectId = project.id) => projectId === project.id && access.can(resource, action, projectId);
   const refuse = (allowed: boolean) => { if (!allowed) throw new AccessDeniedError('This is outside your Bill Tracking access.'); };
   const narrowed: BtContext = {
     ...context, can, today, workflowOnly: false, scope: [project.id], inScope: (projectId) => projectId === project.id,
     scopeFor: (resource, action) => (can(resource, action) ? [project.id] : []), require: (resource, action, projectId) => refuse(can(resource, action, projectId)), requireProject: (projectId) => refuse(projectId === project.id),
   };
-  const [data, config] = await Promise.all([billTrackingDashboard(narrowed, new URLSearchParams({ fy: 'all', project: project.id })), loadConfig(context.organizationId)]);
+  const [data, config] = await Promise.all([billTrackingDashboard(narrowed, new URLSearchParams({ fy: 'all', project: project.id }), { receipts: true }), loadConfig(context.organizationId)]);
+  return { data, config };
+}
+
+async function billing(asked: Asked): Promise<DashboardSections['billing']> {
+  const found = await billingOf(asked);
+  if (!found) return { billing: { state: 'closed', needs: BILLING_RIGHT } };
+  const { data, config } = found;
   const figures: BillingFigures = {
     billed: data.kpis.gross, taxable: data.kpis.taxable, received: data.kpis.received, outstanding: data.kpis.outstanding, overdue: data.kpis.overdue, retentionHeld: data.kpis.retentionBalance,
     retentionOverdue: data.retention.overdue, awaitingCertification: data.certification.awaiting, unraised: data.unraised, collectedThisMonth: data.kpis.collectionThisMonth,
@@ -208,11 +230,17 @@ async function billing(asked: Asked): Promise<DashboardSections['billing']> {
   return { billing: { state: 'shown', figures, leftOut: 0 } };
 }
 
-/** What was paid and what waits for payment: Daily Requisition, and nothing beside it. */
-async function requisitionSpend(asked: Asked): Promise<DashboardSections['spend']['spend']> {
+/** The project's requisitions, or null for somebody who may not see them. */
+async function requisitionsOf(asked: Asked) {
   const found = await rowsOf(asked, 'daily_requisitions');
   // Somebody without the register would read a project with no requisitions as "nothing spent".
-  if (!found || (!found.rows.length && !DR_REGISTER.some((page) => asked.viewer.can('View', page)))) return { state: 'closed', needs: 'Daily Requisition › Reports' };
+  return !found || (!found.rows.length && !DR_REGISTER.some((page) => asked.viewer.can('View', page))) ? null : found;
+}
+
+/** What was paid and what waits for payment: Daily Requisition, and nothing beside it. */
+async function requisitionSpend(asked: Asked): Promise<DashboardSections['spend']['spend']> {
+  const found = await requisitionsOf(asked);
+  if (!found) return { state: 'closed', needs: SPENDING_RIGHT };
   const heads = await headsOfAccount(asked.project, asked.ask, found.rows.flatMap((row) => (num(row.values.paid) ? text(row.values.expense_no) ?? [] : [])));
   return { state: 'shown', figures: spendFigures(found.rows, heads, asked.today), leftOut: found.leftOut };
 }
@@ -252,6 +280,16 @@ const SECTIONS: { [Name in SectionName]: (asked: Asked) => Promise<DashboardSect
   scopes,
   billing,
   spend,
+  /** Worked out here, so no bank entry leaves the server. It takes the rights of both sides beside its own. */
+  async roi(asked) {
+    if (!asked.viewer.can('View', ROI_RIGHT, asked.project.id)) return { roi: { state: 'closed', needs: 'Project Dashboard › ROI' } };
+    const [bills, requisitions] = await Promise.all([billingOf(asked), requisitionsOf(asked)]);
+    const needs = [bills ? [] : [BILLING_RIGHT], requisitions ? [] : [SPENDING_RIGHT]].flat();
+    if (!bills || !requisitions) return { roi: { state: 'closed', needs: needs.join(' and ') } };
+    if (requisitions.leftOut) return { roi: { state: 'shown', figures: null, leftOut: requisitions.leftOut } };
+    const { receipts = [], kpis } = bills.data;
+    return { roi: { state: 'shown', figures: await projectRoi(asked, paidRequisitions(requisitions.rows), { rows: receipts, sum: kpis.received }), leftOut: 0 } };
+  },
   async orders(asked) {
     const [orders, workOrders, bills] = await Promise.all([
       part(asked, 'purchase_orders', `${PM} › Purchase Orders`, orderFigures, `${PM}.Purchase Orders`),

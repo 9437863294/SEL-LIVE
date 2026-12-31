@@ -537,7 +537,8 @@ async function loadScopedCollections(context: Pick<BtContext, 'scope' | 'organiz
 
 /* ── dashboard ───────────────────────────────────────────────────────────── */
 
-export async function dashboard(context: BtContext, params: URLSearchParams) {
+/** `receipts` adds every receipt in the figures by its date, which only the Project Dashboard asks for. */
+export async function dashboard(context: BtContext, params: URLSearchParams, more: { receipts?: boolean } = {}) {
   context.require('Dashboard', 'View');
   const permission: [BtResource, string] = ['Dashboard', 'View'];
   const [loaded, recorded, targets, noteBills] = await Promise.all([load(context, params, permission), loadReleases(context, permission, dateParam(params, 'asOf') ?? context.today), loadScopedTargets(context), loadScopedNotes(context)]);
@@ -563,6 +564,7 @@ export async function dashboard(context: BtContext, params: URLSearchParams) {
     unraised: { count: waiting.length, net: sumBy(waiting, (bill) => bill.netReceivable) },
     kpis: dashboardKpis(billed, releases, rc, { position, everyBill: anyYear }),
     monthly: monthlyFlow(billed, months, rc, anyYear),
+    ...(more.receipts ? { receipts: collectionLines(billed).map((line) => ({ id: line.collectionId, date: line.receiptDate ?? '', amount: line.amount })) } : {}),
     projects: groupBills(position, 'project', rc, releases).slice(0, 12),
     clients: groupBills(position, 'client', rc, releases).slice(0, 10),
     billTypes: groupBills(billed, 'category', rc),

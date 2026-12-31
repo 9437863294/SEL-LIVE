@@ -9,30 +9,31 @@
  * link away. Each section is asked for on its own and answers to its own module's rights.
  */
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { FolderKanban, RefreshCw } from 'lucide-react';
+import { FolderKanban, RefreshCw, Settings2, TrendingUp } from 'lucide-react';
 
 import { Amount, BtEmpty, BtError, percentText } from '@/components/bill-tracking/bt-ui';
 import { ChartPanel, ChartSkeleton } from '@/components/bill-tracking/chart-panel';
-import { SearchSelect } from '@/components/driver-management/trips/trip-ui';
 import { DprFindingsList, DprStat, DprStatStrip } from '@/components/project-management/dpr/reports-parts';
+import { InfoTip } from '@/components/shared/info-tip';
 import { PageHeader, SectionHeader, type HeaderMeta } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { attentionLines, dayText, moneyMonths, pmLink, type BillPages } from '@/lib/project-dashboard/attention';
-import { SECTION_NAMES, SECTION_TITLE, SOON_DAYS, contractWorth, foldLines, shown, type DashboardSections, type ProjectChoice } from '@/lib/project-dashboard/figures';
+import { SECTION_NAMES, SECTION_TITLE, SOON_DAYS, contractWorth, foldLines, noReturnText, projectReturn, shown, type DashboardSections } from '@/lib/project-dashboard/figures';
+import { AGAINST_WORDS, ROI_RIGHT, ROI_SETTINGS_RIGHT } from '@/lib/project-dashboard/roi-settings';
 import { scopesTotal } from '@/lib/project-dashboard/scopes';
 import { cn } from '@/lib/utils';
 
-import { useProjectChoices, useProjectSections, type Loaded, type Sections } from './api';
+import { useProjectSections, type Loaded, type Sections } from './api';
 import { ExportMenu } from './export-menu';
 import { Panels } from './panels';
 import { Closed, Nothing, ScopeCard } from './parts';
+import { ProjectPicker, useProjectChoice } from './project-choice';
 
 /* The chart library is most of the page's script, so it comes in its own chunk, behind the figures. */
 const loadCharts = () => import('@/components/bill-tracking/dashboard-charts');
@@ -43,16 +44,6 @@ const MoneyChart = dynamic(() => loadMoneyChart().then((module) => module.MoneyC
 
 /** Bars that fit a chart's height with a name of two lines each. */
 const RANKED = 7;
-const LAST_PROJECT = 'project-dashboard:last';
-
-const readLast = () => {
-  try {
-    return window.localStorage.getItem(LAST_PROJECT);
-  } catch {
-    return null;
-  }
-};
-const never = () => () => undefined;
 
 const count = (value: number) => value.toLocaleString('en-IN');
 const many = (value: number, one: string, more = `${one}s`) => `${count(value)} ${value === 1 ? one : more}`;
@@ -63,7 +54,7 @@ const many = (value: number, one: string, more = `${one}s`) => `${count(value)} 
 const DOT = { plain: '#64748b', in: '#1baf7a', out: '#eb6834', bill: '#2a78d6', bad: '#e11d48' } as const;
 
 function Headline({ sections }: { sections: Sections }) {
-  const { overview, billing, spend, scopes } = sections;
+  const { overview, billing, spend, roi, scopes } = sections;
   const bills = shown(billing.data?.billing);
   const spending = shown(spend.data?.spend);
   const boq = shown(scopes.data?.boq);
@@ -77,7 +68,8 @@ function Headline({ sections }: { sections: Sections }) {
     figure !== null && figure !== undefined ? <Amount value={figure} compact /> : section.loading ? <Skeleton className="h-5 w-20" /> : <span className="text-sm font-medium text-muted-foreground">{section.error ? 'Not loaded' : missing}</span>;
   const closed = <T,>(part: { state: string } | undefined, then: T, otherwise: T) => (part?.state === 'closed' ? then : otherwise);
 
-  const net = bills && spending && spentLeftOut === 0 ? bills.received - spending.paid : null;
+  // Not before the interest is known: the figure would show one return and then another.
+  const back = roi.loading ? null : projectReturn(billing.data, spend.data, roi.data);
   return (
     <DprStatStrip label="The project's money" columns={8}>
       <DprStat
@@ -102,10 +94,20 @@ function Headline({ sections }: { sections: Sections }) {
       <DprStat accent={DOT.out} label="Spent" value={say(spend, spending?.paid, 'Not open to you')} detail={spending ? spentLeftOut > 0 ? <span className="text-amber-700">Without {many(spentLeftOut, 'requisition')} not open to you</span> : <><Amount value={spending.paidThisMonth} compact /> this month</> : undefined} />
       <DprStat accent={DOT.out} label="Waiting to be paid" value={say(spend, spending?.waiting, 'Not open to you')} detail={spending ? many(spending.waitingCount, 'requisition') : undefined} />
       <DprStat
-        accent={net !== null && net < 0 ? DOT.bad : DOT.in}
-        label="Received less spent"
-        value={net !== null ? <Amount value={net} compact signed /> : billing.loading || spend.loading ? <Skeleton className="h-5 w-20" /> : <span className="text-sm font-medium text-muted-foreground">{billing.error || spend.error ? 'Not loaded' : spentLeftOut > 0 ? 'Not known in full' : 'Not open to you'}</span>}
-        detail={net === null ? undefined : net < 0 ? 'More spent than received' : net > 0 ? 'More received than spent' : 'Equal so far'}
+        accent={back && back.net < 0 ? DOT.bad : DOT.in}
+        label="ROI"
+        value={
+          back ? (
+            <span className="inline-flex items-center gap-1.5">
+              {back.roiPct === null ? <span className="text-sm font-medium text-muted-foreground">{noReturnText(back.against)}</span> : <span className={cn(back.net < 0 && 'text-rose-600')}>{percentText(back.roiPct)}</span>}
+              <InfoTip label="About ROI">
+                Received less spent{back.interest === null ? '' : <>, less <Amount value={back.interest} compact /> interest on the bank&apos;s CC money in the project</>}, as a percentage of {AGAINST_WORDS[back.against]}. Received is the client&apos;s payments verified in Bill Tracking, with GST and after their deductions. Spent is what Daily Requisition has paid; what is waiting to be paid is not in it.
+                {back.isShort ? ' A CC account has no interest rate in Bank Balance for some of the time, so the interest is less than it should be.' : back.isBeforeInterest ? ' Interest on CC money is not in this figure.' : ''}
+              </InfoTip>
+            </span>
+          ) : billing.loading || spend.loading || roi.loading ? <Skeleton className="h-5 w-20" /> : <span className="text-sm font-medium text-muted-foreground">{billing.error || spend.error ? 'Not loaded' : spentLeftOut > 0 ? 'Not known in full' : 'Not open to you'}</span>
+        }
+        detail={back ? <><Amount value={back.net} compact signed /> {back.interest !== null ? 'after interest' : back.isBeforeInterest ? 'before interest' : 'received less spent'}</> : undefined}
       />
       <DprStat
         accent={DOT.plain}
@@ -256,37 +258,14 @@ function headerMeta(overview: DashboardSections['overview'] | null): HeaderMeta[
   return facts.filter((fact): fact is HeaderMeta => fact !== null);
 }
 
-const optionsOf = (choices: readonly ProjectChoice[]) => {
-  const ended = choices.some((choice) => !choice.active);
-  return choices.map((choice) => ({ value: choice.id, label: choice.name, hint: choice.code ?? undefined, group: ended ? (choice.active ? 'Running' : 'Closed or inactive') : undefined }));
-};
-
 export default function ProjectDashboard() {
-  const router = useRouter();
-  const pathname = usePathname() ?? '/project-dashboard';
-  const params = useSearchParams();
   const { can } = useAuthorization();
   const opensBills = can('View', 'Bill Tracking.Bills');
   const opensRetention = can('View', 'Bill Tracking.Retention');
   const opens = useMemo<BillPages>(() => ({ bills: opensBills, retention: opensRetention }), [opensBills, opensRetention]);
-  const choices = useProjectChoices();
-  const last = useSyncExternalStore(never, readLast, () => null);
-  const asked = params.get('project');
-  const options = useMemo(() => optionsOf(choices.data ?? []), [choices.data]);
-
-  const offered = (id: string | null) => (id ? choices.data?.find((choice) => choice.id === id) ?? null : null);
-  const chosen = offered(asked) ?? (asked ? null : offered(last) ?? (choices.data?.length === 1 ? choices.data[0]! : null));
+  const choice = useProjectChoice();
+  const { choices, options, asked, chosen } = choice;
   const { sections, busy, readAt, reload } = useProjectSections(chosen?.id ?? null);
-
-  const choose = (id: string | null) => {
-    if (!id) return;
-    try {
-      window.localStorage.setItem(LAST_PROJECT, id);
-    } catch {
-      // Private browsing: the project is then only in the address.
-    }
-    router.replace(`${pathname}?project=${encodeURIComponent(id)}`, { scroll: false });
-  };
 
   // Fetched alongside the figures rather than once they arrive.
   useEffect(() => {
@@ -310,19 +289,29 @@ export default function ProjectDashboard() {
         meta={chosen ? headerMeta(overview) : undefined}
         actions={
           <>
-            <div className="min-w-0 flex-1 sm:w-72 sm:flex-none">
-              <label htmlFor="project-dashboard-project" className="sr-only">
-                Project
-              </label>
-              <SearchSelect id="project-dashboard-project" options={options} value={chosen?.id ?? null} onChange={choose} placeholder={choices.loading ? 'Loading projects…' : 'Choose a project'} emptyText="No project matches." disabled={!options.length} />
-            </div>
+            <ProjectPicker choice={choice} />
             {chosen ? (
               <>
+                {can('View', ROI_RIGHT, chosen.id) ? (
+                  <Button asChild variant="outline" className="w-10 px-0 sm:w-auto sm:px-4">
+                    <Link href={`/project-dashboard/roi?project=${encodeURIComponent(chosen.id)}`} aria-label="ROI, month by month">
+                      <TrendingUp className="h-4 w-4" aria-hidden="true" />
+                      <span className="ml-2 hidden sm:inline">ROI</span>
+                    </Link>
+                  </Button>
+                ) : null}
                 <ExportMenu sections={sections} project={chosen} readAt={readAt} busy={busy} />
                 <Button type="button" variant="outline" size="icon" onClick={reload} disabled={busy} aria-label="Refresh the figures" title="Refresh the figures">
                   <RefreshCw className={cn('h-4 w-4', busy && 'animate-spin')} aria-hidden="true" />
                 </Button>
               </>
+            ) : null}
+            {can('View', ROI_SETTINGS_RIGHT) || can('Edit', ROI_SETTINGS_RIGHT) ? (
+              <Button asChild variant="outline" size="icon">
+                <Link href="/project-dashboard/settings" aria-label="Settings" title="Settings">
+                  <Settings2 className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              </Button>
             ) : null}
           </>
         }

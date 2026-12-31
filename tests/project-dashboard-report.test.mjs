@@ -5,7 +5,8 @@ import { test } from 'node:test';
 
 import ExcelJS from 'exceljs';
 
-import { contractWorth } from '../src/lib/project-dashboard/figures.ts';
+import { contractWorth, projectReturn } from '../src/lib/project-dashboard/figures.ts';
+import { DEFAULT_ROI_RULES, roiStatement } from '../src/lib/project-dashboard/roi.ts';
 import { projectReport, reportName } from '../src/lib/project-dashboard/report.ts';
 import { niceTop, printedReport } from '../src/lib/project-dashboard/report-print.ts';
 import { reportSheets } from '../src/lib/project-dashboard/report-sheets.ts';
@@ -16,7 +17,14 @@ const on = (figures, leftOut = 0) => ({ state: 'shown', figures, leftOut });
 const no = (needs) => ({ state: 'closed', needs });
 const next = (date, days, what) => ({ date, days, what });
 
+/** ₹1,000 paid from Cash Credit on 1 December and the rest from elsewhere; nothing received until today. */
+const roi = (rules = {}, over = {}) => {
+  const its = { ...DEFAULT_ROI_RULES, rateFrom: 'own', rates: [{ from: '', pct: 1 }], ...rules };
+  const statement = roiStatement({ receipts: [{ date: TODAY, amount: 1590, isToCc: false }], payments: [{ date: '2026-12-01', amount: 1000, from: { cc: 'a' } }, { date: '2026-11-01', amount: 1000, from: 'other' }], accounts: [{ id: 'a', name: 'SBI CC', rates: [] }] }, its, TODAY);
+  return { roi: on({ statement, rules: its, isOwn: false, onDashboard: true, columns: {}, ...over }) };
+};
 const sections = () => ({
+  roi: roi({ charge: false }),
   overview: {
     project: { id: 'p1', name: 'BOUDH <b>& PHULBANI', code: 'BP-01', site: 'Phulbani', status: 'Active' }, mappingId: 'm1',
     contract: on({ client: 'OPTCL', value: 5000000, starts: '2025-01-01', ends: '2027-04-06', daysLeft: 96, status: 'Active', manager: 'S. K. Mohanty' }), controls: no('Project Management › Project Controls'),
@@ -47,8 +55,66 @@ const about = { letterheadHtml: '<header>SEL</header>', footerHtml: '', today: T
 
 test('the strip: the figures of the page, in its order', () => {
   const { money } = report();
-  assert.deepEqual(money.map((figure) => [figure.label, figure.value]), [['Contract value', 11050], ['Billed, with GST', 1770], ['Received', 1590], ['Outstanding', 180], ['Spent', 2000], ['Waiting to be paid', 40], ['Received less spent', -410], ['Work done', 38.6]]);
-  assert.equal(of(money, 'Received less spent').tone, 'danger');
+  assert.deepEqual(money.map((figure) => [figure.label, figure.value]), [['Contract value', 11050], ['Billed, with GST', 1770], ['Received', 1590], ['Outstanding', 180], ['Spent', 2000], ['Waiting to be paid', 40], ['ROI', -20.5], ['Work done', 38.6]]);
+  assert.deepEqual([of(money, 'ROI').tone, of(money, 'ROI').kind], ['danger', 'percent']);
+  assert.match(of(money, 'ROI').note, /410 received less spent$/);
+});
+
+test('ROI: received less spent against spent, and only where both are known in full', () => {
+  const both = (received, paid, leftOut = 0) => {
+    const it = projectReturn({ billing: on({ received }) }, { spend: on({ paid }, leftOut), site: no('x') }, null);
+    return it && { net: it.net, roiPct: it.roiPct };
+  };
+  assert.deepEqual(both(1590, 2000), { net: -410, roiPct: -20.5 });
+  assert.deepEqual(both(1250, 1000), { net: 250, roiPct: 25 });
+  assert.deepEqual(both(0, 1000), { net: -1000, roiPct: -100 }, 'nothing received yet is all of it still out');
+  assert.deepEqual(both(1000, 1000), { net: 0, roiPct: 0 });
+  assert.deepEqual(both(0.3, 0.1), { net: 0.2, roiPct: 200 }, 'paise do not drift');
+  assert.deepEqual(both(1590, 0), { net: 1590, roiPct: null }, 'nothing spent is not an endless return');
+  assert.equal(both(1590, 2000, 1), null, 'a part of the spending would show a better return than there is');
+  assert.equal(projectReturn({ billing: no('Bill Tracking › Dashboard') }, sections().spend, roi()), null);
+  assert.equal(projectReturn(sections().billing, { ...sections().spend, spend: no('Daily Requisition › Reports') }, roi()), null);
+  assert.equal(projectReturn(null, undefined, undefined), null);
+});
+
+test('ROI in the files: why it is not there, and the rupees behind it', () => {
+  const { spend } = sections();
+  const spent = (figures, leftOut) => report({ roi: { roi: no('Project Dashboard › ROI') }, spend: { ...spend, spend: on({ ...spend.spend.figures, ...figures }, leftOut) } });
+  const roi = (whole) => of(whole.money, 'ROI');
+  assert.deepEqual([roi(spent({ paid: 0 })).value, roi(spent({ paid: 0 })).note.startsWith('Nothing spent yet. '), of(spent({ paid: 0 }).moreMoney, 'Received less spent').value], [null, true, 1590]);
+  assert.deepEqual([roi(spent({}, 3)).value, roi(spent({}, 3)).note, of(spent({}, 3).moreMoney, 'Received less spent')], [null, 'Not known in full', undefined]);
+  assert.ok(printedReport(report(), about).includes('-20.5%'));
+});
+
+test('ROI after interest: on the page and in the files, with what was taken off', async () => {
+  const { billing, spend } = sections();
+  const back = projectReturn(billing, spend, roi());
+  // 30 days of 31 on ₹1,000 at 1%: the receipt of the 31st pays it back that day.
+  assert.deepEqual(back, { net: -419.68, roiPct: -21, against: 'spent', interest: 9.68, isBeforeInterest: false, isShort: false });
+  const whole = report({ roi: roi() });
+  assert.deepEqual([of(whole.money, 'ROI').value, of(whole.money, 'ROI').tone], [-21, 'danger']);
+  assert.match(of(whole.money, 'ROI').note, /₹4(20|19\.68) after interest$/);
+  assert.deepEqual(['Received less spent', 'Paid from CC accounts', 'Interest on CC money so far', 'Left after interest'].map((label) => of(whole.moreMoney, label).value), [-410, 1000, 9.68, -419.68]);
+  assert.match(whole.roiNote, /less spent and the interest on the bank’s CC money in the project, as a percentage of what was spent/);
+  assert.ok(printedReport(whole, about).includes('interest on the bank’s CC money'));
+  assert.ok(reportSheets(whole, { on: TODAY, by: '' })[0].rows.some((row) => row.label === 'ROI' && /percentage of what was spent/.test(row.note)));
+});
+
+test('ROI without its interest says so: no right to it, not read, or set to show before interest here', () => {
+  const { billing, spend } = sections();
+  const closed = { roi: no('Project Dashboard › ROI') };
+  for (const its of [closed, null, roi({}, { onDashboard: false })]) assert.deepEqual([projectReturn(billing, spend, its).roiPct, projectReturn(billing, spend, its).isBeforeInterest], [-20.5, true]);
+  assert.equal(projectReturn(billing, spend, roi({ charge: false })).isBeforeInterest, false, 'switched off is nothing missing');
+  const whole = report({ roi: closed });
+  assert.match(of(whole.money, 'ROI').note, /before interest$/);
+  assert.ok(whole.missing.some((line) => /Interest on CC money \(Project Dashboard › ROI\)/.test(line)));
+  assert.match(report({ roi: undefined }).missing[0], /Could not be read.*ROI/);
+});
+
+test('a CC account with no rate is said, on the page and in the file', () => {
+  const whole = report({ roi: roi({ rateFrom: 'bank' }) });
+  assert.ok(whole.attention.some((line) => /No interest rate for SBI CC/.test(line.title)));
+  assert.match(of(whole.moreMoney, 'Interest on CC money so far').note, /No rate recorded.*SBI CC/);
 });
 
 test('the typed contract value stands in only where the BOQ is known to have none', () => {
@@ -62,7 +128,7 @@ test('closed, failed and empty parts are named, and never a zero', () => {
   const whole = report({ billing: { billing: no('Bill Tracking › Dashboard') }, vehicles: undefined });
   assert.equal(of(whole.money, 'Received').value, null);
   assert.match(of(whole.money, 'Received').note, /Bill Tracking › Dashboard/);
-  assert.equal(of(whole.money, 'Received less spent').value, null);
+  assert.deepEqual([of(whole.money, 'ROI').value, of(whole.money, 'ROI').note], [null, 'Takes both Received and Spent']);
   assert.equal(whole.modules.find((entry) => entry.title === 'Vehicles').without, 'failed');
   assert.equal(whole.modules.find((entry) => entry.title === 'Letters of credit').without, 'none');
   assert.match(whole.missing[0], /Could not be read.*Vehicles/);
@@ -85,6 +151,8 @@ test('Excel: real numbers, dates and percentages, in a file that opens', async (
   const row = (label, section) => rows.find((entry) => entry.label === label && (!section || entry.section === section));
   assert.deepEqual([row('Contract value').value, row('Contract value').format], [11050, '#,##0.00']);
   assert.deepEqual([row('Work done').value, row('Work done').format], [0.386, '0.0%']);
+  assert.deepEqual([row('ROI').value, row('ROI').format, row('Received less spent').value], [-0.205, '0.0%', -410]);
+  assert.match(rows.find((entry) => entry.section === 'About this file' && entry.label === 'ROI').note, /percentage of what was spent/, 'the file says what the ROI is measured against');
   assert.deepEqual([row('Next expiry', 'Bank guarantees').value.toISOString().slice(0, 10), row('Next expiry', 'Bank guarantees').format], ['2027-01-10', 'dd-mmm-yyyy']);
   assert.equal(row('Running', 'Vehicles').format, '#,##0');
   assert.match(row('In guarantees').note, /Without 2 that are not open/);

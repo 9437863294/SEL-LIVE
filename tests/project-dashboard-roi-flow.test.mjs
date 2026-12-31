@@ -1,0 +1,113 @@
+/** ROI end to end on an in-memory database: which bank account paid, whose rate, the rights, and the settings. */
+
+import assert from 'node:assert/strict';
+import { before, beforeEach, test } from 'node:test';
+
+import { FakeFirestore } from './helpers/fake-firestore.mjs';
+
+const db = new FakeFirestore();
+globalThis.__db = db;
+
+const person = (permissions, over = {}) => ({ userId: 'u1', userName: 'Asha', userEmail: null, role: '', organizationId: 'default', permissions, access: { permissions }, roleNames: [], projectIds: [], departmentIds: [], ...over });
+const BOTH = { 'Project Dashboard': ['View Module'], 'Bill Tracking': ['View Module'], 'Bill Tracking.All Projects': ['View'], 'Bill Tracking.Dashboard': ['View'], 'Daily Requisition.Reports': ['View'] };
+const OWNER = person({ ...BOTH, 'Project Dashboard.ROI': ['View'], 'Project Dashboard.Settings': ['View', 'Edit'] });
+
+let section;
+let settings;
+let who = OWNER;
+globalThis.__authenticate = async () => who;
+const read = async (response) => ({ status: response.status, body: await response.json() });
+const roi = async (project, as = OWNER) => {
+  who = as;
+  return read(await section.GET(new Request(`http://x/api/project-dashboard/roi?project=${project}`), { params: Promise.resolve({ section: 'roi' }) }));
+};
+const getSettings = async (as = OWNER) => { who = as; return read(await settings.GET(new Request('http://x/s'))); };
+const putSettings = async (body, as = OWNER) => { who = as; return read(await settings.PUT(new Request('http://x/s', { method: 'PUT', body: JSON.stringify(body) }))); };
+
+const day = (offset) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+const at = (offset) => `${day(offset)}T06:00:00.000Z`;
+
+before(async () => {
+  const put = (path, data) => db.doc(path).set(data);
+  const org = { organizationId: 'default', isDeleted: false };
+  await Promise.all([
+    put('projects/p1', { projectName: 'BOUDH-PHULBANI', status: 'Active' }),
+    put('projects/p2', { projectName: 'Vijaypura', status: 'Active' }),
+    put('bankAccounts/sbi', { shortName: 'SBI CC', accountType: 'Cash Credit', status: 'Active', interestRateLog: [{ id: '1', fromDate: '2020-01-01', toDate: null, rate: 12 }] }),
+    put('bankAccounts/cur', { shortName: 'SBI Current', accountType: 'Current Account', status: 'Active', interestRateLog: [] }),
+    // Paid in two parts, from two accounts; one paid before entries were linked; one paid by hand; one of another project.
+    put('dailyRequisitions/r1', { receptionNo: 'R1', projectId: 'p1', status: 'Paid', netAmount: 1000, paidAmount: 1000, paidAt: at(-40) }),
+    put('dailyRequisitions/r2', { receptionNo: 'R2', projectId: 'p1', status: 'Paid', netAmount: 200, paidAmount: 200, paidAt: at(-20) }),
+    put('dailyRequisitions/r3', { receptionNo: 'R3', projectId: 'p1', status: 'Paid', netAmount: 50, paidAmount: 50, paidAt: at(-20) }),
+    put('dailyRequisitions/r9', { receptionNo: 'R9', projectId: 'p2', status: 'Paid', netAmount: 7000, paidAmount: 7000, paidAt: at(-20) }),
+    put('bankExpenses/e1', { requisitionId: 'r1', accountId: 'sbi', amount: 600, type: 'Debit', isContra: false, date: at(-50) }),
+    put('bankExpenses/e2', { requisitionId: 'r1', accountId: 'cur', amount: 400, type: 'Debit', isContra: false, date: at(-40) }),
+    put('bankExpenses/e3', { paymentRequestRefNo: 'R2', accountId: 'sbi', amount: 200, type: 'Debit', isContra: false, date: at(-20) }),
+    put('bankExpenses/e9', { requisitionId: 'r9', accountId: 'sbi', amount: 7000, type: 'Debit', isContra: false, date: at(-20) }),
+    put('billTrackingBills/b1', {
+      ...org, projectId: 'p1', projectNameSnapshot: 'p1', clientNameSnapshot: 'OPTCL', financialYear: '2026-27', transactionType: 'invoice', gstInvoiceNumber: 'b1', billSerialNumber: 'b1', billTypeName: 'CIVIL', billCategory: 'civil', billDate: day(-60),
+      submissionDate: day(-60), dueDate: day(-30), taxableAmount: 1525.42, gstAmount: 274.58, grossAmount: 1800, totalDeduction: 0, retentionDeducted: 0, netReceivable: 1800, totalReceived: 300, outstandingAmount: 1500, paymentStatus: 'partially_received', workflowStatus: 'submitted', deductions: [],
+      collections: [{ collectionId: 'c1', receiptDate: day(-10), amount: 100, status: 'verified' }, { collectionId: 'c2', receiptDate: day(-10), amount: 200, status: 'verified' }, { collectionId: 'c3', receiptDate: day(-10), amount: 999, status: 'draft' }],
+    }),
+    put('billTrackingCollections/c1', { ...org, bankAccountId: 'sbi', amount: 100, status: 'verified' }),
+    put('billTrackingCollections/c2', { ...org, bankAccountId: 'cur', amount: 200, status: 'verified' }),
+  ]);
+  [section, settings] = await Promise.all([import('../src/app/api/project-dashboard/[section]/route.ts'), import('../src/app/api/project-dashboard/settings/route.ts')]);
+});
+beforeEach(() => db.doc('settings/projectRoi').delete());
+
+test('the bank’s money in the project: what Cash Credit paid, less what the client paid, at the bank’s rate', async () => {
+  const { status, body } = await roi('p1');
+  assert.equal(status, 200);
+  const { statement, isOwn } = body.roi.figures;
+  assert.deepEqual([statement.spent, statement.received, statement.ccSpent, statement.unknownSpent, isOwn], [1250, 300, 800, 50, false]);
+  assert.deepEqual([statement.accounts.map((account) => [account.name, account.spent]), statement.unrated], [[['SBI CC', 800]], []]);
+  // ₹600 for 30 days, ₹800 for 10 and ₹500 for 11 up to today, at 12% over 365; a little more where a month's interest was added.
+  const simple = ((600 * 30 + 800 * 10 + 500 * 11) * 0.12) / 365;
+  assert.ok(statement.interest >= simple - 0.02 && statement.interest < simple * 1.03, `${statement.interest} against ${simple}`);
+  assert.equal(statement.after, Math.round((300 - 1250 - statement.interest) * 100) / 100);
+  assert.ok(!JSON.stringify(body).includes('R1') && !JSON.stringify(body).includes('e1'), 'no bank entry leaves the server');
+});
+
+test('another project’s payments stay with it', async () => {
+  const { statement } = (await roi('p2')).body.roi.figures;
+  assert.deepEqual([statement.spent, statement.ccSpent, statement.received], [7000, 7000, 0]);
+});
+
+test('ROI takes its own right, and the rights of both sides', async () => {
+  const without = (key) => person(Object.fromEntries(Object.entries(OWNER.permissions).filter(([name]) => name !== key)));
+  assert.deepEqual((await roi('p1', without('Project Dashboard.ROI'))).body.roi, { state: 'closed', needs: 'Project Dashboard › ROI' });
+  assert.deepEqual((await roi('p1', without('Bill Tracking.Dashboard'))).body.roi, { state: 'closed', needs: 'Bill Tracking › Dashboard' });
+  assert.deepEqual((await roi('p1', without('Daily Requisition.Reports'))).body.roi, { state: 'closed', needs: 'Daily Requisition › Reports' });
+  assert.equal((await roi('p1', person({ ...OWNER.permissions, 'Project Dashboard': [] }))).status, 403);
+  const onP1 = person({ ...BOTH, 'Project Dashboard.ROI.p1': ['View'] });
+  assert.deepEqual([(await roi('p1', onP1)).body.roi.state, (await roi('p2', onP1)).body.roi.state], ['shown', 'closed']);
+});
+
+test('settings: read and saved with their own rights, a part at a time, and logged', async () => {
+  const bare = person(BOTH);
+  const viewer = person({ ...BOTH, 'Project Dashboard.Settings': ['View'] });
+  assert.equal((await getSettings(bare)).status, 403);
+  const seen = await getSettings(viewer);
+  assert.deepEqual([seen.status, seen.body.mayEdit, seen.body.accounts], [200, false, [{ id: 'sbi', name: 'SBI CC', pct: 12 }]], 'current accounts are not offered');
+  assert.equal((await putSettings({ onDashboard: false }, viewer)).status, 403);
+  globalThis.__logs = [];
+  assert.equal((await putSettings({ onDashboard: false })).status, 200);
+  assert.equal((await putSettings({ rules: { ...seen.body.settings.rules, charge: false } })).status, 200);
+  const now = (await getSettings()).body.settings;
+  assert.deepEqual([now.onDashboard, now.rules.charge], [false, false], 'one page does not undo another');
+  assert.deepEqual(globalThis.__logs.map((entry) => [entry.module, entry.action, entry.userName]), [['Project Dashboard', 'Edit ROI Settings', 'Asha'], ['Project Dashboard', 'Edit ROI Settings', 'Asha']]);
+  assert.equal((await putSettings({ rules: { ...seen.body.settings.rules, rateFrom: 'own', rates: [{ from: '', pct: 400 }] } })).status, 400);
+  assert.equal((await putSettings({ nothing: 1 })).status, 400);
+  assert.equal((await putSettings(null)).status, 400);
+});
+
+test('the settings change the figures: receipts into CC alone, one rate for all, and rules of one project', async () => {
+  const { rules } = (await getSettings()).body.settings;
+  await putSettings({ rules: { ...rules, lowers: 'cc' } });
+  assert.equal(Math.round((await roi('p1')).body.roi.figures.statement.months.reduce((so, month) => so + month.paidBack, 0)), 100, 'the ₹200 went to the current account');
+  await putSettings({ rules: { ...rules, charge: false }, own: { p2: { ...rules, rateFrom: 'own', rates: [{ from: '', pct: 2 }], ratePer: 'month' } } });
+  const [first, second] = [(await roi('p1')).body.roi.figures, (await roi('p2')).body.roi.figures];
+  assert.deepEqual([first.isOwn, first.statement.interest, first.statement.isCharged], [false, 0, false]);
+  assert.ok(second.isOwn && second.statement.interest > 80 && second.statement.interest < 110, `₹7,000 at 2% a month for 21 days: ${second.statement.interest}`);
+});

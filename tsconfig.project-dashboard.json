@@ -10,7 +10,7 @@
     "src/components/project-dashboard/**/*.ts",
     "src/components/project-dashboard/**/*.tsx",
     "src/app/api/project-dashboard/**/*.ts",
-    "src/app/(protected)/project-dashboard/page.tsx",
+    "src/app/(protected)/project-dashboard/**/*.tsx",
     "src/components/module-hub/module-catalog.ts",
     "src/components/module-hub/module-icon-registry.tsx",
     "src/lib/audit/audit-registry.ts"

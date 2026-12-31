@@ -9,7 +9,8 @@
 
 import { formatINRCompact } from '../bill-tracking/money.ts';
 import { attentionLines, moneyMonths, type AttentionLine, type MoneyMonth } from './attention.ts';
-import { SECTION_NAMES, SECTION_TITLE, SOON_DAYS, contractWorth, shown, type BillingFigures, type DashboardSections, type Line, type NextDate, type Part, type SectionName } from './figures.ts';
+import { SECTION_NAMES, SECTION_TITLE, SOON_DAYS, contractWorth, noReturnText, projectReturn, shown, type BillingFigures, type DashboardSections, type Line, type NextDate, type Part, type SectionName } from './figures.ts';
+import { AGAINST_WORDS } from './roi-settings.ts';
 import { scopesTotal, type ScopeStatus, type ScopesTotal } from './scopes.ts';
 
 export interface ReportFigure {
@@ -35,6 +36,8 @@ export interface ProjectReport {
   facts: ReportFigure[];
   /** The strip at the top of the page, in its order. */
   money: ReportFigure[];
+  /** What the ROI is a percentage of, and what is taken off it. */
+  roiNote: string;
   /** What the page says under that strip and under its charts. */
   moreMoney: ReportFigure[];
   work: ScopeStatus[];
@@ -65,7 +68,7 @@ const names = (lines: readonly Line[]): string => lines.map((line) => `${line.la
 
 /** `stale` are the sections whose figures are older ones, held because reading them again failed. */
 export function projectReport(sections: Partial<DashboardSections>, project: { name: string; code: string | null }, today: string, stale: readonly SectionName[] = []): ProjectReport {
-  const { overview, scopes, billing, spend, orders, guarantees, insurance, vehicles, people } = sections;
+  const { overview, scopes, billing, spend, roi, orders, guarantees, insurance, vehicles, people } = sections;
   const contract = shown(overview?.contract);
   const bills = shown(billing?.billing);
   const spending = shown(spend?.spend);
@@ -78,7 +81,9 @@ export function projectReport(sections: Partial<DashboardSections>, project: { n
   const worth = contractWorth(scopes ?? null, overview ?? null);
   const work = scopes?.scopes ?? [];
   const workTotal = work.length ? scopesTotal(work) : null;
-  const net = bills && spending && spentLeftOut === 0 ? bills.received - spending.paid : null;
+  const back = projectReturn(billing, spend, roi);
+  const its = shown(roi?.roi)?.statement;
+  const netTone = back && back.net < 0 ? { tone: 'danger' as const } : {};
   const without = scopes?.closed.length ? `Without ${scopes.closed.join(' and ')}` : '';
   const strip: ReportFigure[] = [
     money('Contract value', worth.value, worth.value === null ? { note: !shown(scopes?.boq) ? absent('scopes', scopes?.boq) : overview ? 'No priced BOQ' : 'No priced BOQ. What was typed on the project could not be read' } : { note: worth.source === 'typed' ? 'As entered on the project' : worth.unpriced ? `Without ${many(worth.unpriced, 'unpriced BOQ line')}` : worth.other ? `With ${formatINRCompact(worth.other)} in other scopes` : 'Supply, Civil and Erection', ...(worth.source === 'boq' && worth.unpriced ? { tone: 'warning' as const } : {}) }),
@@ -87,10 +92,12 @@ export function projectReport(sections: Partial<DashboardSections>, project: { n
     money('Outstanding', bills?.outstanding ?? null, bills ? (bills.overdue > 0 ? { note: `${formatINRCompact(bills.overdue)} overdue`, tone: 'danger' } : { note: 'Nothing overdue' }) : { note: absent('billing', billing?.billing) }),
     money('Spent', spending?.paid ?? null, spending ? (spentLeftOut ? { note: `Without ${many(spentLeftOut, 'requisition')} that ${spentLeftOut === 1 ? 'is' : 'are'} not open`, tone: 'warning' } : { note: `${formatINRCompact(spending.paidThisMonth)} this month` }) : { note: absent('spend', spend?.spend) }),
     money('Waiting to be paid', spending?.waiting ?? null, { note: spending ? many(spending.waitingCount, 'requisition') : absent('spend', spend?.spend) }),
-    money('Received less spent', net, net === null ? { note: spentLeftOut ? 'Not known in full' : 'Takes both Received and Spent' } : { note: net < 0 ? 'More spent than received' : net > 0 ? 'More received than spent' : 'Equal so far', ...(net < 0 ? { tone: 'danger' as const } : {}) }),
+    { label: 'ROI', kind: 'percent', value: back?.roiPct ?? null, note: back ? `${back.roiPct === null ? `${noReturnText(back.against)}. ` : ''}${formatINRCompact(back.net)} ${back.interest !== null ? 'after interest' : back.isBeforeInterest ? 'before interest' : 'received less spent'}` : spentLeftOut ? 'Not known in full' : 'Takes both Received and Spent', ...netTone },
     { label: 'Work done', kind: 'percent', value: workTotal?.donePct ?? null, note: workTotal ? without || (workTotal.total > 0 ? 'Of Supply, Civil and Erection' : 'No priced BOQ') : absent('scopes', scopes ? { state: 'closed', needs: scopes.closed.map((name) => `Project Management › ${name}`).join(' or ') } : undefined) },
   ];
   const moreMoney: ReportFigure[] = [
+    ...(back && bills && spending ? [money('Received less spent', Math.round((bills.received - spending.paid) * 100) / 100, bills.received < spending.paid ? { tone: 'danger' } : {})] : []),
+    ...(back && back.interest !== null && its ? [money('Paid from CC accounts', its.ccSpent), money('CC money in the project now', its.balance), money('Interest on CC money so far', back.interest, back.isShort ? { note: `No rate recorded for some of the time: ${its.unrated.join(', ')}`, tone: 'warning' } : {}), money('Left after interest', back.net, netTone)] : []),
     ...(bills
       ? [
           money('Billed before GST', bills.taxable), money('Received this month', bills.collectedThisMonth), money('Overdue from the client', bills.overdue, bills.overdue > 0 ? { tone: 'danger' } : {}), money('Retention held by the client', bills.retentionHeld),
@@ -156,9 +163,11 @@ export function projectReport(sections: Partial<DashboardSections>, project: { n
   /* What is not here */
   const closedMoney = [billing?.billing, spend?.spend].flatMap((part, index) => (part?.state === 'closed' ? [`${index ? 'Spending' : 'Billing'} (${part.needs})`] : []));
   const closedFacts = overview?.contract.state === 'closed' ? [`Client, manager and dates (${overview.contract.needs})`] : [];
-  const closed = [...closedFacts, ...closedMoney, ...(scopes?.closed ?? []).map((name) => `${name} (Project Management › ${name})`), ...modules.flatMap((entry) => (entry.without === 'closed' ? [`${entry.title} (${entry.remark})`] : []))];
+  // Closed for want of billing or spending, it goes without saying: those are in the list.
+  const closedRoi = roi?.roi.state === 'closed' && !closedMoney.length ? [`Interest on CC money (${roi.roi.needs})`] : [];
+  const closed = [...closedFacts, ...closedMoney, ...closedRoi, ...(scopes?.closed ?? []).map((name) => `${name} (Project Management › ${name})`), ...modules.flatMap((entry) => (entry.without === 'closed' ? [`${entry.title} (${entry.remark})`] : []))];
   /** Sections that are more than their registers, and then each register by its own name. */
-  const failed = [...(['overview', 'scopes', 'billing', 'spend'] as const).flatMap((name) => (sections[name] ? [] : [SECTION_TITLE[name]])), ...modules.flatMap((entry) => (entry.without === 'failed' ? [entry.title] : []))];
+  const failed = [...(['overview', 'scopes', 'billing', 'spend', 'roi'] as const).flatMap((name) => (sections[name] ? [] : [SECTION_TITLE[name]])), ...modules.flatMap((entry) => (entry.without === 'failed' ? [entry.title] : []))];
   const missing = [
     ...(failed.length ? [`Could not be read when this was made: ${failed.join('; ')}.`] : []),
     ...(stale.length ? [`Older figures, because these could not be read again: ${stale.map((name) => SECTION_TITLE[name]).join(', ')}.`] : []),
@@ -181,6 +190,7 @@ export function projectReport(sections: Partial<DashboardSections>, project: { n
     project: about?.name ?? project.name,
     facts: facts.filter((fact) => fact.value !== null && fact.value !== ''),
     money: strip,
+    roiNote: back ? `ROI is received less spent${back.interest === null ? '' : ' and the interest on the bank’s CC money in the project'}, as a percentage of ${AGAINST_WORDS[back.against]}.${back.isBeforeInterest ? ' Interest on CC money is not in it.' : ''}` : '',
     moreMoney,
     work,
     workTotal,
