@@ -74,9 +74,11 @@ export interface RoiRules {
   flowBy: 'highest' | 'average';
   /** How the ROI page groups its rows and charts to begin with. */
   showBy: Period;
+  /** The return the company wants, as a percentage. Null: none is set, and nothing is measured against one. */
+  target: number | null;
 }
 
-export const DEFAULT_ROI_RULES: RoiRules = { charge: true, counts: 'all', accounts: [], unknown: 'leave', lowers: 'all', rateFrom: 'bank', rates: [], ratePer: 'month', adding: 'month', count: 'days', every: 'month', against: 'spent', flowBy: 'highest', showBy: 'month' };
+export const DEFAULT_ROI_RULES: RoiRules = { charge: true, counts: 'all', accounts: [], unknown: 'leave', lowers: 'all', rateFrom: 'bank', rates: [], ratePer: 'month', adding: 'month', count: 'days', every: 'month', against: 'spent', flowBy: 'highest', showBy: 'month', target: null };
 
 export interface RoiDay {
   /** 'YYYY-MM-DD' */
@@ -144,6 +146,16 @@ export interface RoiStatement {
   accounts: { name: string; spent: number; interest: number }[];
   roiBefore: number | null;
   roiAfter: number | null;
+  /** `roiAfter` as it stood at the end of last month. */
+  roiLastMonth: number | null;
+  /** What the money in use costs a day, as it stands now. */
+  interestADay: number;
+  /** The yearly return on the dates the money really moved (XIRR), before interest: to be held against the bank's rate. Null where it has no answer. */
+  irrPct: number | null;
+  /** The day the project had paid for itself and its interest, for good so far. */
+  paidOffOn: string | null;
+  /** How many days a rupee spent was out before it was received back, on average. */
+  daysOut: number | null;
   /** `roiAfter` spread evenly over the months since the first movement. */
   roiAMonth: number | null;
   /** Still to be received before the project has paid for itself and the interest. */
@@ -169,14 +181,14 @@ export function periodOf(date: string, by: Period): { from: string; to: string }
   return { from, to: addDays(from, 6) };
 }
 
-/** The days added up. A day or a week in which nothing moved and no interest ran is left out; every month is there. */
-export function groupDays(days: readonly RoiDay[], by: Period): RoiPeriod[] {
+/** The days added up. A day or a week in which nothing moved and no interest ran is left out; every month is there. `start` is the interest before the first of these days. */
+export function groupDays(days: readonly RoiDay[], by: Period, start = 0): RoiPeriod[] {
   const periods: (RoiPeriod & { borne: number; atRate: number })[] = [];
-  let before = 0;
+  let before = start;
   for (const { date, borne, ...day } of days) {
     const held = periods.at(-1);
     if (!held || date > held.to) {
-      before = held?.interestSoFar ?? 0;
+      before = held?.interestSoFar ?? start;
       periods.push({ ...day, ...periodOf(date, by), interest: round(day.interestSoFar - before), borne, atRate: borne * (day.ratePct ?? 0) });
       continue;
     }
@@ -357,6 +369,8 @@ export function roiStatement(money: RoiMoney, rules: RoiRules, today: string): R
 
   const first = [...receipts, ...payments].map((row) => (row.date > today ? today : row.date)).sort()[0];
   const days: RoiDay[] = [];
+  const flows: { day: number; amount: number }[] = [];
+  let paidOffOn: string | null = null;
   const unrated = new Set<string>();
   const interestBy = new Map<string, number>();
   let [receivedSoFar, cashSoFar, spentSoFar, interest, most, mostOut, sumOut, sumCc] = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -436,9 +450,13 @@ export function roiStatement(money: RoiMoney, rules: RoiRules, today: string): R
     };
     days.push(day);
     day.roiPct = percentOf(receivedSoFar - spentSoFar - interest, baseOf(spentSoFar, interest));
+    if (spentSoFar > 0 && round(receivedSoFar - spentSoFar - interest) >= 0) paidOffOn ??= date;
+    else paidOffOn = null;
+    flows.push({ day: days.length, amount: cashOn(date) - spentOn(date) });
   }
 
   const interestSoFar = round(interest);
+  const nowADay = rules.charge ? pots.reduce((so, pot) => so + ((owed(pot) * (rateOf(pot, today) ?? 0)) / 100) * (per === 'year' ? 1 / 365 : 1 / daysIn(monthOf(today))), 0) : 0;
   const [received, spent] = [total(receipts), total(payments)];
   const net = round(received - spent);
   const after = round(net - interestSoFar);
@@ -457,8 +475,29 @@ export function roiStatement(money: RoiMoney, rules: RoiRules, today: string): R
     interest: interestSoFar, interestThisMonth: round(interestSoFar - (days.findLast((day) => day.date < monthStart)?.interestSoFar ?? 0)), lastRatePct: days.findLast((day) => day.ratePct !== null)?.ratePct ?? null,
     after, balance: standsAt(), most: round(most), mostOut: round(mostOut), base: round(baseOf(spent, interestSoFar)),
     accounts: [...spentBy].map(([name, amount]) => ({ name, spent: round(amount), interest: round(interestBy.get(name) ?? 0) })).sort((a, b) => b.spent - a.spent),
-    roiBefore: beforeInterest, roiAfter, roiAMonth: roiAfter === null ? null : Math.round((roiAfter / elapsed) * 100) / 100 || 0, toBreakEven: Math.max(0, round(-after)),
+    roiBefore: beforeInterest, roiAfter, roiLastMonth: days.findLast((day) => day.date < monthStart)?.roiPct ?? null, interestADay: round(nowADay), irrPct: yearlyReturn(flows), paidOffOn, daysOut: spent > 0 ? Math.round(sumOut / spent) : null,
+    roiAMonth: roiAfter === null ? null : Math.round((roiAfter / elapsed) * 100) / 100 || 0, toBreakEven: Math.max(0, round(-after)),
   };
+}
+
+/**
+ * The yearly rate at which what came in is worth what went out, each on its day (XIRR). It has an
+ * answer only once money that went out first has all come back, over a month at least: before that it
+ * is a large minus that says nothing.
+ */
+export function yearlyReturn(flows: readonly { day: number; amount: number }[]): number | null {
+  const moved = flows.filter((flow) => flow.amount);
+  if (!moved.length || moved[0]!.amount > 0 || moved.reduce((so, flow) => so + flow.amount, 0) < 0 || moved.at(-1)!.day - moved[0]!.day < 30) return null;
+  const worth = (rate: number) => moved.reduce((so, flow) => so + flow.amount / (1 + rate) ** ((flow.day - moved[0]!.day) / 365), 0);
+  let [low, high] = [-0.99, 10];
+  // Worth more the lower the rate: nought lies between the two, or there is no rate within reason.
+  if (!(worth(low) > 0 && worth(high) < 0)) return null;
+  for (let turn = 0; turn < 60; turn += 1) {
+    const middle = (low + high) / 2;
+    if (worth(middle) > 0) low = middle;
+    else high = middle;
+  }
+  return Math.round(low * 1000) / 10 || 0;
 }
 
 /* ── What if more is spent from Cash Credit ──────────────────────────────────────────────────── */

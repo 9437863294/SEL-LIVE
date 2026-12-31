@@ -74,6 +74,8 @@ export interface SpendFigures {
 
 const isLive = (row: DataRow): boolean => word(row.values.status) !== 'Cancelled';
 const isPaid = (row: DataRow): boolean => no(row.values.paid) > 0;
+/** What `waiting` below comes to. */
+export const waitingToPay = (requisitions: readonly DataRow[]): number => sum(requisitions.filter((row) => isLive(row) && no(row.values.balance) > 0), 'balance');
 /** The requisitions `paid` below is the sum of, for ROI to find the bank account each was paid from. */
 export const paidRequisitions = (requisitions: readonly DataRow[]): PaidRequisition[] =>
   requisitions.filter((row) => isLive(row) && isPaid(row)).map((row) => ({ id: row.id, receptionNo: word(row.values.reception_no), requestNo: word(row.values.expense_no), paid: no(row.values.paid), date: (word(row.values.paid_on) || word(row.values.date)).slice(0, 10) }));

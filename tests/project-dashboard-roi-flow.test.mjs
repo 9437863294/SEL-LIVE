@@ -14,6 +14,7 @@ const OWNER = person({ ...BOTH, 'Project Dashboard.ROI': ['View'], 'Project Dash
 
 let section;
 let settings;
+let preview;
 let who = OWNER;
 globalThis.__authenticate = async () => who;
 const read = async (response) => ({ status: response.status, body: await response.json() });
@@ -58,7 +59,7 @@ before(async () => {
     put('billTrackingCollections/c1', { ...org, bankAccountId: 'sbi', amount: 100, status: 'verified' }),
     put('billTrackingCollections/c2', { ...org, bankAccountId: 'cur', amount: 200, status: 'verified' }),
   ]);
-  [section, settings] = await Promise.all([import('../src/app/api/project-dashboard/[section]/route.ts'), import('../src/app/api/project-dashboard/settings/route.ts')]);
+  [section, settings, preview] = await Promise.all(['[section]', 'settings', 'settings/preview'].map((path) => import(`../src/app/api/project-dashboard/${path}/route.ts`)));
 });
 // Only what a CC account paid, so the figures show which entry was found for which payment.
 beforeEach(() => db.doc('settings/projectRoi').set({ rules: { counts: 'cc' } }));
@@ -128,4 +129,34 @@ test('the settings change the figures: receipts into CC alone, one rate for all,
   const [first, second] = [(await roi('p1')).body.roi.figures, (await roi('p2')).body.roi.figures];
   assert.deepEqual([first.isOwn, first.statement.interest, first.statement.isCharged], [false, 0, false]);
   assert.ok(second.isOwn && second.statement.interest > 80 && second.statement.interest < 110, `₹7,000 at 2% a month for 21 days: ${second.statement.interest}`);
+});
+
+test('what is still to come: billed and not received, and waiting to be paid', async () => {
+  await db.doc('dailyRequisitions/r7').set({ receptionNo: 'R7', projectId: 'p1', status: 'Received for Payment', netAmount: 70 });
+  const { toCome } = (await roi('p1')).body.roi.figures;
+  assert.deepEqual(toCome, { toReceive: 1450, retention: 0, toPay: 70 });
+  await db.doc('dailyRequisitions/r7').delete();
+});
+
+test('the preview: one project by the rules it has and by rules not saved, which it does not save', async () => {
+  const ask = async (rules, as = OWNER, project = 'p1') => { who = as; return read(await preview.GET(new Request(`http://x/p?project=${project}&rules=${encodeURIComponent(typeof rules === 'string' ? rules : JSON.stringify(rules))}`))); };
+  const before = (await getSettings()).body.settings;
+  const { status, body } = await ask({ ...before.rules, rateFrom: 'own', rates: [{ from: '', pct: 5 }], ratePer: 'month' });
+  assert.equal(status, 200);
+  const { statement } = (await roi('p1')).body.roi.figures;
+  assert.deepEqual([body.now.interest, body.now.roiPct, body.now.after], [statement.interest, statement.roiAfter, statement.after]);
+  assert.ok(body.then.interest > body.now.interest * 3 && body.then.roiPct < body.now.roiPct);
+  assert.deepEqual((await getSettings()).body.settings, before);
+  assert.equal((await ask({ target: 0 })).status, 400);
+  assert.equal((await ask('{nonsense')).status, 400);
+  assert.equal((await ask({}, OWNER, 'nowhere')).status, 404);
+  assert.equal((await ask({}, person({ ...BOTH, 'Project Dashboard.ROI': ['View'] }))).status, 403, 'it takes the right to the settings');
+  assert.equal((await ask({}, person({ ...BOTH, 'Project Dashboard.Settings': ['View'] }))).status, 403, 'and the right to ROI');
+});
+
+test('who changed the settings last, and when', async () => {
+  assert.equal((await getSettings()).body.changed, null);
+  await putSettings({ rules: { target: 15 } });
+  const { changed, settings: now } = (await getSettings()).body;
+  assert.deepEqual([changed.by, now.rules.target, Date.now() - Date.parse(changed.at) < 60000], ['Asha', 15, true]);
 });

@@ -17,11 +17,11 @@ export const ROI_SETTINGS_RIGHT = `${PROJECT_DASHBOARD}.Settings`;
 /** "!key:Label" is always shown, "+key:Label" is offered but not shown at first. */
 export const ROI_LISTS = {
   figures: {
-    title: 'Figures at the top',
-    columns: columnDefs('!after:ROI after interest', 'before:ROI before interest', 'aMonth:ROI a month', 'ccSpent:Paid from CC', 'balance:CC in use now', 'most:Most CC in use', 'interest:Interest so far', 'breakEven:To break even', '+left:Left after interest', '+base:ROI is measured on', '+mostOut:Most cash the project was short of', '+received:Received', '+spent:Spent'),
+    title: 'Figures',
+    columns: columnDefs('expected:ROI once all is settled', 'before:ROI before interest', 'irr:Yearly return', 'aDay:Interest a day now', 'balance:CC in use now', 'interest:Interest so far', 'breakEven:To break even', 'daysOut:Days money is out', '+aMonth:ROI a month', '+ccSpent:Paid from CC', '+most:Most CC in use', '+left:Left after interest', '+base:ROI is measured on', '+mostOut:Most cash the project was short of', '+received:Received', '+spent:Spent'),
   },
   months: {
-    title: 'Rows by day, week or month',
+    title: 'Table columns',
     columns: columnDefs('!month:Period', 'received:Received', 'spent:Spent', 'ccSpent:Paid from CC', 'paidBack:Paid back to CC', 'balance:CC in use at the end', 'rate:Rate', '!interest:Interest', 'interestSoFar:Interest so far', 'roi:ROI so far'),
   },
 };
@@ -38,9 +38,18 @@ export interface RoiSettings {
   onDashboard: boolean;
 }
 
+/** What is on its way: billed and not received, and passed for payment and not paid. */
+export interface RoiToCome {
+  toReceive: number;
+  /** Deducted by the client and not released yet. */
+  retention: number;
+  toPay: number;
+}
+
 /** What the server sends for one project: the statement, and the rules it was worked out by. */
 export interface RoiFigures {
   statement: RoiStatement;
+  toCome: RoiToCome;
   rules: RoiRules;
   /** The project has rules of its own. */
   isOwn: boolean;
@@ -56,6 +65,8 @@ const yes = (value: unknown, otherwise: boolean): boolean => (typeof value === '
 
 export const MAX_PCT = 100;
 const isPct = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_PCT;
+export const MAX_TARGET = 1000;
+const isTarget = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= MAX_TARGET;
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 export function normaliseRoiRules(stored: unknown): RoiRules {
@@ -78,6 +89,7 @@ export function normaliseRoiRules(stored: unknown): RoiRules {
     against: oneOf(its.against, ['spent', 'cost', 'flow', 'invested'], usual.against),
     flowBy: oneOf(its.flowBy, ['highest', 'average'], usual.flowBy),
     showBy: oneOf(its.showBy, ['day', 'week', 'month'], usual.showBy),
+    target: isTarget(its.target) ? its.target : null,
   };
 }
 
@@ -148,6 +160,7 @@ export function withRoiChanges(held: RoiSettings, sent: Record<string, unknown>)
 
 /** Why these rules cannot be saved as they stand. */
 export function rulesProblem(rules: RoiRules): string | null {
+  if (rules.target !== null && !isTarget(rules.target)) return `A target is more than 0 and at most ${MAX_TARGET}%.`;
   if (rules.rates.some((rate) => !isPct(rate.pct))) return `An interest rate is between 0 and ${MAX_PCT}%.`;
   if (rules.rates.some((rate) => rate.from !== '' && !MONTH.test(rate.from))) return 'Choose the month each later rate starts from.';
   if (new Set(rules.rates.map((rate) => rate.from)).size < rules.rates.length) return 'Two rates start from the same month.';

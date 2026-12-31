@@ -17,9 +17,9 @@ import { getFirebaseAdminFirestore } from '@/lib/firebase-admin';
 import { namedRefs } from '@/lib/payment-reconciliation';
 import type { ProjectRef } from './links';
 import { askIn, type ProjectQueries } from './project-reader';
-import { bankRateOn, roiStatement, type CcAccount } from './roi';
+import { bankRateOn, roiStatement, type CcAccount, type RoiRules, type RoiStatement } from './roi';
 import { paymentsByAccount, wholeReceipts, type BankDebit, type PaidRequisition, type ReceiptLine } from './roi-payments';
-import { PROJECT_DASHBOARD, ROI_SETTINGS_RIGHT, normaliseRoiSettings, rulesOf, rulesProblem, withRoiChanges, type RoiFigures, type RoiSettings } from './roi-settings';
+import { PROJECT_DASHBOARD, ROI_SETTINGS_RIGHT, normaliseRoiRules, normaliseRoiSettings, rulesOf, rulesProblem, withRoiChanges, type RoiFigures, type RoiSettings, type RoiToCome } from './roi-settings';
 
 const SETTINGS_PATH = 'settings/projectRoi';
 const db = () => getFirebaseAdminFirestore();
@@ -75,20 +75,50 @@ async function creditedTo(accounts: ReadonlySet<string>, receiptIds: readonly st
   return new Set(docs.flatMap((doc) => (accounts.has(String(doc.data()?.bankAccountId ?? '')) ? [doc.id] : [])));
 }
 
-export async function projectRoi(
-  asked: { project: ProjectRef; read: Reader; ask: ProjectQueries; today: string },
-  requisitions: readonly PaidRequisition[],
-  receipts: { rows: readonly ReceiptLine[]; sum: number },
-): Promise<RoiFigures> {
+type Asked = { project: ProjectRef; read: Reader; ask: ProjectQueries; today: string };
+/** What the modules hold about one project's money, for ROI to be worked out from. */
+export interface RoiMaterial {
+  requisitions: readonly PaidRequisition[];
+  receipts: { rows: readonly ReceiptLine[]; sum: number };
+  toCome: RoiToCome;
+}
+
+/** Reads the bank's side once, and then works the statement out by any rules. */
+async function roiWorker(asked: Asked, { requisitions, receipts }: RoiMaterial): Promise<{ settings: RoiSettings; work: (rules: RoiRules) => Promise<RoiStatement> }> {
   const [settings, accounts, debits] = await Promise.all([readRoiSettings(), ccAccounts(asked.read), debitsFor(asked.read, asked.ask, requisitions)]);
+  const payments = paymentsByAccount(asked.project.id, requisitions, debits, new Set(accounts.map((account) => account.id)));
+  const work = async (rules: RoiRules): Promise<RoiStatement> => {
+    const counted = new Set(accounts.filter((account) => !rules.accounts.length || rules.accounts.includes(account.id)).map((account) => account.id));
+    const toCc = rules.lowers === 'cc' ? await creditedTo(counted, receipts.rows.map((row) => row.id)) : null;
+    return roiStatement({ accounts, payments, receipts: wholeReceipts(receipts.rows, toCc), received: receipts.sum }, rules, asked.today);
+  };
+  return { settings, work };
+}
+
+export async function projectRoi(asked: Asked, material: RoiMaterial): Promise<RoiFigures> {
+  const { settings, work } = await roiWorker(asked, material);
   const { rules, isOwn } = rulesOf(settings, asked.project.id);
-  const counted = new Set(accounts.filter((account) => !rules.accounts.length || rules.accounts.includes(account.id)).map((account) => account.id));
-  const toCc = rules.lowers === 'cc' ? await creditedTo(counted, receipts.rows.map((row) => row.id)) : null;
-  const statement = roiStatement({
-    accounts, payments: paymentsByAccount(asked.project.id, requisitions, debits, new Set(accounts.map((account) => account.id))),
-    receipts: wholeReceipts(receipts.rows, toCc), received: receipts.sum,
-  }, rules, asked.today);
-  return { statement, rules, isOwn, onDashboard: settings.onDashboard, columns: settings.columns };
+  return { statement: await work(rules), toCome: material.toCome, rules, isOwn, onDashboard: settings.onDashboard, columns: settings.columns };
+}
+
+/** The few figures of a statement a change of rules is judged by. */
+export interface RoiGlance {
+  roiPct: number | null;
+  interest: number;
+  balance: number;
+  after: number;
+}
+const glance = (statement: RoiStatement): RoiGlance => ({ roiPct: statement.isCharged ? statement.roiAfter : statement.roiBefore, interest: statement.interest, balance: Math.max(0, statement.balance), after: statement.after });
+
+/** One project by the rules it has, and by rules not saved yet. */
+export async function tryRoiRules(asked: Asked, material: RoiMaterial, sent: unknown): Promise<{ now: RoiGlance; then: RoiGlance }> {
+  const { settings, work } = await roiWorker(asked, material);
+  const { rules } = rulesOf(settings, asked.project.id);
+  const tried = { ...rules, ...(typeof sent === 'object' && sent !== null ? sent : {}) } as RoiRules;
+  const problem = Array.isArray(tried.rates) ? rulesProblem(tried) : 'These rules cannot be read.';
+  if (problem) refuse(problem);
+  const [now, then] = await Promise.all([work(rules), work(normaliseRoiRules(tried))]);
+  return { now: glance(now), then: glance(then) };
 }
 
 /* ── Settings ────────────────────────────────────────────────────────────────────────────────── */
@@ -100,14 +130,22 @@ export interface RoiSettingsAnswer {
   mayEdit: boolean;
   /** The Cash Credit accounts to choose from, each with its rate today, if it has one. */
   accounts: { id: string; name: string; pct: number | null }[];
+  /** The last save: by whom, and when (ISO). */
+  changed: { by: string; at: string } | null;
+}
+
+/** Whether this person may open the settings; refuses otherwise. */
+export function requireRoiSettings(context: AccessRequestContext): void {
+  const viewer = dataViewer(context);
+  if (!viewer.can('View', ROI_SETTINGS_RIGHT) && !viewer.can('Edit', ROI_SETTINGS_RIGHT)) refuse(`This takes ${PROJECT_DASHBOARD} › Settings › View.`, 403);
 }
 
 export async function roiSettingsAnswer(context: AccessRequestContext): Promise<RoiSettingsAnswer> {
-  const viewer = dataViewer(context);
-  if (!viewer.can('View', ROI_SETTINGS_RIGHT) && !viewer.can('Edit', ROI_SETTINGS_RIGHT)) refuse(`This takes ${PROJECT_DASHBOARD} › Settings › View.`, 403);
+  requireRoiSettings(context);
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-  const [settings, accounts] = await Promise.all([readRoiSettings(), ccAccounts(serverReader())]);
-  return { settings, mayEdit: viewer.can('Edit', ROI_SETTINGS_RIGHT), accounts: accounts.map((account) => ({ id: account.id, name: account.name, pct: bankRateOn(account, today) })) };
+  const [stored, accounts] = await Promise.all([db().doc(SETTINGS_PATH).get(), ccAccounts(serverReader())]);
+  const [by, at] = [text(stored.data()?.updatedByName), text(stored.data()?.updatedAt)];
+  return { settings: normaliseRoiSettings(stored.data()), mayEdit: dataViewer(context).can('Edit', ROI_SETTINGS_RIGHT), changed: at ? { by: by ?? '', at } : null, accounts: accounts.map((account) => ({ id: account.id, name: account.name, pct: bankRateOn(account, today) })) };
 }
 
 /** Puts what one save changed (`RoiChanges`) into the settings as they are now, and leaves the rest alone. */

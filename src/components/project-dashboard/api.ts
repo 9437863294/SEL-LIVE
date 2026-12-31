@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { useAuth } from '@/components/auth/AuthProvider';
 import { auth } from '@/lib/firebase';
+import type { RoiRules } from '@/lib/project-dashboard/roi';
 import type { RoiChanges, RoiSettings } from '@/lib/project-dashboard/roi-settings';
 import { SECTION_NAMES, type DashboardSections, type ProjectChoice, type SectionName } from '@/lib/project-dashboard/figures';
 import { viewAsHeaders } from '@/lib/view-as';
@@ -100,12 +101,14 @@ export interface RoiSettingsAnswer {
   settings: RoiSettings;
   mayEdit: boolean;
   accounts: { id: string; name: string; pct: number | null }[];
+  changed: { by: string; at: string } | null;
 }
 
 /** The module's settings. `version` goes up with every save, for a page to start again from what is stored. */
 export function useRoiSettings(): Loaded<RoiSettingsAnswer> & { refused: boolean; version: number; reload: () => void; save: (changes: RoiChanges) => Promise<void> } {
   const { user } = useAuth();
   const userId = user?.id;
+  const userName = user?.name ?? '';
   const [turn, setTurn] = useState(0);
   const [version, setVersion] = useState(0);
   const [state, setState] = useState<{ key: string; data: RoiSettingsAnswer | null; error: string | null; refused: boolean }>({ key: '', data: null, error: null, refused: false });
@@ -121,8 +124,75 @@ export function useRoiSettings(): Loaded<RoiSettingsAnswer> & { refused: boolean
   const reload = useCallback(() => setTurn((value) => value + 1), []);
   const save = useCallback(async (changes: RoiChanges) => {
     const { settings } = await ask<{ settings: RoiSettings }>('settings', undefined, changes);
-    setState((held) => ({ ...held, data: held.data ? { ...held.data, settings } : null }));
+    setState((held) => ({ ...held, data: held.data ? { ...held.data, settings, changed: { by: userName, at: new Date().toISOString() } } : null }));
     setVersion((value) => value + 1);
-  }, []);
+  }, [userName]);
   return { data: state.data, error: state.error, refused: state.refused, loading: state.key !== key || !key, version, reload, save };
+}
+
+/* ── ROI of every project, and of rules not saved yet ────────────────────────────────────────── */
+
+export interface ReturnAnswer {
+  data: DashboardSections['roi'] | null;
+  error: string | null;
+}
+/** Projects read at one time: enough to be quick, few enough to leave the server for others. */
+const AT_ONCE = 4;
+
+/** The ROI of each project, a few at a time; each shows as soon as it is there. Give it one array that stays the same. */
+export function useProjectReturns(projects: readonly ProjectChoice[]): { answers: ReadonlyMap<string, ReturnAnswer>; done: number; busy: boolean; reload: () => void } {
+  const { user } = useAuth();
+  const userId = user?.id;
+  const [turn, setTurn] = useState(0);
+  const key = userId ? `${userId}|${turn}|${projects.map((project) => project.id).join(',')}` : '';
+  const [state, setState] = useState<{ key: string; answers: ReadonlyMap<string, ReturnAnswer> }>({ key: '', answers: new Map() });
+  useEffect(() => {
+    if (!key) return;
+    const stop = new AbortController();
+    const queue = projects.map((project) => project.id);
+    const put = (id: string, answer: ReturnAnswer) => {
+      if (!stop.signal.aborted) setState((held) => ({ key, answers: new Map(held.key === key ? held.answers : []).set(id, answer) }));
+    };
+    const read = async () => {
+      for (let id = queue.shift(); id !== undefined && !stop.signal.aborted; id = queue.shift()) {
+        const mine = id;
+        await ask<DashboardSections['roi']>(`roi?project=${encodeURIComponent(mine)}`, stop.signal).then((data) => put(mine, { data, error: null }), (error: unknown) => put(mine, { data: null, error: reason(error) }));
+      }
+    };
+    for (let reader = 0; reader < AT_ONCE; reader += 1) void read();
+    return () => stop.abort();
+  }, [key, projects]);
+  const reload = useCallback(() => setTurn((value) => value + 1), []);
+  const answers = state.key === key ? state.answers : NONE;
+  return { answers, done: answers.size, busy: answers.size < projects.length, reload };
+}
+const NONE: ReadonlyMap<string, ReturnAnswer> = new Map();
+
+export interface RoiGlance {
+  roiPct: number | null;
+  interest: number;
+  balance: number;
+  after: number;
+}
+/** What rules that are not saved yet make of one project, asked for a moment after the last change to them. */
+export function useRoiPreview(projectId: string | null, rules: RoiRules): Loaded<{ now: RoiGlance; then: RoiGlance }> {
+  const wanted = JSON.stringify(rules);
+  const key = projectId ? `${projectId}|${wanted}` : '';
+  const [state, setState] = useState<{ key: string; data: { now: RoiGlance; then: RoiGlance } | null; error: string | null }>({ key: '', data: null, error: null });
+  useEffect(() => {
+    if (!projectId) return;
+    const stop = new AbortController();
+    const soon = setTimeout(() => {
+      ask<{ now: RoiGlance; then: RoiGlance }>(`settings/preview?project=${encodeURIComponent(projectId)}&rules=${encodeURIComponent(wanted)}`, stop.signal)
+        .then((data) => !stop.signal.aborted && setState({ key: `${projectId}|${wanted}`, data, error: null }))
+        .catch((error: unknown) => !stop.signal.aborted && setState({ key: `${projectId}|${wanted}`, data: null, error: reason(error) }));
+    }, 500);
+    return () => {
+      clearTimeout(soon);
+      stop.abort();
+    };
+  }, [projectId, wanted]);
+  // The figures on screen stay while the new ones are worked out, for the same project alone.
+  const isHeld = projectId !== null && state.key.startsWith(`${projectId}|`);
+  return { data: isHeld ? state.data : null, error: state.key === key ? state.error : null, loading: Boolean(key) && state.key !== key };
 }

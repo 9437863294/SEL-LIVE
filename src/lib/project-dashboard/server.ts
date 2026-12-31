@@ -37,12 +37,12 @@ import { SUPPLY_LEDGER_STAGES, supplyStage, type SupplyDoc, type SupplyDocItem }
 import { PO_COLLECTION, type PurchaseOrder } from '@/lib/purchase-orders';
 import {
   controlFigures, creditFigures, guaranteeFigures, licenceFigures, orderFigures, paidRequisitions, paperFigures, policyFigures, siteAccountFigures, siteLabourFigures, spendFigures, staffFigures,
-  subcontractorBillFigures, tripFigures, vacancyFigures, vehicleFigures, workOrderFigures,
+  subcontractorBillFigures, tripFigures, vacancyFigures, vehicleFigures, waitingToPay, workOrderFigures,
   type BillingFigures, type ContractFacts, type DashboardSections, type Part, type ProjectChoice, type SectionName,
 } from './figures';
 import { divisionOf, type ProjectRef } from './links';
 import { headsOfAccount, projectReader, type ProjectQueries } from './project-reader';
-import { projectRoi } from './roi-server';
+import { projectRoi, requireRoiSettings, tryRoiRules, type RoiGlance, type RoiMaterial } from './roi-server';
 import { PROJECT_DASHBOARD, ROI_RIGHT } from './roi-settings';
 import { boqWorth, executionStatus, supplyStatus, type ScopeStatus } from './scopes';
 
@@ -237,6 +237,16 @@ async function requisitionsOf(asked: Asked) {
   return !found || (!found.rows.length && !DR_REGISTER.some((page) => asked.viewer.can('View', page))) ? null : found;
 }
 
+/** What ROI is worked out from, or why this person cannot have it. It takes the rights of both sides beside ROI's own. */
+async function roiMaterial(asked: Asked): Promise<{ needs: string } | { leftOut: number } | RoiMaterial> {
+  if (!asked.viewer.can('View', ROI_RIGHT, asked.project.id)) return { needs: 'Project Dashboard › ROI' };
+  const [bills, requisitions] = await Promise.all([billingOf(asked), requisitionsOf(asked)]);
+  if (!bills || !requisitions) return { needs: [bills ? [] : [BILLING_RIGHT], requisitions ? [] : [SPENDING_RIGHT]].flat().join(' and ') };
+  if (requisitions.leftOut) return { leftOut: requisitions.leftOut };
+  const { receipts = [], kpis } = bills.data;
+  return { requisitions: paidRequisitions(requisitions.rows), receipts: { rows: receipts, sum: kpis.received }, toCome: { toReceive: kpis.outstanding, retention: kpis.retentionBalance, toPay: waitingToPay(requisitions.rows) } };
+}
+
 /** What was paid and what waits for payment: Daily Requisition, and nothing beside it. */
 async function requisitionSpend(asked: Asked): Promise<DashboardSections['spend']['spend']> {
   const found = await requisitionsOf(asked);
@@ -280,15 +290,12 @@ const SECTIONS: { [Name in SectionName]: (asked: Asked) => Promise<DashboardSect
   scopes,
   billing,
   spend,
-  /** Worked out here, so no bank entry leaves the server. It takes the rights of both sides beside its own. */
+  /** Worked out here, so no bank entry leaves the server. */
   async roi(asked) {
-    if (!asked.viewer.can('View', ROI_RIGHT, asked.project.id)) return { roi: { state: 'closed', needs: 'Project Dashboard › ROI' } };
-    const [bills, requisitions] = await Promise.all([billingOf(asked), requisitionsOf(asked)]);
-    const needs = [bills ? [] : [BILLING_RIGHT], requisitions ? [] : [SPENDING_RIGHT]].flat();
-    if (!bills || !requisitions) return { roi: { state: 'closed', needs: needs.join(' and ') } };
-    if (requisitions.leftOut) return { roi: { state: 'shown', figures: null, leftOut: requisitions.leftOut } };
-    const { receipts = [], kpis } = bills.data;
-    return { roi: { state: 'shown', figures: await projectRoi(asked, paidRequisitions(requisitions.rows), { rows: receipts, sum: kpis.received }), leftOut: 0 } };
+    const material = await roiMaterial(asked);
+    if ('needs' in material) return { roi: { state: 'closed', needs: material.needs } };
+    if ('leftOut' in material) return { roi: { state: 'shown', figures: null, leftOut: material.leftOut } };
+    return { roi: { state: 'shown', figures: await projectRoi(asked, material), leftOut: 0 } };
   },
   async orders(asked) {
     const [orders, workOrders, bills] = await Promise.all([
@@ -332,4 +339,14 @@ export async function dashboardSection<Name extends SectionName>(context: Access
   const answer = await SECTIONS[name](await openProject(context, projectId));
   if ('roi' in answer && answer.roi.state === 'shown' && answer.roi.figures && !hasDays) answer.roi.figures.statement.days = [];
   return answer;
+}
+
+/** What rules not saved yet would make of one project, for the settings to show beside them. */
+export async function previewRoi(context: AccessRequestContext, projectId: string, rules: unknown): Promise<{ now: RoiGlance; then: RoiGlance }> {
+  requireRoiSettings(context);
+  const asked = await openProject(context, projectId);
+  const material = await roiMaterial(asked);
+  if ('needs' in material) throw new AccessDeniedError(`This takes ${material.needs}.`);
+  if ('leftOut' in material) throw new AccessDeniedError('Some of this project’s requisitions are not open to you.');
+  return tryRoiRules(asked, material, rules);
 }
