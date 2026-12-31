@@ -535,6 +535,24 @@ export const liveBgStatus = (
     ? bgStatusByDates(bg, extensionDueDays)
     : bg.status;
 
+/** The tabs of a guarantee's own page. Everything about one guarantee is done there. */
+export const BG_TABS = [
+  "overview",
+  "documents",
+  "extensions",
+  "invocations",
+  "cancellations",
+  "original",
+  "money",
+  "approval",
+  "history",
+] as const;
+export type BGTab = (typeof BG_TABS)[number];
+export const isBGTab = (value: unknown): value is BGTab =>
+  (BG_TABS as readonly unknown[]).includes(value);
+export const bgTabHref = (bgId: string, tab: BGTab) =>
+  `/bank-guarantee/${bgId}?show=${tab}`;
+
 /** An extension, amendment, claim or cancellation that asks nothing more of anybody. */
 export const BG_STEP_ENDED = [
   "COMPLETED",

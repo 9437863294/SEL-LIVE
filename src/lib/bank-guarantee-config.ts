@@ -114,6 +114,16 @@ export const BG_DOCUMENT_STEPS = [
   ["mandatoryClosureDocuments", "Also needed when the BG closes", "bg"],
 ] as const;
 export type BGDocumentStep = (typeof BG_DOCUMENT_STEPS)[number][0];
+export const normalizeBGDocumentType = (value: string) =>
+  value.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+/** Notes of an approval: nobody has one for a step that went ahead without an approver. */
+const APPROVAL_NOTES = ["approved bg request", "extension approval note"];
+/** What ends each of a guarantee's own steps, and so which lists are asked for then. */
+const STEP_LISTS = {
+  extensions: ["mandatoryExtensionDocuments"],
+  invocations: ["mandatoryInvocationDocuments"],
+  cancellations: ["mandatoryCancellationDocuments", "mandatoryClosureDocuments"],
+} as const satisfies Record<string, readonly BGDocumentStep[]>;
 
 export const BG_PURPOSES = [
   "EARNEST_MONEY_DEPOSIT",
@@ -189,6 +199,8 @@ export interface BGSettings
   extends Record<BGCheckKey, boolean>,
     Record<BGDocumentStep, string[]> {
   organizationId: string;
+  /** What a missing document does when an extension, a claim or a cancellation ends. */
+  documentCheck: BGCheckLevel;
   // Numbering and starting values
   referencePrefix: string;
   baseCurrency: string;
@@ -305,7 +317,9 @@ export const DEFAULT_BG_SETTINGS: BGSettings = {
     "Bank application",
     "Margin confirmation",
   ],
-  // These four were listed before but never asked for; a list starts working once it is filled in.
+  // These four were listed before but never asked for, and a company that saved its settings then
+  // still has the old lists. So a missing one is pointed out, and only stops the step if they say so.
+  documentCheck: "warn",
   mandatoryExtensionDocuments: [],
   mandatoryInvocationDocuments: [],
   mandatoryCancellationDocuments: [],
@@ -559,6 +573,10 @@ export function normaliseBGSettings(
     ...(Object.fromEntries(
       BG_DOCUMENT_STEPS.map(([key]) => [key, words(stored[key], base[key])]),
     ) as Record<BGDocumentStep, string[]>),
+    documentCheck:
+      (["off", "warn", "stop"] as const).find(
+        (level) => level === stored.documentCheck,
+      ) ?? base.documentCheck,
     purposes: orStandard(words(stored.purposes, []), base.purposes),
     currencies: orStandard(
       words(stored.currencies, []).map((entry) => entry.toUpperCase()),
@@ -584,6 +602,34 @@ export function normaliseBGSettings(
     columns: isMap(stored.columns) ? (stored.columns as BGColumnSettings) : {},
   };
 }
+
+/* ── Documents ──────────────────────────────────────────────────────────────────────────────── */
+
+/** What one list asks for. `approved`: whether somebody approved the step, or is to. */
+export function bgListedDocuments(
+  settings: BGSettings,
+  key: BGDocumentStep,
+  approved: boolean,
+): string[] {
+  const onBg = Object.values(STEP_LISTS).some((lists) =>
+    (lists as readonly string[]).includes(key),
+  );
+  if (onBg && settings.documentCheck === "off") return [];
+  return settings[key].filter(
+    (type) =>
+      approved || !APPROVAL_NOTES.includes(normalizeBGDocumentType(type)),
+  );
+}
+/** Everything asked for when an extension, a claim or a cancellation ends. */
+export const bgStepDocuments = (
+  settings: BGSettings,
+  kind: keyof typeof STEP_LISTS,
+  approved: boolean,
+): string[] => [
+  ...new Set(
+    STEP_LISTS[kind].flatMap((key) => bgListedDocuments(settings, key, approved)),
+  ),
+];
 
 /* ── Approval ───────────────────────────────────────────────────────────────────────────────── */
 

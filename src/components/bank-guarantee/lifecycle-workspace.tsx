@@ -1,34 +1,29 @@
 "use client";
 
-/** Extensions, claims and cancellations: what is under way, moving it along, and ending it. */
+/** The extensions, claims or cancellations of one guarantee: asking for one, moving it along, and ending it. */
 
-import { useMemo, useState } from "react";
-import { Check, Plus, X } from "lucide-react";
+import { useState } from "react";
+import { Plus } from "lucide-react";
+import { BGStepDecision } from "@/components/bank-guarantee/bg-decisions";
 import {
   arrangeColumns,
   BG_LIST,
   BG_PINNED,
   bgFields,
-  bgOptions,
-  BGDenied,
-  BGFailed,
-  BGLoading,
   BGStatus,
   DateText,
   FormField,
-  RefreshButton,
   useBG,
-  useBGRecords,
   type KeyedColumn,
   type Row,
 } from "@/components/bank-guarantee/bg-kit";
-import { SearchSelect } from "@/components/bill-tracking/bt-pickers";
-import { DailyStatStrip } from "@/components/daily-requisition/module-shell";
+import {
+  BGStepDocuments,
+  useBGDocuments,
+} from "@/components/bank-guarantee/document-panel";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
-import { CellLink, DataList } from "@/components/shared/data-list";
-import { FilterBar } from "@/components/shared/filter-bar";
+import { DataList } from "@/components/shared/data-list";
 import { FormDialog } from "@/components/shared/form-dialog";
-import { PageHeader } from "@/components/shared/page-header";
 import { TableCard } from "@/components/shared/table-card";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -43,17 +38,16 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import {
-  BG_COLLECTIONS,
   addBgDays,
   bgLabel,
   bgToday,
   formatBgCurrency,
   formatBgDate,
   isClosedBg,
-  toBgDate,
   type BankGuarantee,
 } from "@/lib/bank-guarantee";
-import { isNamed } from "@/lib/bank-guarantee-config";
+import { bgStepDocuments } from "@/lib/bank-guarantee-config";
+import { missingBGDocumentTypes } from "@/lib/bank-guarantee-documents";
 import { missingBGFields, type BGFormKey } from "@/lib/bank-guarantee-fields";
 import {
   BG_STEP_ENDED,
@@ -63,7 +57,6 @@ import {
   completeBGExtension,
   createBGExtension,
   createBGInvocation,
-  decideBGStep,
   requestBGCancellation,
   setBGStepStatus,
   type BGStepKind,
@@ -71,7 +64,7 @@ import {
 
 const KIND = {
   extensions: {
-    title: "BG Extensions",
+    title: "Extensions",
     one: "Extension",
     noun: "extension",
     resource: "Extension & Amendment",
@@ -81,7 +74,7 @@ const KIND = {
     end: "Complete",
   },
   invocations: {
-    title: "Claims on BGs",
+    title: "Claims",
     one: "Claim",
     noun: "claim",
     resource: "Invocation & Claims",
@@ -91,7 +84,7 @@ const KIND = {
     end: "Close Claim",
   },
   cancellations: {
-    title: "BG Cancellation & Release",
+    title: "Cancellation and release",
     one: "Cancellation",
     noun: "cancellation",
     resource: "Cancellation & Release",
@@ -142,81 +135,72 @@ const blank = {
   }),
 };
 type Form = Record<string, any>;
-type Asking = { row: Row; what: "refuse" | "finish" | "withdraw" } | null;
+type Asking = { row: Row; what: "finish" | "withdraw" } | null;
+/** Why nothing new of this kind can be started now, or "". */
+const blockedBy = (
+  kind: BGStepKind,
+  bg: BankGuarantee,
+  open: Record<BGStepKind, boolean>,
+) =>
+  isClosedBg(bg)
+    ? "This BG is closed."
+    : kind === "invocations"
+      ? ""
+      : open.extensions
+        ? "This BG has an extension that is not completed yet."
+        : open.cancellations
+          ? "This BG is being cancelled."
+          : kind === "cancellations" && open.invocations
+            ? "A claim on this BG is still open."
+            : "";
 
-export default function BGLifecycleWorkspace({
+export default function BGSteps({
   kind,
-  initialBgId,
-  embedded = false,
+  bg,
+  rows,
+  open,
+  adding,
+  onAdding,
+  onChanged,
 }: {
   kind: BGStepKind;
-  /** Arriving from a guarantee's own page: the form opens with it chosen. */
-  initialBgId?: string;
-  /** Under a tab of a page that has its own title. */
-  embedded?: boolean;
+  bg: BankGuarantee;
+  /** Those of this guarantee, the newest first. */
+  rows: Row[];
+  /** What is under way on it. */
+  open: Record<BGStepKind, boolean>;
+  adding: boolean;
+  onAdding: (open: boolean) => void;
+  onChanged: () => unknown;
 }) {
   const { toast } = useToast();
-  const { actor, may, settings, waiting } = useBG();
+  const { actor, may, settings } = useBG();
   const about = KIND[kind];
-  const mayView = may("View", about.resource);
   const mayAdd = may(about.add, about.resource);
   const mayMove =
     may("Edit", about.resource) || may("Submit to Bank", about.resource);
   const mayFinish = about.finish.some((right) => may(right, about.resource));
-  const names = useMemo(
-    () => [BG_COLLECTIONS.guarantees, BG_COLLECTIONS[kind]],
-    [kind],
-  );
-  const { rows, loading, failed, busy, reload } = useBGRecords(
-    names,
-    !waiting && mayView,
-  );
-  const [adding, setAdding] = useState(Boolean(initialBgId));
-  const [bgId, setBgId] = useState(initialBgId || "");
+  const blocked = blockedBy(kind, bg, open);
   const [form, setForm] = useState<Form>(() => blank[kind]());
   const [asking, setAsking] = useState<Asking>(null);
   const [answer, setAnswer] = useState<Form>({});
   const [working, setWorking] = useState(false);
-  const [search, setSearch] = useState("");
-  const [show, setShow] = useState<"open" | "all">("open");
+  // What the step being ended asks for, and what its BG already has.
+  const asked =
+    asking?.what === "finish"
+      ? bgStepDocuments(settings, kind, Boolean(asking.row.approvalId))
+      : [];
+  const papers = useBGDocuments({ bgId: asked.length ? bg.id : undefined });
 
-  const guarantees = rows<BankGuarantee>(BG_COLLECTIONS.guarantees);
-  const steps = useMemo(
-    () =>
-      rows(BG_COLLECTIONS[kind]).sort(
-        (a, b) =>
-          (toBgDate(b.createdAt || b.requestDate)?.getTime() || 0) -
-          (toBgDate(a.createdAt || a.requestDate)?.getTime() || 0),
-      ),
-    [kind, rows],
-  );
-  if (waiting) return <BGLoading />;
-  if (!mayView) return <BGDenied what={`see BG ${about.noun}s`} />;
-
-  const bg = guarantees.find((row) => row.id === bgId);
-  const party = (row: Row) =>
-    guarantees.find((entry) => entry.id === row.bgId) ?? row;
   const change = (changes: Form) => setForm((now) => ({ ...now, ...changes }));
   const f = bgFields(about.form, settings.fields, form, change);
   const ended = (row: Row) => BG_STEP_ENDED.includes(String(row.status));
-  const approvers =
-    kind === "extensions"
-      ? settings.extensionApprovers
-      : settings.cancellationApprovers;
-  const mayDecide = (row: Row) =>
-    kind !== "invocations" &&
-    row.status === "PENDING_APPROVAL" &&
-    may("Approve", about.resource) &&
-    (actor.role === "Super Admin" ||
-      (isNamed(approvers, actor) &&
-        (settings.allowSelfApproval || row.createdBy !== actor.userId)));
-
   const run = async (work: () => Promise<unknown>, done: string) => {
     setWorking(true);
     try {
       await work();
-      toast({ title: done });
-      reload();
+      toast({ title: done, description: bg.bankBgNumber });
+      await onChanged();
       return true;
     } catch (error) {
       toast({
@@ -229,16 +213,12 @@ export default function BGLifecycleWorkspace({
       setWorking(false);
     }
   };
-  const openForm = () => {
+  const closeForm = () => {
     setForm(blank[kind]());
-    setBgId("");
-    setAdding(true);
+    onAdding(false);
   };
   const save = async () => {
-    const missing = [
-      ...(bgId ? [] : ["Bank Guarantee"]),
-      ...missingBGFields(settings.fields, about.form, form),
-    ];
+    const missing = missingBGFields(settings.fields, about.form, form);
     if (missing.length) {
       toast({
         title: "Some fields are empty",
@@ -247,7 +227,7 @@ export default function BGLifecycleWorkspace({
       });
       return;
     }
-    const input = { bgId, ...form } as never;
+    const input = { bgId: bg.id, ...form } as never;
     const saved = await run(
       () =>
         kind === "extensions"
@@ -257,9 +237,9 @@ export default function BGLifecycleWorkspace({
             : requestBGCancellation(input, actor),
       `${about.one} recorded`,
     );
-    if (saved) setAdding(false);
+    if (saved) closeForm();
   };
-  const ask = (row: Row, what: "refuse" | "finish" | "withdraw") => {
+  const ask = (row: Row, what: "finish" | "withdraw") => {
     setAnswer(
       what === "finish"
         ? {
@@ -279,18 +259,10 @@ export default function BGLifecycleWorkspace({
   };
   const finish = async () => {
     if (!asking) return;
-    const { row, what } = asking;
+    const { row } = asking;
     const done = await run(
       () =>
-        what === "refuse"
-          ? decideBGStep(
-              kind as "extensions" | "cancellations",
-              row.id,
-              "REJECT",
-              answer.comments,
-              actor,
-            )
-          : kind === "extensions"
+        kind === "extensions"
             ? completeBGExtension(row.id, actor)
             : kind === "invocations"
               ? closeBGInvocation(
@@ -315,35 +287,27 @@ export default function BGLifecycleWorkspace({
                   },
                   actor,
                 ),
-      what === "refuse"
-        ? `${about.one} refused`
-        : kind === "cancellations"
+      kind === "cancellations"
           ? "BG closed, limit and margin released"
           : `${about.one} ${kind === "extensions" ? "completed" : "closed"}`,
     );
     if (done) setAsking(null);
   };
 
-  const term = search.trim().toLowerCase();
-  const shown = steps.filter(
-    (row) =>
-      (show === "all" || !ended(row)) &&
-      (!term ||
-        `${row.bgNumber} ${party(row).beneficiaryName} ${party(row).projectName} ${row.noticeNumber ?? ""}`
-          .toLowerCase()
-          .includes(term)),
-  );
-  const amount = (value: unknown, row: Row) => (
+  const amount = (value: unknown) => (
     <span className="whitespace-nowrap tabular-nums">
-      {formatBgCurrency(
-        Number(value || 0),
-        String(party(row).currency || "INR"),
-      )}
+      {formatBgCurrency(Number(value || 0), bg.currency)}
     </span>
   );
   const by = (row: Row) => row.createdByName || "-";
   const own: Record<BGStepKind, KeyedColumn<Row>[]> = {
     extensions: [
+      {
+        key: "requested",
+        header: "Requested",
+        mobile: "title",
+        cell: (row) => <DateText date={row.requestDate} />,
+      },
       { key: "reason", header: "Reason", cell: (row) => row.reason || "-" },
       {
         key: "from",
@@ -358,27 +322,26 @@ export default function BGLifecycleWorkspace({
       {
         key: "claim",
         header: "New claim expiry",
-        className: "hidden 2xl:table-cell",
         cell: (row) => <DateText date={row.proposedClaimExpiryDate} />,
       },
       {
         key: "commission",
         header: "Commission",
         align: "right",
-        cell: (row) => amount(row.additionalCommission, row),
+        cell: (row) => amount(row.additionalCommission),
       },
       {
         key: "margin",
         header: "Extra margin",
         align: "right",
-        className: "hidden 2xl:table-cell",
-        cell: (row) => amount(row.additionalMarginAmount, row),
+        cell: (row) => amount(row.additionalMarginAmount),
       },
     ],
     invocations: [
       {
         key: "notice",
         header: "Notice",
+        mobile: "title",
         cell: (row) => row.noticeNumber || "-",
       },
       {
@@ -390,13 +353,13 @@ export default function BGLifecycleWorkspace({
         key: "claimed",
         header: "Claimed",
         align: "right",
-        cell: (row) => amount(row.claimedAmount, row),
+        cell: (row) => amount(row.claimedAmount),
       },
       {
         key: "paid",
         header: "Paid",
         align: "right",
-        cell: (row) => amount(row.settlementAmount, row),
+        cell: (row) => amount(row.settlementAmount),
       },
       {
         key: "reason",
@@ -413,6 +376,7 @@ export default function BGLifecycleWorkspace({
       {
         key: "requested",
         header: "Requested",
+        mobile: "title",
         cell: (row) => <DateText date={row.requestDate} />,
       },
       {
@@ -430,29 +394,6 @@ export default function BGLifecycleWorkspace({
   };
   const columns = arrangeColumns<Row>(settings.columns, kind, [
     { key: "by", header: "Asked by", cell: by },
-    {
-      key: "number",
-      header: "BG number",
-      mobile: "title",
-      cell: (row) => (
-        <CellLink
-          href={`/bank-guarantee/${row.bgId}`}
-          className="font-medium text-indigo-700 hover:underline"
-        >
-          {row.bgNumber}
-        </CellLink>
-      ),
-    },
-    {
-      key: "beneficiary",
-      header: "Beneficiary",
-      cell: (row) => party(row).beneficiaryName || "-",
-    },
-    {
-      key: "project",
-      header: "Project",
-      cell: (row) => party(row).projectName || "-",
-    },
     ...own[kind],
     {
       key: "status",
@@ -472,7 +413,7 @@ export default function BGLifecycleWorkspace({
             }
           >
             <SelectTrigger
-              aria-label={`Status of ${row.bgNumber}`}
+              aria-label={`Status of the ${about.noun}`}
               className="h-8 min-w-[11rem]"
             >
               <SelectValue />
@@ -502,37 +443,12 @@ export default function BGLifecycleWorkspace({
       mobile: "footer",
       cell: (row) => (
         <span className="inline-flex flex-wrap justify-end gap-1.5">
-          {mayDecide(row) && (
-            <>
-              <Button
-                size="sm"
-                disabled={working}
-                onClick={() =>
-                  void run(
-                    () =>
-                      decideBGStep(
-                        kind as "extensions" | "cancellations",
-                        row.id,
-                        "APPROVE",
-                        "",
-                        actor,
-                      ),
-                    `${about.one} approved`,
-                  )
-                }
-              >
-                <Check className="mr-1.5 h-3.5 w-3.5" />
-                Approve
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => ask(row, "refuse")}
-              >
-                <X className="mr-1.5 h-3.5 w-3.5" />
-                Refuse
-              </Button>
-            </>
+          {kind !== "invocations" && (
+            <BGStepDecision
+              kind={kind}
+              row={row}
+              onDone={() => void onChanged()}
+            />
           )}
           {row.status === "PENDING_APPROVAL" &&
             row.createdBy === actor.userId && (
@@ -586,118 +502,60 @@ export default function BGLifecycleWorkspace({
       />
     </FormField>
   );
+  const missing = missingBGDocumentTypes(asked, papers.rows ?? []);
+  const mustAdd =
+    settings.documentCheck === "stop" &&
+    papers.rows !== null &&
+    missing.length > 0;
+  const charges = row
+    ? [row.additionalCommission, row.gstAmount, row.otherCharges].map(Number)
+    : [];
   const awaited =
     (settings.requireBeneficiaryRelease && !answer.clientReleaseReceived) ||
     (settings.requireOriginalReturn && !answer.originalBgReturned);
 
-  const actions = (
-    <>
-      {mayAdd && (
-        <Button onClick={openForm}>
-          <Plus className="mr-2 h-4 w-4" />
-          New {about.one}
-        </Button>
-      )}
-      <RefreshButton busy={busy} onClick={reload} />
-    </>
-  );
   return (
-    <div className="space-y-4">
-      {embedded ? (
-        <div className="flex flex-wrap justify-end gap-2">{actions}</div>
-      ) : (
-        <PageHeader title={about.title} actions={actions} />
-      )}
-      {failed ? (
-        <BGFailed onRetry={reload} />
-      ) : loading ? (
-        <BGLoading />
-      ) : (
-        <>
-          <DailyStatStrip
-            items={[
-              {
-                label: "Under way",
-                value: steps.filter((entry) => !ended(entry)).length,
-              },
-              kind === "invocations"
-                ? {
-                    label: "Claimed, still open",
-                    value: formatBgCurrency(
-                      steps
-                        .filter((entry) => !ended(entry))
-                        .reduce(
-                          (sum, entry) =>
-                            sum +
-                            Number(entry.claimedAmount || 0) *
-                              Number(party(entry).exchangeRate || 1),
-                          0,
-                        ),
-                      settings.baseCurrency,
-                    ),
-                  }
-                : {
-                    label: "Waiting for approval",
-                    value: steps.filter(
-                      (entry) => entry.status === "PENDING_APPROVAL",
-                    ).length,
-                  },
-              { label: "Ended", value: steps.filter(ended).length },
-            ]}
-          />
-          <TableCard
-            className={BG_LIST}
-            title={`${about.one}s`}
-            count={shown.length}
-            total={steps.length}
-            noun={about.noun}
-            toolbar={
-              <FilterBar
-                search={{
-                  value: search,
-                  onChange: setSearch,
-                  placeholder: "Search BG, party, project…",
-                }}
-              >
-                <Select
-                  value={show}
-                  onValueChange={(value) => setShow(value as typeof show)}
-                >
-                  <SelectTrigger aria-label="Show">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="open">Under way</SelectItem>
-                    <SelectItem value="all">All</SelectItem>
-                  </SelectContent>
-                </Select>
-              </FilterBar>
-            }
-          >
-            <DataList
-              frameless
-              dense
-              rows={shown}
-              columns={columns}
-              empty={
-                <p className="p-8 text-center text-sm text-muted-foreground">
-                  {steps.length
-                    ? show === "open" && !term
-                      ? "Nothing is under way. Choose All to see what has ended."
-                      : `No ${about.noun} matches.`
-                    : `No ${about.noun} recorded yet.`}
-                </p>
-              }
-            />
-          </TableCard>
-        </>
-      )}
+    <>
+      <TableCard
+        className={BG_LIST}
+        title={about.title}
+        count={rows.length}
+        noun={about.noun}
+        scroll="natural"
+        actions={
+          mayAdd ? (
+            <Button
+              type="button"
+              size="sm"
+              disabled={Boolean(blocked)}
+              onClick={() => onAdding(true)}
+            >
+              <Plus className="mr-1.5 h-4 w-4" />
+              New {about.one}
+            </Button>
+          ) : undefined
+        }
+        footer={mayAdd && blocked ? blocked : undefined}
+      >
+        <DataList
+          frameless
+          dense
+          rows={rows}
+          columns={columns}
+          empty={
+            <p className="p-5 text-sm text-muted-foreground">
+              No {about.noun} recorded yet.
+            </p>
+          }
+        />
+      </TableCard>
 
       <FormDialog
-        open={adding && mayAdd && !loading}
-        onOpenChange={(open) => !working && setAdding(open)}
+        open={adding && mayAdd && !blocked}
+        onOpenChange={(next) => !next && !working && closeForm()}
         size="lg"
         title={`New ${about.one}`}
+        description={`${bg.bankBgNumber} · ${formatBgCurrency(bg.currentAmount, bg.currency)} · expires ${formatBgDate(bg.currentExpiryDate)} · claim until ${formatBgDate(bg.currentClaimExpiryDate)}`}
         submitting={working}
         submitLabel={
           kind !== "invocations" && settings.approvalRequired
@@ -710,25 +568,6 @@ export default function BGLifecycleWorkspace({
         }}
       >
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <FormField id="bg-step-bg" label="Bank Guarantee" required wide>
-            <SearchSelect
-              id="bg-step-bg"
-              value={bgId}
-              onChange={setBgId}
-              options={bgOptions(
-                guarantees.filter((entry) => !isClosedBg(entry)),
-              )}
-              placeholder="Choose"
-              searchPlaceholder="BG number, beneficiary or project"
-            />
-            {bg && (
-              <p className="text-[11px] text-muted-foreground">
-                {formatBgCurrency(bg.currentAmount, bg.currency)} · expires{" "}
-                {formatBgDate(bg.currentExpiryDate)} · claim until{" "}
-                {formatBgDate(bg.currentClaimExpiryDate)}
-              </p>
-            )}
-          </FormField>
           {kind === "extensions" && (
             <>
               {f.date("proposedExpiryDate", {
@@ -738,7 +577,7 @@ export default function BGLifecycleWorkspace({
                     proposedExpiryDate: value,
                     proposedClaimExpiryDate: addBgDays(
                       value,
-                      bg?.claimPeriodDays ?? settings.defaultClaimPeriodDays,
+                      bg.claimPeriodDays ?? settings.defaultClaimPeriodDays,
                     ),
                   }),
               })}
@@ -766,7 +605,7 @@ export default function BGLifecycleWorkspace({
                   onPick: (claimType) =>
                     change({
                       claimType,
-                      ...(claimType === "FULL" && bg
+                      ...(claimType === "FULL"
                         ? { claimedAmount: bg.currentAmount }
                         : {}),
                     }),
@@ -801,23 +640,17 @@ export default function BGLifecycleWorkspace({
         open={Boolean(asking) && asking?.what !== "withdraw"}
         onOpenChange={(open) => !open && !working && setAsking(null)}
         size="md"
-        title={
-          asking?.what === "refuse"
-            ? `Refuse the ${about.noun} of ${row?.bgNumber}`
-            : `${about.end}: ${row?.bgNumber}`
-        }
+        title={`${about.end}: ${bg.bankBgNumber}`}
         description={
-          asking?.what === "refuse"
-            ? "The BG goes back to what it was."
-            : kind === "extensions"
+          kind === "extensions"
               ? `Expiry becomes ${formatBgDate(row?.proposedExpiryDate)} and claim expiry ${formatBgDate(row?.proposedClaimExpiryDate)}.`
               : kind === "invocations"
                 ? "What the bank paid comes off the BG amount and its bank limit."
                 : "The bank limit, fixed deposits and cash margin it holds are given back."
         }
         submitting={working}
-        submitLabel={asking?.what === "refuse" ? "Refuse" : about.end}
-        submitDisabled={asking?.what === "refuse" && !answer.comments?.trim()}
+        submitLabel={about.end}
+        submitDisabled={mustAdd || Boolean(papers.adding)}
         onSubmit={(event) => {
           event.preventDefault();
           void finish();
@@ -854,11 +687,22 @@ export default function BGLifecycleWorkspace({
               </div>
             </>
           )}
-          {!(asking?.what === "finish" && kind === "extensions") && (
+          {asked.length > 0 && (
+            <BGStepDocuments
+              papers={papers}
+              types={asked}
+              missing={missing}
+              note={
+                settings.documentCheck === "stop"
+                  ? `Add what is missing to ${kind === "extensions" ? "complete this extension" : kind === "invocations" ? "close this claim" : "close this BG"}.`
+                  : "You can go on without them. What is missing is recorded."
+              }
+            />
+          )}
+          {kind !== "extensions" && (
             <FormField
               id="bg-answer-comments"
-              label={asking?.what === "refuse" ? "Reason" : "Remarks"}
-              required={asking?.what === "refuse"}
+              label="Remarks"
               wide
             >
               <Textarea
@@ -872,11 +716,15 @@ export default function BGLifecycleWorkspace({
           )}
           {row && asking?.what === "finish" && kind === "extensions" && (
             <p className="col-span-full text-sm text-muted-foreground">
-              Commission{" "}
-              {formatBgCurrency(Number(row.additionalCommission || 0))}, GST{" "}
-              {formatBgCurrency(Number(row.gstAmount || 0))} and other charges{" "}
-              {formatBgCurrency(Number(row.otherCharges || 0))} are added to the
-              BG and to Commission Reconciliation.
+              {charges.some((charge) => charge > 0) ? (
+                <>
+                  Commission {amount(charges[0])}, GST {amount(charges[1])} and
+                  other charges {amount(charges[2])} are added to the BG and to
+                  Commission Reconciliation.
+                </>
+              ) : (
+                "No commission or charges were entered for this extension."
+              )}
             </p>
           )}
         </div>
@@ -885,7 +733,7 @@ export default function BGLifecycleWorkspace({
         open={asking?.what === "withdraw"}
         onOpenChange={(open) => !open && setAsking(null)}
         title={`Withdraw this ${about.noun}?`}
-        description={`BG ${row?.bgNumber ?? ""} goes back to what its dates say.`}
+        description={`BG ${bg.bankBgNumber} goes back to what its dates say.`}
         confirmLabel="Withdraw"
         loading={working}
         onConfirm={async () => {
@@ -899,6 +747,6 @@ export default function BGLifecycleWorkspace({
             setAsking(null);
         }}
       />
-    </div>
+    </>
   );
 }

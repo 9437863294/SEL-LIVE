@@ -1,9 +1,11 @@
 import { redirect } from "next/navigation";
+import { bgTabHref } from "@/lib/bank-guarantee";
+
 export default async function Page({
   params,
 }: {
   params: Promise<{ bgId: string }>;
 }) {
   const { bgId } = await params;
-  redirect(`/bank-guarantee/invocations?bgId=${bgId}`);
+  redirect(`${bgTabHref(bgId, "invocations")}&start=1`);
 }

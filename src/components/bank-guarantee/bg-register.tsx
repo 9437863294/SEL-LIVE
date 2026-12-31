@@ -8,6 +8,7 @@ import { Download, FilePlus2, Plus } from "lucide-react";
 import {
   BGDecisionButtons,
   useBGApproval,
+  useBGStepApproval,
 } from "@/components/bank-guarantee/bg-decisions";
 import {
   arrangeColumns,
@@ -25,6 +26,10 @@ import {
   useBG,
   useBGRecords,
 } from "@/components/bank-guarantee/bg-kit";
+import BGStepsWaiting, {
+  BG_WAITING_STEPS,
+  waitingBGSteps,
+} from "@/components/bank-guarantee/steps-waiting";
 import { DailyStatStrip } from "@/components/daily-requisition/module-shell";
 import { SearchSelect } from "@/components/bill-tracking/bt-pickers";
 import { CellLink, DataList } from "@/components/shared/data-list";
@@ -35,6 +40,7 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   BG_COLLECTIONS,
+  BG_STEP_ENDED,
   bgBaseAmount,
   bgLabel,
   daysToBgDate,
@@ -49,8 +55,10 @@ import {
 
 import {
   BG_NEEDS,
+  BG_STEP_NEEDS,
   bgHasNeed,
   isBGNeed,
+  isBGStepNeed,
 } from "@/lib/bank-guarantee-dashboard";
 
 const NAMES = [BG_COLLECTIONS.guarantees, BG_COLLECTIONS.requests];
@@ -79,8 +87,15 @@ export default function BGRegister({
 }) {
   const { may, mayAddDirect, settings, waiting } = useBG();
   const approvalOf = useBGApproval();
+  const stepIsMine = useBGStepApproval();
   const approvals = mode === "approvals";
-  const mayView = may("View", approvals ? "Pending Approvals" : "BG Register");
+  // Who approves the changes to issued BGs decides them here, with or without the requests.
+  const seesRequests = may("View", "Pending Approvals");
+  const mayView = approvals
+    ? seesRequests ||
+      may("Approve", "Extension & Amendment") ||
+      may("Approve", "Cancellation & Release")
+    : may("View", "BG Register");
   const mayExport = may("Export", "BG Register");
   const { rows, loading, failed, busy, reload } = useBGRecords(
     NAMES,
@@ -96,8 +111,19 @@ export default function BGRegister({
   const [purpose, setPurpose] = useState(start.purpose ?? "");
   // Null until somebody chooses: the register then opens as Data Control says.
   const [chosenState, setState] = useState<string | null>(
-    isBGNeed(start.show) ? start.show : null,
+    isBGNeed(start.show) || isBGStepNeed(start.show) ? start.show : null,
   );
+  // Read only when they are asked for: what waits for approval, or one kind of thing under way.
+  const beside = useMemo<readonly string[]>(
+    () =>
+      approvals
+        ? BG_WAITING_STEPS
+        : isBGStepNeed(chosenState)
+          ? [BG_COLLECTIONS[BG_STEP_NEEDS[chosenState].records]]
+          : [],
+    [approvals, chosenState],
+  );
+  const steps = useBGRecords(beside, !waiting && mayView && beside.length > 0);
 
   const guarantees = useMemo(
     () =>
@@ -139,6 +165,19 @@ export default function BGRegister({
     (showing === "guarantees" && settings.data.registerShows === "live"
       ? "LIVE"
       : "");
+  const underWay = isBGStepNeed(state)
+    ? new Set(
+        steps
+          .rows(BG_COLLECTIONS[BG_STEP_NEEDS[state].records])
+          .filter((row) => !BG_STEP_ENDED.includes(String(row.status)))
+          .map((row) => String(row.bgId)),
+      )
+    : null;
+  const waitingSteps = approvals ? waitingBGSteps(steps.rows) : [];
+  const reloadAll = () => {
+    reload();
+    if (beside.length) steps.reload();
+  };
   const term = search.trim().toLowerCase();
   const holds = (texts: Array<string | undefined>) =>
     !term || texts.join(" ").toLowerCase().includes(term);
@@ -151,9 +190,11 @@ export default function BGRegister({
       (!state ||
         (state === "LIVE"
           ? !isClosedBg(bg)
-          : isBGNeed(state)
-            ? bgHasNeed(bg, state)
-            : bg.status === state)) &&
+          : underWay
+            ? underWay.has(bg.id)
+            : isBGNeed(state)
+              ? bgHasNeed(bg, state)
+              : bg.status === state)) &&
       holds([
         bg.bankBgNumber,
         bg.internalReferenceNumber,
@@ -182,9 +223,10 @@ export default function BGRegister({
       ]),
   );
   const open = shownGuarantees.filter((bg) => !isClosedBg(bg));
-  const mine = waitingRequests.filter(
-    (request) => approvalOf(request).actions.length > 0,
-  );
+  const mine =
+    waitingRequests.filter((request) => approvalOf(request).actions.length > 0)
+      .length +
+    waitingSteps.filter(({ kind, step }) => stepIsMine(kind, step)).length;
 
   const high = settings.data.highValueAmount;
   const money = (value: number, currency: string) => (
@@ -473,10 +515,16 @@ export default function BGRegister({
               ),
             ).map(({ value }) => ({ value, label: bgLabel(value) })),
             ...(showing === "guarantees"
-              ? Object.entries(BG_NEEDS)
-                  // "Extension due" is a status of its own already.
-                  .filter(([key]) => key !== "due" || state === "due")
-                  .map(([value, label]) => ({ value, label }))
+              ? [
+                  ...Object.entries(BG_NEEDS)
+                    // "Extension due" is a status of its own already.
+                    .filter(([key]) => key !== "due" || state === "due")
+                    .map(([value, label]) => ({ value, label })),
+                  ...Object.entries(BG_STEP_NEEDS)
+                    // So are the others, as a rule; an amendment leaves the status alone.
+                    .filter(([key]) => key === "amending" || state === key)
+                    .map(([value, { label }]) => ({ value, label })),
+                ]
               : []),
           ]}
         />
@@ -610,28 +658,31 @@ export default function BGRegister({
                 Export
               </Button>
             )}
-            <RefreshButton busy={busy} onClick={reload} />
+            <RefreshButton busy={busy || steps.busy} onClick={reloadAll} />
           </>
         }
       />
       {approvals && !settings.approvalRequired && (
         <BGNotice>
           Approval is turned off in BG Settings, so nothing new will come here.
-          Requests already waiting can still be decided.
+          What is already waiting can still be decided.
         </BGNotice>
       )}
-      {failed ? (
-        <BGFailed onRetry={reload} />
-      ) : loading ? (
+      {failed || (beside.length > 0 && steps.failed) ? (
+        <BGFailed onRetry={reloadAll} />
+      ) : loading || steps.loading ? (
         <BGLoading />
       ) : approvals ? (
         <>
           <DailyStatStrip
             items={[
-              { label: "Waiting for approval", value: waitingRequests.length },
-              { label: "Waiting for you", value: mine.length },
-              {
-                label: `Amount (${settings.baseCurrency})`,
+              ...(seesRequests
+                ? [{ label: "Requests waiting", value: waitingRequests.length }]
+                : []),
+              { label: "Changes waiting", value: waitingSteps.length },
+              { label: "Waiting for you", value: mine },
+              ...(seesRequests ? [{
+                label: `Requested amount (${settings.baseCurrency})`,
                 value: formatBgCurrency(
                   waitingRequests.reduce(
                     (sum, row) =>
@@ -640,10 +691,11 @@ export default function BGRegister({
                   ),
                   settings.baseCurrency,
                 ),
-              },
+              }] : []),
             ]}
           />
-          {requestList}
+          {seesRequests && requestList}
+          <BGStepsWaiting steps={waitingSteps} onDone={steps.reload} />
         </>
       ) : (
         <>

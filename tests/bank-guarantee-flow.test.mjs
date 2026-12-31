@@ -379,12 +379,56 @@ test('closing a BG follows the checks: release, original, confirmation, document
   await assert.rejects(close(), /the beneficiary's release and the original BG/);
   await saveBGSettings({ allowReleaseException: false }, asha);
   await assert.rejects(close({ authorizedOverride: true }), /Still awaited/);
-  await saveBGSettings({ requireOriginalReturn: false, mandatoryClosureDocuments: ['Release letter'] }, asha);
+  await saveBGSettings({ requireOriginalReturn: false, mandatoryClosureDocuments: ['Release letter'], documentCheck: 'stop' }, asha);
   await assert.rejects(close({ clientReleaseReceived: true }), /Add these documents.*Release letter/);
   const { place } = await import('./helpers/browser-firestore.mjs');
   place('bgDocuments/d1', { organizationId: 'org', bgId: id, documentType: 'Release letter', status: 'ACTIVE' });
   await close({ clientReleaseReceived: true });
   assert.deepEqual([read(`bankGuarantees/${id}`).status, read(`bgCancellations/${step}`).closedAsException], ['CLOSED', false]);
+});
+
+// The lists a company saved before they were ever asked for.
+const OLD_LISTS = {
+  mandatoryExtensionDocuments: ['Client extension request or project confirmation', 'Extension approval note'],
+  mandatoryInvocationDocuments: ['Invocation notice'],
+  mandatoryClosureDocuments: ['Margin release confirmation'],
+};
+const CLIENT = OLD_LISTS.mandatoryExtensionDocuments[0];
+
+test('a missing document is pointed out and recorded, and does not hold up an extension, a claim or a closure', async () => {
+  reset({ 'bankLimits/l1': LIMIT, ...settings({ approvalRequired: false, ...OLD_LISTS }) });
+  const id = await addBankGuaranteeDirectly(issued(), asha);
+  const step = await createBGExtension(extension(id), asha);
+  await completeBGExtension(step, asha);
+  // Nobody approved it, so its approval note is not missed.
+  assert.deepEqual([read(`bgExtensions/${step}`).status, read(`bgExtensions/${step}`).missingDocuments], ['COMPLETED', [CLIENT]]);
+  assert.match(list('auditLogs').find((row) => row.action === 'BG_EXTENSION_COMPLETED').summary, /extended, without: Client extension request/);
+  const claim = await createBGInvocation({ bgId: id, noticeNumber: 'N', noticeDate: day(0), receivedDate: day(0), claimType: 'PARTIAL', claimedAmount: 100, claimReason: 'Delay', legalReviewRequired: false }, asha);
+  await closeBGInvocation(claim, { settlementAmount: 0, settlementDate: day(0) }, asha);
+  assert.deepEqual(read(`bgInvocations/${claim}`).missingDocuments, ['Invocation notice']);
+  const closing = await requestBGCancellation(cancellation(id, { clientReleaseReceived: true, originalBgReturned: true }), asha);
+  await completeBGCancellation(closing, { bankConfirmationDate: day(0), cancellationEffectiveDate: day(0), bankReference: 'R' }, asha);
+  assert.deepEqual([read(`bankGuarantees/${id}`).status, read(`bgCancellations/${closing}`).missingDocuments], ['CLOSED', ['Margin release confirmation']]);
+});
+
+test('set to Stop, an extension waits for its documents, and for the approval note only where there was an approval', async () => {
+  const { place } = await import('./helpers/browser-firestore.mjs');
+  reset({ 'bankLimits/l1': LIMIT, ...settings({ approvalRequired: false, documentCheck: 'stop', ...OLD_LISTS }) });
+  const id = await addBankGuaranteeDirectly(issued(), asha);
+  const step = await createBGExtension(extension(id), asha);
+  await assert.rejects(completeBGExtension(step, asha), (error) => error.message.includes(CLIENT) && !error.message.includes('approval note'));
+  assert.equal(read(`bgExtensions/${step}`).status, 'APPROVED');
+  place('bgDocuments/d1', { organizationId: 'org', bgId: id, documentType: CLIENT, status: 'ACTIVE' });
+  await completeBGExtension(step, asha);
+  assert.deepEqual(read(`bgExtensions/${step}`).missingDocuments, []);
+
+  await saveBGSettings({ approvalRequired: true, extensionApprovers: people('u-ravi') }, asha);
+  const next = await createBGExtension({ ...extension(id), proposedExpiryDate: day(900), proposedClaimExpiryDate: day(990) }, asha);
+  await decideBGStep('extensions', next, 'APPROVE', '', ravi);
+  await assert.rejects(completeBGExtension(next, asha), /: Extension approval note\.$/);
+  await saveBGSettings({ documentCheck: 'off' }, asha);
+  await completeBGExtension(next, asha);
+  assert.deepEqual([read(`bgExtensions/${next}`).status, read(`bgExtensions/${next}`).missingDocuments], ['COMPLETED', []]);
 });
 
 test('a completed amendment changes the BG once: the amount and limit, or the dates', async () => {

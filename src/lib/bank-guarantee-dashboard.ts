@@ -84,6 +84,17 @@ export type BGNeed = keyof typeof BG_NEEDS;
 export const isBGNeed = (value: unknown): value is BGNeed =>
   typeof value === "string" && Object.keys(BG_NEEDS).includes(value);
 
+/** Known from what is under way beside a guarantee, so the register reads those records for them. */
+export const BG_STEP_NEEDS = {
+  extending: { label: "Extension under way", records: "extensions" },
+  amending: { label: "Amendment under way", records: "amendments" },
+  claimed: { label: "Claim open", records: "invocations" },
+  cancelling: { label: "Cancellation under way", records: "cancellations" },
+} as const;
+export type BGStepNeed = keyof typeof BG_STEP_NEEDS;
+export const isBGStepNeed = (value: unknown): value is BGStepNeed =>
+  typeof value === "string" && Object.keys(BG_STEP_NEEDS).includes(value);
+
 export const bgMarginHeld = (
   bg: Pick<
     BankGuarantee,
@@ -714,8 +725,8 @@ export function bgDashboard(
     tone: "danger",
     title: `${many(claims.open, "claim")} open`,
     detail: `${short(claims.openAmount)} claimed`,
-    href: "/bank-guarantee/invocations",
-    resource: "Invocation & Claims",
+    href: "/bank-guarantee/register?show=claimed",
+    resource: "BG Register",
   });
   need(
     "over",
@@ -794,16 +805,16 @@ export function bgDashboard(
     tone: "warning",
     title: `${many(extensions.waiting, "extension")} waiting for approval`,
     detail: `${extensions.open} under way in all`,
-    href: "/bank-guarantee/extensions",
-    resource: "Extension & Amendment",
+    href: "/bank-guarantee/approvals",
+    resource: "Pending Approvals",
   });
   add(cancellations.waiting, {
     key: "cancellations",
     tone: "warning",
     title: `${many(cancellations.waiting, "cancellation")} waiting for approval`,
     detail: `${cancellations.open} under way in all`,
-    href: "/bank-guarantee/cancellations",
-    resource: "Cancellation & Release",
+    href: "/bank-guarantee/approvals",
+    resource: "Pending Approvals",
   });
   add(charges.unsettled, {
     key: "charges",

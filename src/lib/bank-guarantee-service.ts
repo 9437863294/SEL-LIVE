@@ -32,7 +32,6 @@ import {
 } from "@/lib/fixed-deposit-service";
 import {
   missingBGDocumentTypes,
-  normalizeBGDocumentType,
 } from "@/lib/bank-guarantee-documents";
 import {
   bgSettingsReference,
@@ -50,6 +49,7 @@ import {
   bgToday,
   isClosedBg,
   toBgDateInput,
+  bgTabHref,
   calculateBgAvailableLimit,
   calculateBgMargin,
   calculateCommission,
@@ -64,6 +64,8 @@ import {
   approvalPlan,
   approvalPosition,
   bgChangeRule,
+  bgListedDocuments,
+  bgStepDocuments,
   dateWindowProblem,
   isNamed,
   namesNobody,
@@ -513,21 +515,33 @@ function assertFields(
   const missing = missingBGFields(settings.fields, form, values);
   if (missing.length) throw new Error(`Fill in: ${missing.join(", ")}.`);
 }
-/** Refuses while a document this step needs is not on the guarantee. */
-async function assertDocuments(types: string[], bgId: string, step: string) {
-  if (!types.length) return;
+/** The documents a step asks for that are not on the guarantee. Refuses when the settings say to stop. */
+async function missingForStep(
+  settings: BGSettings,
+  kind: BGStepKind,
+  step: Record<string, any>,
+  ending: string,
+): Promise<string[]> {
+  const types = bgStepDocuments(settings, kind, Boolean(step.approvalId));
+  if (!types.length) return [];
   const snapshot = await getDocs(
-    query(collection(db, BG_COLLECTIONS.documents), where("bgId", "==", bgId)),
+    query(
+      collection(db, BG_COLLECTIONS.documents),
+      where("bgId", "==", String(step.bgId)),
+    ),
   );
   const missing = missingBGDocumentTypes(
     types,
     snapshot.docs.map((entry) => entry.data()),
   );
-  if (missing.length)
+  if (missing.length && settings.documentCheck === "stop")
     throw new Error(
-      `Add these documents to the BG before ${step}: ${missing.join(", ")}.`,
+      `Add these documents to the BG before ${ending}: ${missing.join(", ")}.`,
     );
+  return missing;
 }
+const without = (missing: string[]) =>
+  missing.length ? `, without: ${missing.join(", ")}` : "";
 /** An assignment that holds part of a deposit: put to use, or only reserved. */
 const HOLDING_FD = [
   ...ACTIVE_ASSIGNMENT_STATUSES,
@@ -1355,7 +1369,6 @@ export async function reserveBGFdMargin(
 }
 
 /** The signed approval among the issuance documents: a request that needed none has none to upload. */
-const APPROVED_REQUEST_DOCUMENT = normalizeBGDocumentType("Approved BG request");
 
 export async function issueBankGuarantee(
   input: BGIssuanceInput,
@@ -1444,12 +1457,11 @@ export async function issueBankGuarantee(
       throw new Error("Only a fully approved BG request can be issued.");
     // Goes by how this request was approved, not by how the switch stands today.
     const missingDocuments = missingBGDocumentTypes(
-      request.approvalStatus === "NOT_REQUIRED"
-        ? settings.mandatoryIssuanceDocuments.filter(
-            (type) =>
-              normalizeBGDocumentType(type) !== APPROVED_REQUEST_DOCUMENT,
-          )
-        : settings.mandatoryIssuanceDocuments,
+      bgListedDocuments(
+        settings,
+        "mandatoryIssuanceDocuments",
+        request.approvalStatus !== "NOT_REQUIRED",
+      ),
       requestDocuments.map((item) => item.data()),
     );
     if (missingDocuments.length)
@@ -2585,14 +2597,14 @@ export async function decideBGStep(
       action: `${STEP[kind].record}_${approved ? "APPROVED" : "REJECTED"}`,
       summary: `${bg.bankBgNumber}: ${STEP[kind].name} ${approved ? "approved" : "refused"}`,
       reason: comments,
-      page: `/bank-guarantee/${kind}`,
+      page: bgTabHref(bg.id, kind),
     });
     raised = notify(transaction, actor, settings, {
       kind: "stepDecided",
       title: `BG ${STEP[kind].name} ${approved ? "approved" : "refused"}`,
       message: `${bg.bankBgNumber}${comments ? `: ${comments}` : ""}`,
       tell: { userIds: [String(step.createdBy || "")], roles: [] },
-      pageUrl: `/bank-guarantee/${kind}?bgId=${bg.id}`,
+      pageUrl: bgTabHref(bg.id, kind),
       recordId: id,
     });
   });
@@ -2640,7 +2652,7 @@ export async function setBGStepStatus(
       summary: `${bg.bankBgNumber}: ${STEP[kind].name} ${withdraw ? "withdrawn" : `now ${status}`}`,
       previousValue: { status: step.status },
       newValue: { status },
-      page: `/bank-guarantee/${kind}`,
+      page: bgTabHref(bg.id, kind),
     });
   });
 }
@@ -2769,7 +2781,7 @@ export async function createBGExtension(
         claimExpiry: input.proposedClaimExpiryDate,
       },
       reason: input.reason || "",
-      page: "/bank-guarantee/extensions",
+      page: bgTabHref(bg.id, "extensions"),
     });
     if (approvalRequired)
       raised = notify(transaction, actor, settings, {
@@ -2779,7 +2791,7 @@ export async function createBGExtension(
         tell: namesNobody(extensionApprovers)
           ? toRoles("Finance Manager")
           : extensionApprovers,
-        pageUrl: `/bank-guarantee/extensions?bgId=${bg.id}`,
+        pageUrl: "/bank-guarantee/approvals",
         recordId: extensionRef.id,
       });
     return extensionRef.id;
@@ -2800,9 +2812,10 @@ export async function completeBGExtension(extensionId: string, actor: BGActor) {
   const settings = await loadBGSettings(actor.organizationId);
   const stored = await getDoc(doc(db, BG_COLLECTIONS.extensions, extensionId));
   if (!stored.exists()) throw new Error("BG extension was not found.");
-  await assertDocuments(
-    settings.mandatoryExtensionDocuments,
-    String(stored.data().bgId),
+  const missing = await missingForStep(
+    settings,
+    "extensions",
+    stored.data(),
     "completing the extension",
   );
   const others = await openSteps(String(stored.data().bgId), extensionId);
@@ -2853,6 +2866,7 @@ export async function completeBGExtension(extensionId: string, actor: BGActor) {
     });
     transaction.update(stepRef, {
       status: "COMPLETED",
+      missingDocuments: missing,
       completedBy: actor.userId,
       completedByName: actor.userName,
       completedAt: now(),
@@ -2870,7 +2884,7 @@ export async function completeBGExtension(extensionId: string, actor: BGActor) {
       recordId: extensionId,
       bgId: bg.id,
       action: "BG_EXTENSION_COMPLETED",
-      summary: `${bg.bankBgNumber} extended`,
+      summary: `${bg.bankBgNumber} extended${without(missing)}`,
       previousValue: { expiry: bg.currentExpiryDate },
       newValue: { expiry, claimExpiry: claim },
       page: `/bank-guarantee/${bg.id}`,
@@ -2956,7 +2970,7 @@ export async function createBGInvocation(
         noticeNumber: input.noticeNumber,
       },
       reason: input.claimReason || "",
-      page: "/bank-guarantee/invocations",
+      page: bgTabHref(bg.id, "invocations"),
     });
     return ref.id;
   });
@@ -2973,9 +2987,10 @@ export async function closeBGInvocation(
     doc(db, BG_COLLECTIONS.invocations, invocationId),
   );
   if (!stored.exists()) throw new Error("This claim was not found.");
-  await assertDocuments(
-    settings.mandatoryInvocationDocuments,
-    String(stored.data().bgId),
+  const missing = await missingForStep(
+    settings,
+    "invocations",
+    stored.data(),
     "closing the claim",
   );
   const paid = roundBg(input.settlementAmount);
@@ -3004,6 +3019,7 @@ export async function closeBGInvocation(
       settlementAmount: paid,
       settlementDate: settled,
       settlementComments: input.comments || "",
+      missingDocuments: missing,
       ...stampOf(actor),
     });
     transaction.update(bgRef, {
@@ -3021,7 +3037,7 @@ export async function closeBGInvocation(
       recordId: invocationId,
       bgId: bg.id,
       action: "BG_INVOCATION_CLOSED",
-      summary: `Claim on ${bg.bankBgNumber} closed${paid ? `; ${paid} paid` : " without payment"}`,
+      summary: `Claim on ${bg.bankBgNumber} closed${paid ? `; ${paid} paid` : " without payment"}${without(missing)}`,
       previousValue: { currentAmount: bg.currentAmount },
       newValue: { currentAmount: left, settlementAmount: paid },
       reason: input.comments || "",
@@ -3130,7 +3146,7 @@ export async function requestBGCancellation(
       action: "BG_CANCELLATION_REQUESTED",
       summary: `Cancellation requested for ${bg.bankBgNumber}`,
       reason: input.reason || "",
-      page: "/bank-guarantee/cancellations",
+      page: bgTabHref(bg.id, "cancellations"),
     });
     if (approvalRequired)
       raised = notify(transaction, actor, settings, {
@@ -3140,7 +3156,7 @@ export async function requestBGCancellation(
         tell: namesNobody(cancellationApprovers)
           ? toRoles("Finance Manager")
           : cancellationApprovers,
-        pageUrl: `/bank-guarantee/cancellations?bgId=${bg.id}`,
+        pageUrl: "/bank-guarantee/approvals",
         recordId: cancellationRef.id,
       });
     return cancellationRef.id;
@@ -3173,14 +3189,10 @@ export async function completeBGCancellation(
     id: cancellationSnapshot.id,
     ...cancellationSnapshot.data(),
   } as BGCancellation;
-  await assertDocuments(
-    [
-      ...new Set([
-        ...settings.mandatoryCancellationDocuments,
-        ...settings.mandatoryClosureDocuments,
-      ]),
-    ],
-    cancellation.bgId,
+  const missing = await missingForStep(
+    settings,
+    "cancellations",
+    cancellation,
     "closing it",
   );
   const released =
@@ -3299,6 +3311,7 @@ export async function completeBGCancellation(
       clientReleaseReceived: released,
       originalBgReturned: returned,
       closedAsException: awaited.length > 0,
+      missingDocuments: missing,
       completedBy: actor.userId,
       completedByName: actor.userName,
       completedAt: now(),
@@ -3309,7 +3322,7 @@ export async function completeBGCancellation(
       recordId: cancellationId,
       bgId: bg.id,
       action: "BG_CLOSED",
-      summary: `${bg.bankBgNumber} cancelled, limit and collateral released`,
+      summary: `${bg.bankBgNumber} cancelled, limit and collateral released${without(missing)}`,
       previousValue: { status: bg.status },
       newValue: { status: "CLOSED", fdAssignmentsReleased: assignments.length },
       reason: input.comments || cancellation.reason,

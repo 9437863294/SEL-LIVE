@@ -1,5 +1,16 @@
-import BGEntityWorkspace from "@/components/bank-guarantee/entity-workspace";
+import { redirect } from "next/navigation";
+import { bgTabHref } from "@/lib/bank-guarantee";
 
-export default function Page() {
-  return <BGEntityWorkspace kind="documents" />;
+/** Done on each BG's own page now. Kept for older links and notifications. */
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<{ bgId?: string }>;
+}) {
+  const { bgId } = await searchParams;
+  redirect(
+    bgId
+      ? bgTabHref(bgId, "documents")
+      : "/bank-guarantee/register",
+  );
 }

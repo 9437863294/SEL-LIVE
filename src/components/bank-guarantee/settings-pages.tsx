@@ -4,6 +4,7 @@
 
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { BGNotice, FormField } from "@/components/bank-guarantee/bg-kit";
+import { Choice, Line } from "@/components/bank-guarantee/settings-control";
 import {
   Block,
   ListEditor,
@@ -267,6 +268,7 @@ export function StageEditor({
 
 const written = (text: string) => text;
 const DOCUMENTS = [
+  "documentCheck",
   ...BG_DOCUMENT_STEPS.map(([key]) => key),
   "documentTypes",
 ] as const;
@@ -274,6 +276,23 @@ export function DocumentSettings() {
   const { draft, dirty, change } = useBGDraft(DOCUMENTS);
   return (
     <SettingsPage title="Documents" draft={draft} dirty={dirty}>
+      <Block title="When a document is missing">
+        <Line
+          label="At the end of an extension, a claim or a cancellation"
+          tip="Off asks for none. Warn shows what is missing, lets the step end, and records it. Stop holds the step until every document is added."
+        >
+          <Choice
+            label="When a document is missing"
+            value={draft.documentCheck}
+            options={[
+              ["off", "Off"],
+              ["warn", "Warn"],
+              ["stop", "Stop"],
+            ]}
+            onChange={(documentCheck) => change({ documentCheck })}
+          />
+        </Line>
+      </Block>
       {BG_DOCUMENT_STEPS.map(([key, label]) => (
         <Block
           key={key}
@@ -283,7 +302,9 @@ export function DocumentSettings() {
               ? "Asked for only while approval is on, because it is the approvers who read them."
               : key === "mandatoryIssuanceDocuments"
                 ? "“Approved BG request” is not asked of a request that needed no approval."
-                : "The step waits until each of these is on the BG. Leave it empty to ask for none."
+                : key === "mandatoryExtensionDocuments"
+                  ? "“Extension approval note” is not asked of an extension that needed no approval. Leave the list empty to ask for none."
+                  : "Leave the list empty to ask for none."
           }
         >
           <ListEditor

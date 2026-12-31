@@ -1,4 +1,4 @@
-import BGEntityWorkspace from "@/components/bank-guarantee/entity-workspace";
+import BGCommissions from "@/components/bank-guarantee/entity-workspace";
 export default function Page() {
-  return <BGEntityWorkspace kind="commissions" />;
+  return <BGCommissions />;
 }

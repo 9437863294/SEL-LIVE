@@ -4,7 +4,7 @@ import { Timestamp } from "firebase-admin/firestore";
 import { ACTIVITY_MODULES } from "@/lib/activity-modules";
 import { logServerActivity, SYSTEM_LOG_ACTOR } from "@/lib/activity-logger-server";
 import { day as dayOf } from "@/lib/app-data/kit";
-import { BG_COLLECTIONS, BG_SETTINGS_PATH, calculateBgAvailableLimit, roundBg } from "@/lib/bank-guarantee";
+import { BG_COLLECTIONS, BG_SETTINGS_PATH, bgTabHref, calculateBgAvailableLimit, roundBg } from "@/lib/bank-guarantee";
 import { approvalPosition, normaliseBGSettings, type BGSettings } from "@/lib/bank-guarantee-config";
 import { dueBGReminders, type ReminderWaiting } from "@/lib/bank-guarantee-reminders";
 import { getFirebaseAdminFirestore } from "@/lib/firebase-admin";
@@ -97,7 +97,7 @@ export async function runBankGuaranteeDaily(at: Date = new Date()): Promise<Bank
             kind: kind === "extensions" ? ("EXTENSION" as const) : ("CANCELLATION" as const),
             label: `The ${kind === "extensions" ? "extension" : "cancellation"} of BG ${row.bgNumber}`,
             since: day(row.requestDate ?? row.createdAt),
-            link: `/bank-guarantee/${kind}?bgId=${row.bgId}`,
+            link: bgTabHref(String(row.bgId), kind),
           })),
       ),
     ];

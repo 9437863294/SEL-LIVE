@@ -63,6 +63,7 @@ import {
   NO_BG_FILTERS,
   type BGDashboardFilters,
   type BGLine,
+  type BGStepNeed,
 } from "@/lib/bank-guarantee-dashboard";
 import { bgDashboardParts } from "@/lib/bank-guarantee-fields";
 import { cardsBeside } from "@/lib/project-dashboard/layout";
@@ -105,6 +106,9 @@ const statusColour = ({ key }: BGLine) =>
       : /CLOSED|CANCELLED|REPLACED/.test(key)
         ? "bg-slate-400"
         : undefined;
+/** The BGs with something of this kind under way, or the register as it opens when there are none. */
+const registerOf = (open: number, need: BGStepNeed) =>
+  `/bank-guarantee/register${open ? `?show=${need}` : ""}`;
 const days = (value: number | null) =>
   value === null ? "-" : `${value} ${value === 1 ? "day" : "days"}`;
 /** "Dec", "Jan 27", "Feb": the year at the first month and each January, so that twelve fit. */
@@ -656,7 +660,7 @@ export default function BankGuaranteeDashboard() {
       ),
     }),
     extensions: () => ({
-      page: ["/bank-guarantee/extensions", "Extension & Amendment"],
+      page: [registerOf(extensions.open, "extending"), "BG Register"],
       nothing:
         !extensions.total &&
         (amendments.failed
@@ -706,7 +710,7 @@ export default function BankGuaranteeDashboard() {
       ),
     }),
     claims: () => ({
-      page: ["/bank-guarantee/invocations", "Invocation & Claims"],
+      page: [registerOf(claims.open, "claimed"), "BG Register"],
       nothing: !claims.total && "No claim has been received.",
       body: (
         <>
@@ -742,7 +746,7 @@ export default function BankGuaranteeDashboard() {
       ),
     }),
     cancellations: () => ({
-      page: ["/bank-guarantee/cancellations", "Cancellation & Release"],
+      page: [registerOf(cancellations.open, "cancelling"), "BG Register"],
       nothing: !cancellations.total && "No cancellation has been asked for.",
       body: (
         <>
@@ -784,7 +788,7 @@ export default function BankGuaranteeDashboard() {
     }),
     originals: () => ({
       tip: "Where the original paper of each live BG is.",
-      page: ["/bank-guarantee/movement", "Original BG Movement"],
+      page: ["/bank-guarantee/register", "BG Register"],
       nothing: !register.live && "No live BG.",
       body: (
         <BarRows
@@ -799,7 +803,7 @@ export default function BankGuaranteeDashboard() {
     }),
     documents: () => ({
       tip: "Documents of a BG and of the request it came from.",
-      page: ["/bank-guarantee/documents", "Document Management"],
+      page: ["/bank-guarantee/register", "BG Register"],
       nothing: documents.failed
         ? "The documents could not be loaded."
         : !view.documents.total &&

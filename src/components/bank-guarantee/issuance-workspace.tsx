@@ -36,6 +36,7 @@ import {
   toBgDateInput,
   type BGRequest,
 } from "@/lib/bank-guarantee";
+import { bgListedDocuments } from "@/lib/bank-guarantee-config";
 import { missingBGFields } from "@/lib/bank-guarantee-fields";
 import {
   issueBankGuarantee,
@@ -315,12 +316,11 @@ function IssueForm({
         needed={[
           {
             step: "To issue a BG",
-            types:
-              request.approvalStatus === "NOT_REQUIRED"
-                ? settings.mandatoryIssuanceDocuments.filter(
-                    (type) => type !== "Approved BG request",
-                  )
-                : settings.mandatoryIssuanceDocuments,
+            types: bgListedDocuments(
+              settings,
+              "mandatoryIssuanceDocuments",
+              request.approvalStatus !== "NOT_REQUIRED",
+            ),
           },
         ]}
       />

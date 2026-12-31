@@ -5,6 +5,7 @@ import { getDownloadURL, ref as storageRef, uploadBytes } from "firebase/storage
 import { db } from "@/lib/firebase";
 import { storage } from "@/lib/firebase-storage";
 import { BG_COLLECTIONS, BG_PERMISSION_MODULE } from "@/lib/bank-guarantee";
+import { normalizeBGDocumentType } from "@/lib/bank-guarantee-config";
 
 export type PendingBGDocument = {
   id: string;
@@ -23,9 +24,6 @@ export type BGDocumentUploadInput = {
   referenceNumber?: string;
   remarks?: string;
 };
-
-export const normalizeBGDocumentType = (value: string) =>
-  value.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
 export function missingBGDocumentTypes(
   required: string[],
@@ -50,20 +48,34 @@ export function missingBGDocumentTypes(
   );
 }
 
+/** Puts one file of a request or a guarantee in storage. */
+export async function uploadBGFile(
+  organizationId: string,
+  entityId: string,
+  what: string,
+  file: File,
+) {
+  const safeName = file.name.replace(/[^A-Za-z0-9._-]/g, "_");
+  const folder = normalizeBGDocumentType(what).replaceAll(" ", "-") || "file";
+  const storagePath = `organizations/${organizationId}/bank-guarantees/${entityId}/${folder}/${Date.now()}-${safeName}`;
+  const target = storageRef(storage, storagePath);
+  await uploadBytes(target, file, {
+    contentType: file.type || "application/octet-stream",
+  });
+  return { fileUrl: await getDownloadURL(target), storagePath };
+}
+
 export async function uploadBGDocument(input: BGDocumentUploadInput) {
   if (!input.requestId && !input.bgId)
     throw new Error("A BG request or issued BG is required for upload.");
   if (!input.documentType.trim())
     throw new Error("Select a document type before uploading.");
-  const safeName = input.file.name.replace(/[^A-Za-z0-9._-]/g, "_");
-  const entityId = input.bgId || input.requestId || "unlinked";
-  const folder = normalizeBGDocumentType(input.documentType).replaceAll(" ", "-");
-  const path = `organizations/${input.organizationId}/bank-guarantees/${entityId}/${folder}/${Date.now()}-${safeName}`;
-  const target = storageRef(storage, path);
-  await uploadBytes(target, input.file, {
-    contentType: input.file.type || "application/octet-stream",
-  });
-  const fileUrl = await getDownloadURL(target);
+  const { fileUrl, storagePath } = await uploadBGFile(
+    input.organizationId,
+    input.bgId || input.requestId || "unlinked",
+    input.documentType,
+    input.file,
+  );
   const created = await addDoc(collection(db, BG_COLLECTIONS.documents), {
     organizationId: input.organizationId,
     module: BG_PERMISSION_MODULE,
@@ -72,7 +84,7 @@ export async function uploadBGDocument(input: BGDocumentUploadInput) {
     documentType: input.documentType.trim(),
     fileName: input.file.name,
     fileUrl,
-    storagePath: path,
+    storagePath,
     mimeType: input.file.type || "application/octet-stream",
     fileSize: input.file.size,
     version: 1,

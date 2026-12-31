@@ -195,7 +195,6 @@ export const BG_FORMS: Record<BGFormKey, { title: string; fields: BGFieldDef[] }
   movement: {
     title: "Original BG movement",
     fields: fields(
-      "!bgId:Bank Guarantee",
       "!movementType:Movement type",
       "fromLocation:From",
       "*toLocation:To",
@@ -215,7 +214,6 @@ export const BG_FORMS: Record<BGFormKey, { title: string; fields: BGFieldDef[] }
   acknowledgements: {
     title: "Beneficiary acknowledgement",
     fields: fields(
-      "!bgId:Bank Guarantee",
       "dispatchDate:Dispatch date",
       "deliveryDate:Delivery date",
       "receivedBy:Received by",
@@ -232,7 +230,6 @@ export const BG_FORMS: Record<BGFormKey, { title: string; fields: BGFieldDef[] }
   amendments: {
     title: "BG amendment",
     fields: fields(
-      "!bgId:Bank Guarantee",
       "*amendmentNumber:Amendment number",
       "!amendmentType:Amendment type",
       "existingValue:Existing value",
@@ -251,14 +248,12 @@ export const BG_FORMS: Record<BGFormKey, { title: string; fields: BGFieldDef[] }
   documents: {
     title: "BG document",
     fields: fields(
-      "!bgId:Bank Guarantee",
       "!documentType:Document type",
       "!documentUrl:File",
       "version:Version",
       "documentDate:Document date",
       "referenceNumber:Reference number",
       "remarks:Remarks",
-      "!status:Status",
     ),
   },
   commissions: {
@@ -526,9 +521,7 @@ export const BG_LISTS: Record<BGListKey, { title: string; columns: BGColumnDef[]
   extensions: {
     title: "Extensions",
     columns: columns(
-      "!number:BG number",
-      "beneficiary:Beneficiary",
-      "project:Project",
+      "!requested:Requested",
       "from:From",
       "to:To",
       "claim:New claim expiry",
@@ -542,10 +535,7 @@ export const BG_LISTS: Record<BGListKey, { title: string; columns: BGColumnDef[]
   invocations: {
     title: "Claims",
     columns: columns(
-      "!number:BG number",
-      "beneficiary:Beneficiary",
-      "project:Project",
-      "notice:Notice",
+      "!notice:Notice",
       "received:Received",
       "claimed:Claimed",
       "paid:Paid",
@@ -557,10 +547,7 @@ export const BG_LISTS: Record<BGListKey, { title: string; columns: BGColumnDef[]
   cancellations: {
     title: "Cancellations",
     columns: columns(
-      "!number:BG number",
-      "beneficiary:Beneficiary",
-      "project:Project",
-      "requested:Requested",
+      "!requested:Requested",
       "release:Release",
       "original:Original",
       "reason:Reason",

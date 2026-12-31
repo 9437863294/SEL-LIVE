@@ -2,26 +2,20 @@
 
 import { useMemo, type ReactNode } from "react";
 import {
-  AlertOctagon,
   BadgeIndianRupee,
   BarChart3,
   CalendarClock,
-  CheckCheck,
   ClipboardCheck,
   FileDown,
   FilePlus2,
-  FileSearch,
   FileText,
-  History,
   LayoutDashboard,
   LayoutList,
   Link2,
-  PencilRuler,
   Plus,
   Send,
   Settings2,
   ShieldCheck,
-  Undo2,
   type LucideIcon,
 } from "lucide-react";
 import { BGSettingsProvider } from "@/components/bank-guarantee/bg-kit";
@@ -78,53 +72,11 @@ const sections: Section[] = [
     tone: "indigo",
   },
   {
-    href: "/bank-guarantee/extensions",
-    label: "Extensions & Amendments",
-    resource: "Extension & Amendment",
-    icon: PencilRuler,
-    tone: "fuchsia",
-  },
-  {
     href: "/bank-guarantee/calendar",
     label: "Expiry Calendar",
     resource: "Expiry Calendar",
     icon: CalendarClock,
     tone: "orange",
-  },
-  {
-    href: "/bank-guarantee/movement",
-    label: "Original BG Movement",
-    resource: "Original BG Movement",
-    icon: History,
-    tone: "sky",
-  },
-  {
-    href: "/bank-guarantee/acknowledgements",
-    label: "Beneficiary Acknowledgement",
-    resource: "Beneficiary Acknowledgement",
-    icon: CheckCheck,
-    tone: "teal",
-  },
-  {
-    href: "/bank-guarantee/documents",
-    label: "BG Documents",
-    resource: "Document Management",
-    icon: FileSearch,
-    tone: "slate",
-  },
-  {
-    href: "/bank-guarantee/invocations",
-    label: "Claims",
-    resource: "Invocation & Claims",
-    icon: AlertOctagon,
-    tone: "rose",
-  },
-  {
-    href: "/bank-guarantee/cancellations",
-    label: "Cancellation & Release",
-    resource: "Cancellation & Release",
-    icon: Undo2,
-    tone: "amber",
   },
   {
     href: "/bank-guarantee/margins",
@@ -163,6 +115,26 @@ const sections: Section[] = [
   },
 ];
 
+/** Done on each BG's own page, so none has a menu entry. Any of them still opens the module. */
+const INSIDE_A_BG = [
+  "Extension & Amendment",
+  "Original BG Movement",
+  "Beneficiary Acknowledgement",
+  "Document Management",
+  "Invocation & Claims",
+  "Cancellation & Release",
+];
+/** A BG's own page belongs to the register: "/bank-guarantee/<id>", which no other page is. */
+const isOneBg = (path: string) => {
+  const [, module, page] = path.split("/");
+  return (
+    module === "bank-guarantee" &&
+    Boolean(page) &&
+    page !== "dashboard" &&
+    !sections.some((section) => section.href === `/bank-guarantee/${page}`)
+  );
+};
+
 export default function BankGuaranteeLayoutShell({
   children,
 }: {
@@ -171,12 +143,17 @@ export default function BankGuaranteeLayoutShell({
   const { can, isLoading } = useAuthorization();
   const moduleAccess =
     can("View Module", BG_PERMISSION_MODULE) ||
-    sections.some((section) =>
-      can("View", `${BG_PERMISSION_MODULE}.${section.resource}`),
+    [...sections.map((section) => section.resource), ...INSIDE_A_BG].some(
+      (resource) => can("View", `${BG_PERMISSION_MODULE}.${resource}`),
     );
   const canSee = (section: Section) =>
     moduleAccess &&
     (section.resource === "Dashboard" ||
+      // Extensions, amendments and cancellations are approved there too.
+      (section.resource === "Pending Approvals" &&
+        ["Extension & Amendment", "Cancellation & Release"].some((resource) =>
+          can("Approve", `${BG_PERMISSION_MODULE}.${resource}`),
+        )) ||
       can("View", `${BG_PERMISSION_MODULE}.${section.resource}`) ||
       can("Add", `${BG_PERMISSION_MODULE}.${section.resource}`) ||
       can("Request", `${BG_PERMISSION_MODULE}.${section.resource}`));
@@ -196,7 +173,10 @@ export default function BankGuaranteeLayoutShell({
               ? (path: string) =>
                   path === "/bank-guarantee" ||
                   path === "/bank-guarantee/dashboard"
-              : undefined,
+              : section.href === "/bank-guarantee/register"
+                ? (path: string) =>
+                    path.startsWith(section.href) || isOneBg(path)
+                : undefined,
         })),
       },
     ],

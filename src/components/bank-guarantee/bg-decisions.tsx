@@ -1,10 +1,10 @@
 "use client";
 
-/** Deciding a request: who may, and the dialog that asks for remarks. Used by the approvals list and the record. */
+/** Deciding a request, or a step of an issued BG: who may, and the dialog that asks for remarks. Used by the approvals list and the record. */
 
 import { useState } from "react";
 import { Check, RotateCcw, X } from "lucide-react";
-import { useBG } from "@/components/bank-guarantee/bg-kit";
+import { useBG, type Row } from "@/components/bank-guarantee/bg-kit";
 import { FormDialog } from "@/components/shared/form-dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -16,7 +16,8 @@ import {
   type BGRequest,
 } from "@/lib/bank-guarantee";
 import { approvalPosition, isNamed } from "@/lib/bank-guarantee-config";
-import { decideBGRequest } from "@/lib/bank-guarantee-service";
+import { decideBGAmendment } from "@/lib/bank-guarantee-records";
+import { decideBGRequest, decideBGStep } from "@/lib/bank-guarantee-service";
 
 type Action = "APPROVE" | "RETURN" | "REJECT";
 const ACTIONS = [
@@ -147,6 +148,124 @@ export function BGDecisionButtons({
             id="bg-decision"
             value={comments}
             onChange={(event) => setComments(event.target.value)}
+          />
+        </div>
+      </FormDialog>
+    </>
+  );
+}
+
+export type BGDecidedKind = "extensions" | "cancellations" | "amendments";
+const DECIDED = {
+  extensions: { one: "extension", resource: "Extension & Amendment" },
+  amendments: { one: "amendment", resource: "Extension & Amendment" },
+  cancellations: { one: "cancellation", resource: "Cancellation & Release" },
+} as const;
+/** Whether an extension, an amendment or a cancellation waits on the person signed in. */
+export function useBGStepApproval() {
+  const { actor, may, settings } = useBG();
+  return (kind: BGDecidedKind, row: Row) =>
+    row.status === "PENDING_APPROVAL" &&
+    may("Approve", DECIDED[kind].resource) &&
+    (actor.role === "Super Admin" ||
+      (isNamed(
+        kind === "cancellations"
+          ? settings.cancellationApprovers
+          : settings.extensionApprovers,
+        actor,
+      ) &&
+        (settings.allowSelfApproval || row.createdBy !== actor.userId)));
+}
+export function BGStepDecision({
+  kind,
+  row,
+  onDone,
+}: {
+  kind: BGDecidedKind;
+  row: Row;
+  onDone: () => void;
+}) {
+  const { toast } = useToast();
+  const { actor, may, settings } = useBG();
+  const mine = useBGStepApproval()(kind, row);
+  const [refusing, setRefusing] = useState(false);
+  const [reason, setReason] = useState("");
+  const [working, setWorking] = useState(false);
+  if (!mine) return null;
+  const { one, resource } = DECIDED[kind];
+  const decide = async (action: "APPROVE" | "REJECT") => {
+    setWorking(true);
+    try {
+      if (kind === "amendments")
+        await decideBGAmendment(row.id, action, reason, {
+          actor,
+          settings,
+          mayApprove: may("Approve", resource),
+        });
+      else await decideBGStep(kind, row.id, action, reason, actor);
+      toast({
+        title: `BG ${one} ${action === "APPROVE" ? "approved" : "refused"}`,
+        description: row.bgNumber,
+      });
+      setRefusing(false);
+      setReason("");
+      onDone();
+    } catch (error) {
+      toast({
+        title: "The decision was not saved",
+        description: error instanceof Error ? error.message : "Try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setWorking(false);
+    }
+  };
+  return (
+    <>
+      <Button
+        type="button"
+        size="sm"
+        disabled={working}
+        onClick={() => void decide("APPROVE")}
+      >
+        <Check className="mr-1.5 h-3.5 w-3.5" />
+        Approve
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={working}
+        onClick={() => setRefusing(true)}
+      >
+        <X className="mr-1.5 h-3.5 w-3.5" />
+        Refuse
+      </Button>
+      <FormDialog
+        open={refusing}
+        onOpenChange={(open) => !working && setRefusing(open)}
+        size="sm"
+        title={`Refuse the ${one} of ${row.bgNumber}`}
+        description="The BG goes back to what it was."
+        submitLabel="Refuse"
+        submitting={working}
+        submitDisabled={!reason.trim()}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void decide("REJECT");
+        }}
+      >
+        <div className="space-y-1.5">
+          <Label htmlFor="bg-step-refusal" className="text-xs font-medium">
+            Reason
+            <span className="ml-0.5 text-rose-500" aria-hidden="true">
+              *
+            </span>
+          </Label>
+          <Textarea
+            id="bg-step-refusal"
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
           />
         </div>
       </FormDialog>

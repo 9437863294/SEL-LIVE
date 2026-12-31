@@ -25,7 +25,10 @@ import {
   useBG,
   type Row,
 } from "@/components/bank-guarantee/bg-kit";
+import BGRecords from "@/components/bank-guarantee/bg-records";
 import BGDocumentPanel from "@/components/bank-guarantee/document-panel";
+import BGSteps from "@/components/bank-guarantee/lifecycle-workspace";
+import BGMarginWorkspace from "@/components/bank-guarantee/margin-workspace";
 import {
   DailyStatStrip,
   type DailyStat,
@@ -43,25 +46,33 @@ import { useToast } from "@/hooks/use-toast";
 import {
   BG_COLLECTIONS,
   BG_MARGIN_TYPES,
+  BG_STEP_ENDED,
   bgLabel,
   bgToday,
   calculateRequiredBgAmount,
   daysToBgDate,
   formatBgCurrency,
   formatBgDate,
+  isBGTab,
   isClosedBg,
   liveBgStatus,
   toBgDate,
   toBgDateInput,
   type BankGuarantee,
   type BGRequest,
+  type BGTab,
 } from "@/lib/bank-guarantee";
-import { BG_DOCUMENT_STEPS, bgChangeRule } from "@/lib/bank-guarantee-config";
+import {
+  BG_DOCUMENT_STEPS,
+  bgChangeRule,
+  bgListedDocuments,
+} from "@/lib/bank-guarantee-config";
 import {
   EDITABLE_BG_REQUEST,
   cancelBGRequest,
   deleteBankGuarantee,
   submitBGRequest,
+  type BGStepKind,
 } from "@/lib/bank-guarantee-service";
 import {
   FD_COLLECTIONS,
@@ -178,13 +189,21 @@ const List = <T extends { id: string }>({
   noun,
   rows,
   columns,
+  actions,
 }: {
   title: string;
   noun: string;
   rows: T[];
   columns: ListColumn<T>[];
+  actions?: ReactNode;
 }) => (
-  <TableCard title={title} count={rows.length} noun={noun} scroll="natural">
+  <TableCard
+    title={title}
+    count={rows.length}
+    noun={noun}
+    scroll="natural"
+    actions={actions}
+  >
     <DataList
       frameless
       dense
@@ -200,7 +219,30 @@ const status = (row: { id?: string; status?: unknown }) => (
   <BGStatus status={row.status} />
 );
 
-export default function BGDetailPage({ id }: { id: string }) {
+/** What may be done on this page. Somebody with any of these opens it. */
+const PARTS = [
+  "Extension & Amendment",
+  "Invocation & Claims",
+  "Cancellation & Release",
+  "Original BG Movement",
+  "Beneficiary Acknowledgement",
+  "Document Management",
+  "Margin & FD Linkage",
+  "Commission Reconciliation",
+];
+const STEPS = ["extensions", "invocations", "cancellations"] as const;
+
+export default function BGDetailPage({
+  id,
+  show,
+  start = false,
+}: {
+  id: string;
+  /** The tab it opens on. */
+  show?: string;
+  /** With that tab's form open: a new extension, claim or cancellation. */
+  start?: boolean;
+}) {
   const { toast } = useToast();
   const { actor, may, organizationId, settings, waiting } = useBG();
   const approvalOf = useBGApproval();
@@ -213,13 +255,18 @@ export default function BGDetailPage({ id }: { id: string }) {
   const [withdrawing, setWithdrawing] = useState(false);
   const [reason, setReason] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [tab, setTab] = useState<BGTab>(isBGTab(show) ? show : "overview");
+  const [adding, setAdding] = useState<BGStepKind | "">(
+    start ? (STEPS.find((kind) => kind === show) ?? "") : "",
+  );
   const router = useRouter();
   const everyone = actor.role === "Super Admin";
   const mayView =
     may("View", "BG Register") ||
     may("View", "BG Requests") ||
     may("Add", "BG Requests") ||
-    may("View", "Pending Approvals");
+    may("View", "Pending Approvals") ||
+    PARTS.some((part) => may("View", part) || may("Approve", part));
   const load = useCallback(
     () =>
       read(id, organizationId, everyone).then(
@@ -293,6 +340,50 @@ export default function BGDetailPage({ id }: { id: string }) {
     }
   };
   const open = bg && !isClosedBg(bg);
+  /** What is under way of each kind. */
+  const running = Object.fromEntries(
+    STEPS.map((kind) => [
+      kind,
+      related[BG_COLLECTIONS[kind]].filter(
+        (row) => !BG_STEP_ENDED.includes(String(row.status)),
+      ).length,
+    ]),
+  ) as Record<BGStepKind, number>;
+  const amending = related[BG_COLLECTIONS.amendments].filter(
+    (row) => !BG_STEP_ENDED.includes(String(row.status)),
+  ).length;
+  const openTab = (next: string) => {
+    if (!isBGTab(next)) return;
+    setTab(next);
+    setAdding("");
+    // The address follows, so a refresh or a copied link comes back to the same tab.
+    window.history.replaceState(
+      null,
+      "",
+      next === "overview" ? `/bank-guarantee/${id}` : `/bank-guarantee/${id}?show=${next}`,
+    );
+  };
+  const begin = (kind: BGStepKind) => {
+    openTab(kind);
+    setAdding(kind);
+  };
+  const steps = (kind: BGStepKind) =>
+    bg && (
+      <BGSteps
+        kind={kind}
+        bg={bg}
+        rows={related[BG_COLLECTIONS[kind]]}
+        open={{
+          extensions: running.extensions > 0,
+          invocations: running.invocations > 0,
+          cancellations: running.cancellations > 0,
+        }}
+        adding={adding === kind}
+        onAdding={(next) => (next ? setAdding(kind) : openTab(kind))}
+        onChanged={load}
+      />
+    );
+  const count = (value: number) => (value ? ` (${value})` : "");
   const stepped = [
     BG_COLLECTIONS.extensions,
     BG_COLLECTIONS.invocations,
@@ -364,6 +455,15 @@ export default function BGDetailPage({ id }: { id: string }) {
         },
       ];
 
+  // A note of the approval is asked for only where there was one, or is to be one.
+  const extending = related[BG_COLLECTIONS.extensions].find(
+    (row) => !BG_STEP_ENDED.includes(String(row.status)),
+  );
+  const approved = extending
+    ? Boolean(extending.approvalId)
+    : request && !bg && !editable
+      ? request.approvalStatus !== "NOT_REQUIRED"
+      : settings.approvalRequired;
   const needed = BG_DOCUMENT_STEPS.filter(([, , on]) =>
     bg ? on === "bg" && open : on === "request",
   )
@@ -372,7 +472,10 @@ export default function BGDetailPage({ id }: { id: string }) {
         key !== "mandatoryRequestDocuments" ||
         (settings.approvalRequired && editable),
     )
-    .map(([key, step]) => ({ step, types: settings[key] }));
+    .map(([key, step]) => ({
+      step,
+      types: bgListedDocuments(settings, key, approved),
+    }));
 
   return (
     <div className="space-y-4">
@@ -428,7 +531,7 @@ export default function BGDetailPage({ id }: { id: string }) {
               </Button>
             )}
             {bg && changes?.edit && may("Edit", "BG Register") && (
-              <Button asChild variant="outline">
+              <Button asChild variant="outline" className="max-sm:px-2 max-sm:text-xs">
                 <Link href={`/bank-guarantee/${bg.id}/edit`}>
                   <Pencil className="mr-2 h-4 w-4" />
                   Edit
@@ -436,28 +539,24 @@ export default function BGDetailPage({ id }: { id: string }) {
               </Button>
             )}
             {bg && changes?.remove && may("Delete", "BG Register") && (
-              <Button variant="outline" onClick={() => setDeleting(true)}>
+              <Button variant="outline" className="max-sm:px-2 max-sm:text-xs" onClick={() => setDeleting(true)}>
                 <Trash2 className="mr-2 h-4 w-4" />
                 Delete
               </Button>
             )}
             {open && may("Add", "Extension & Amendment") && (
-              <Button asChild variant="outline">
-                <Link href={`/bank-guarantee/${bg.id}/extend`}>Extend</Link>
+              <Button variant="outline" className="max-sm:px-2 max-sm:text-xs" onClick={() => begin("extensions")}>
+                Extend
               </Button>
             )}
             {open && may("Add", "Invocation & Claims") && (
-              <Button asChild variant="outline">
-                <Link href={`/bank-guarantee/${bg.id}/invoke`}>
-                  Record Claim
-                </Link>
+              <Button variant="outline" className="max-sm:px-2 max-sm:text-xs" onClick={() => begin("invocations")}>
+                Record Claim
               </Button>
             )}
             {open && may("Request", "Cancellation & Release") && (
-              <Button asChild variant="outline">
-                <Link href={`/bank-guarantee/${bg.id}/cancel`}>
-                  Cancel BG
-                </Link>
+              <Button variant="outline" className="max-sm:px-2 max-sm:text-xs" onClick={() => begin("cancellations")}>
+                Cancel BG
               </Button>
             )}
           </>
@@ -469,12 +568,24 @@ export default function BGDetailPage({ id }: { id: string }) {
         </BGNotice>
       )}
       <DailyStatStrip items={strip} />
-      <Tabs defaultValue="overview" className="space-y-4">
+      <Tabs value={tab} onValueChange={openTab} className="space-y-4">
         <TabsList className="flex h-auto justify-start overflow-x-auto">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="documents">Documents</TabsTrigger>
-          {bg && <TabsTrigger value="changes">Changes</TabsTrigger>}
-          {bg && <TabsTrigger value="original">Original BG</TabsTrigger>}
+          {bg && (
+            <>
+              <TabsTrigger value="extensions">
+                Extensions & Amendments{count(running.extensions + amending)}
+              </TabsTrigger>
+              <TabsTrigger value="invocations">
+                Claims{count(running.invocations)}
+              </TabsTrigger>
+              <TabsTrigger value="cancellations">
+                Cancellation{count(running.cancellations)}
+              </TabsTrigger>
+              <TabsTrigger value="original">Original BG</TabsTrigger>
+            </>
+          )}
           <TabsTrigger value="money">Margin & Charges</TabsTrigger>
           <TabsTrigger value="approval">Approval</TabsTrigger>
           <TabsTrigger value="history">History</TabsTrigger>
@@ -545,91 +656,40 @@ export default function BGDetailPage({ id }: { id: string }) {
         <TabsContent value="documents">
           <BGDocumentPanel
             requestId={request?.id}
-            bgId={bg?.id}
+            bg={bg}
             needed={needed}
           />
         </TabsContent>
         {bg && (
-          <TabsContent value="changes" className="space-y-4">
-            <List
-              title="Extensions"
-              noun="extension"
-              rows={related[BG_COLLECTIONS.extensions]}
-              columns={[
-                { header: "Requested", mobile: "title", cell: (row) => <DateText date={row.requestDate} /> },
-                { header: "From", cell: (row) => <DateText date={row.previousExpiryDate} /> },
-                { header: "To", cell: (row) => <DateText date={row.proposedExpiryDate} /> },
-                { header: "Commission", align: "right", cell: (row) => money(row.additionalCommission) },
-                { header: "Reason", cell: (row) => row.reason || "-" },
-                { header: "Status", mobile: "aside", cell: status },
-              ]}
-            />
-            <List
-              title="Amendments"
-              noun="amendment"
-              rows={related[BG_COLLECTIONS.amendments]}
-              columns={[
-                { header: "Number", mobile: "title", cell: (row) => row.amendmentNumber || "-" },
-                { header: "Type", cell: (row) => bgLabel(row.amendmentType) },
-                { header: "New value", cell: (row) => row.proposedValue || "-" },
-                { header: "Reason", cell: (row) => row.reason || "-" },
-                { header: "Status", mobile: "aside", cell: status },
-              ]}
-            />
-            <List
-              title="Claims"
-              noun="claim"
-              rows={related[BG_COLLECTIONS.invocations]}
-              columns={[
-                { header: "Notice", mobile: "title", cell: (row) => row.noticeNumber || "-" },
-                { header: "Received", cell: (row) => <DateText date={row.receivedDate} /> },
-                { header: "Claimed", align: "right", cell: (row) => money(row.claimedAmount) },
-                { header: "Paid", align: "right", cell: (row) => money(row.settlementAmount) },
-                { header: "Reason", cell: (row) => row.claimReason || "-" },
-                { header: "Status", mobile: "aside", cell: status },
-              ]}
-            />
-            <List
-              title="Cancellation"
-              noun="request"
-              rows={related[BG_COLLECTIONS.cancellations]}
-              columns={[
-                { header: "Requested", mobile: "title", cell: (row) => <DateText date={row.requestDate} /> },
-                { header: "Reason", cell: (row) => row.reason || "-" },
-                { header: "Bank reference", cell: (row) => row.bankReference || "-" },
-                { header: "Confirmed", cell: (row) => <DateText date={row.bankConfirmationDate} /> },
-                { header: "Status", mobile: "aside", cell: status },
-              ]}
-            />
-          </TabsContent>
-        )}
-        {bg && (
-          <TabsContent value="original" className="space-y-4">
-            <List
-              title="Movements"
-              noun="movement"
-              rows={related[BG_COLLECTIONS.movements]}
-              columns={[
-                { header: "Movement", mobile: "title", cell: (row) => bgLabel(row.movementType) },
-                { header: "Date", cell: (row) => <DateText date={row.dispatchDate} /> },
-                { header: "From", cell: (row) => row.fromLocation || "-" },
-                { header: "To", cell: (row) => row.toLocation || "-" },
-                { header: "Tracking", cell: (row) => row.trackingNumber || "-" },
-                { header: "Now with", cell: (row) => row.currentCustodian || "-" },
-              ]}
-            />
-            <List
-              title="Acknowledgements"
-              noun="acknowledgement"
-              rows={related[BG_COLLECTIONS.acknowledgements]}
-              columns={[
-                { header: "Number", mobile: "title", cell: (row) => row.acknowledgementNumber || "-" },
-                { header: "Delivered", cell: (row) => <DateText date={row.deliveryDate} /> },
-                { header: "Received by", cell: (row) => row.receivedBy || "-" },
-                { header: "Status", mobile: "aside", cell: status },
-              ]}
-            />
-          </TabsContent>
+          <>
+            <TabsContent value="extensions" className="space-y-4">
+              {steps("extensions")}
+              <BGRecords
+                kind="amendments"
+                bg={bg}
+                rows={related[BG_COLLECTIONS.amendments]}
+                onChanged={load}
+              />
+            </TabsContent>
+            <TabsContent value="invocations">{steps("invocations")}</TabsContent>
+            <TabsContent value="cancellations">
+              {steps("cancellations")}
+            </TabsContent>
+            <TabsContent value="original" className="space-y-4">
+              <BGRecords
+                kind="movement"
+                bg={bg}
+                rows={related[BG_COLLECTIONS.movements]}
+                onChanged={load}
+              />
+              <BGRecords
+                kind="acknowledgements"
+                bg={bg}
+                rows={related[BG_COLLECTIONS.acknowledgements]}
+                onChanged={load}
+              />
+            </TabsContent>
+          </>
         )}
         <TabsContent value="money" className="space-y-4">
           <Facts
@@ -647,6 +707,11 @@ export default function BGDetailPage({ id }: { id: string }) {
             title="Fixed deposits held"
             noun="deposit"
             rows={deposits}
+            actions={
+              open || (!bg && request && !["CANCELLED", "REJECTED"].includes(request.status)) ? (
+                <BGMarginWorkspace holderId={record.id} onHeld={load} />
+              ) : undefined
+            }
             columns={[
               { header: "FD", mobile: "title", cell: (row) => row.fdNumber },
               { header: "Assigned", align: "right", cell: (row) => money(row.assignmentAmount, "INR") },
@@ -656,23 +721,11 @@ export default function BGDetailPage({ id }: { id: string }) {
             ]}
           />
           {bg && (
-            <List
-              title="Charges"
-              noun="entry"
+            <BGRecords
+              kind="commissions"
+              bg={bg}
               rows={related[BG_COLLECTIONS.commissions]}
-              columns={[
-                { header: "Type", mobile: "title", cell: (row) => bgLabel(row.commissionType) },
-                { header: "From", cell: (row) => <DateText date={row.calculationFromDate} /> },
-                { header: "To", cell: (row) => <DateText date={row.calculationToDate} /> },
-                { header: "Charged", align: "right", cell: (row) => money(row.bankChargedCommission) },
-                { header: "GST", align: "right", cell: (row) => money(row.gstAmount) },
-                { header: "Difference", align: "right", cell: (row) => money(row.differenceAmount) },
-                {
-                  header: "Status",
-                  mobile: "aside",
-                  cell: (row) => status({ status: row.reconciliationStatus }),
-                },
-              ]}
+              onChanged={load}
             />
           )}
         </TabsContent>

@@ -75,18 +75,25 @@ interface Holder {
 }
 const HOLDING = [...RESERVED_ASSIGNMENT_STATUSES, "ACTIVE", "PARTIALLY_RELEASED"];
 
-export default function BGMarginWorkspace() {
+export default function BGMarginWorkspace({
+  holderId: only,
+  onHeld,
+}: {
+  /** On the page of one request or BG: just the button and its dialog, for that one. */
+  holderId?: string;
+  onHeld?: () => unknown;
+}) {
   const { toast } = useToast();
   const { actor, may, settings, waiting } = useBG();
   const mayView = may("View", "Margin & FD Linkage");
   const mayHold =
     may("Reserve", "Margin & FD Linkage") || may("Assign", "Margin & FD Linkage");
+  const [open, setOpen] = useState(false);
   const { rows, loading, failed, busy, reload } = useBGRecords(
     NAMES,
-    !waiting && mayView,
+    !waiting && (only ? open : mayView),
   );
-  const [open, setOpen] = useState(false);
-  const [holderId, setHolderId] = useState("");
+  const [holderId, setHolderId] = useState(only ?? "");
   const [chosen, setChosen] = useState<Record<string, number>>({});
   const [remarks, setRemarks] = useState("");
   const [exception, setException] = useState(false);
@@ -107,8 +114,9 @@ export default function BGMarginWorkspace() {
         ),
     [rows],
   );
+  if (only && (waiting || !mayHold)) return null;
   if (waiting) return <BGLoading />;
-  if (!mayView) return <BGDenied what="see BG margins" />;
+  if (!only && !mayView) return <BGDenied what="see BG margins" />;
 
   const heldFor = (id: string) =>
     assignments
@@ -187,7 +195,7 @@ export default function BGMarginWorkspace() {
   const money = (value: number) => formatBgCurrency(value);
 
   const start = () => {
-    setHolderId("");
+    setHolderId(only ?? "");
     setChosen({});
     setRemarks("");
     setException(false);
@@ -227,6 +235,7 @@ export default function BGMarginWorkspace() {
       });
       setOpen(false);
       reload();
+      await onHeld?.();
     } catch (error) {
       toast({
         title: "The deposits were not held",
@@ -250,8 +259,13 @@ export default function BGMarginWorkspace() {
       .filter((row) => statuses.includes(row.status))
       .reduce((value, row) => value + assignmentOutstanding(row), 0);
 
-  return (
-    <div className="space-y-4">
+  const page = only ? (
+    <Button type="button" size="sm" onClick={start}>
+      <Plus className="mr-1.5 h-4 w-4" />
+      Hold Deposits
+    </Button>
+  ) : (
+    <>
       <PageHeader
         title="Margin & FD Linkage"
         actions={
@@ -345,6 +359,11 @@ export default function BGMarginWorkspace() {
           </TableCard>
         </>
       )}
+    </>
+  );
+  return (
+    <div className={only ? undefined : "space-y-4"}>
+      {page}
       <FormDialog
         open={open}
         onOpenChange={(next) => !saving && setOpen(next)}
@@ -363,7 +382,15 @@ export default function BGMarginWorkspace() {
         }}
       >
         <div className="space-y-4">
-          <FormField id="bg-margin-for" label="For" required>
+          {only && failed && <BGFailed onRetry={reload} />}
+          {only && loading && <BGLoading />}
+          {only && !loading && !failed && !holder && (
+            <BGNotice>
+              This request asks for no fixed deposit as margin, or it is not at
+              the stage where one is held.
+            </BGNotice>
+          )}
+          {!only && <FormField id="bg-margin-for" label="For" required>
             <SearchSelect
               id="bg-margin-for"
               value={holderId}
@@ -380,7 +407,7 @@ export default function BGMarginWorkspace() {
                 detail: `${row.issued ? "Issued BG" : "Request"} · ${row.projectName}`,
               }))}
             />
-          </FormField>
+          </FormField>}
           {holder && (
             <>
               <DailyStatStrip
