@@ -17,6 +17,7 @@ import {
 } from "@/components/bank-guarantee/bg-kit";
 import { DataList, type ListColumn } from "@/components/shared/data-list";
 import { FormDialog } from "@/components/shared/form-dialog";
+import { StatusBadge } from "@/components/shared/status-badge";
 import { TableCard } from "@/components/shared/table-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -129,20 +130,31 @@ const LISTS: Record<
     noun: "document",
     empty: "No documents yet.",
     columns: () => [
+      { header: "Document", mobile: "title", cell: (row) => documentTypeWords(row.documentType) },
+      {
+        header: "Status",
+        mobile: "aside",
+        cell: (row) =>
+          row.neededFor ? (
+            <StatusBadge tone="warning">Needed {String(row.neededFor)}</StatusBadge>
+          ) : row.status === "ARCHIVED" ? (
+            <StatusBadge tone="neutral">Archived</StatusBadge>
+          ) : (
+            <StatusBadge tone="success">Added</StatusBadge>
+          ),
+      },
       {
         header: "File",
-        mobile: "title",
         cell: (row) => (
           <FileLink href={row.fileUrl || row.documentUrl}>
-            {String(row.fileName || documentTypeWords(row.documentType))}
+            {String(row.fileName || "Open")}
           </FileLink>
         ),
       },
-      { header: "Type", cell: (row) => documentTypeWords(row.documentType) },
       { header: "Reference", cell: (row) => words(row.referenceNumber) },
       { header: "Document date", cell: (row) => <DateText date={row.documentDate} /> },
-      { header: "Version", cell: (row) => words(row.version) },
-      { header: "Added by", cell: (row) => words(row.uploadedByName || row.updatedByName) },
+      { header: "Version", className: "hidden 2xl:table-cell", cell: (row) => words(row.version) },
+      { header: "Added by", className: "sm:whitespace-nowrap", cell: (row) => words(row.uploadedByName || row.updatedByName) },
       { header: "Added on", cell: (row) => <DateText date={row.uploadedAt || row.createdAt} /> },
     ],
   },
@@ -234,7 +246,7 @@ export default function BGRecords({
   rows,
   onChanged,
   documentType = "",
-  lead,
+  needed = [],
   footer,
   rowActions,
 }: {
@@ -247,8 +259,8 @@ export default function BGRecords({
   onChanged: () => unknown;
   /** The type a new document starts on. */
   documentType?: string;
-  /** Shown above the list, in the same card. */
-  lead?: ReactNode;
+  /** Documents not there yet, each with `neededFor`: listed first, with nothing to edit. */
+  needed?: Row[];
   footer?: ReactNode;
   rowActions?: (row: Row) => ReactNode;
 }) {
@@ -371,7 +383,14 @@ export default function BGRecords({
 
   const acts = mayEdit || rowActions || kind === "amendments";
   const columns: ListColumn<Row>[] = [
-    ...list.columns(bg?.currency || "INR"),
+    ...list.columns(bg?.currency || "INR").map((column) => ({
+      ...column,
+      // One still needed has a name and a status, and nothing else to show.
+      cell: (row: Row) =>
+        row.neededFor && !["title", "aside"].includes(column.mobile ?? "")
+          ? null
+          : column.cell(row),
+    })),
     ...(acts
       ? [
           {
@@ -380,7 +399,7 @@ export default function BGRecords({
             className: BG_PINNED,
             mobile: "footer" as const,
             cell: (row: Row) => (
-              <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+              <span className="inline-flex flex-wrap items-center justify-end gap-1.5 sm:flex-nowrap">
                 {kind === "amendments" && (
                   <BGStepDecision
                     kind="amendments"
@@ -388,7 +407,7 @@ export default function BGRecords({
                     onDone={() => void onChanged()}
                   />
                 )}
-                {mayEdit && (
+                {mayEdit && !row.neededFor && (
                   <Button
                     type="button"
                     size="sm"
@@ -438,15 +457,19 @@ export default function BGRecords({
           shut && mayAdd ? "This BG is closed, so it cannot be amended." : footer
         }
       >
-        {lead}
         {rows === null ? (
           <p className="p-5 text-sm text-muted-foreground">Loading…</p>
         ) : (
           <DataList
             frameless
             dense
-            rows={rows}
+            rows={[...needed, ...rows]}
             columns={columns}
+            rowClassName={(row) =>
+              row.neededFor
+                ? "[&_[data-slot=data-list-details]]:hidden"
+                : undefined
+            }
             empty={
               <p className="p-5 text-sm text-muted-foreground">{list.empty}</p>
             }

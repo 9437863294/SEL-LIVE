@@ -244,8 +244,7 @@ function IssueForm({
           onPick: (bankId) =>
             change({
               bankId,
-              bankLimitId:
-                masters.limits.find((row) => row.bankId === bankId)?.id || "",
+              bankLimitId: masters.limitFor(bankId, request),
             }),
         })}
         {f.select("bankLimitId", masters.limitOptions(draft.bankId), {
@@ -315,7 +314,7 @@ function IssueForm({
         requestId={request.id}
         needed={[
           {
-            step: "To issue a BG",
+            step: "to issue",
             types: bgListedDocuments(
               settings,
               "mandatoryIssuanceDocuments",

@@ -18,7 +18,8 @@ registerHooks({
 });
 
 const { commissionFigures, decideBGAmendment, movedSince, saveBGRecord } = await import('../src/lib/bank-guarantee-records.ts');
-const { addBankGuaranteeDirectly, createBGExtension, decideBGStep } = await import('../src/lib/bank-guarantee-service.ts');
+const { addBankGuaranteeDirectly, countBGsInLimit, createBGExtension, decideBGStep, raiseLimitToItsBGs } = await import('../src/lib/bank-guarantee-service.ts');
+const { bgLimitGaps, limitForBG, limitsOfBank, typedInLimit } = await import('../src/lib/bank-guarantee-limits.ts');
 const { normaliseBGSettings } = await import('../src/lib/bank-guarantee-config.ts');
 const { bgTabHref, isBGTab } = await import('../src/lib/bank-guarantee.ts');
 
@@ -129,4 +130,71 @@ test('another organization cannot be written to, and links open a tab of the BG'
   const extension = await createBGExtension({ bgId: id, proposedExpiryDate: day(700), proposedClaimExpiryDate: day(790), reason: 'Work goes on', additionalMarginAmount: 0, additionalCommission: 0, gstAmount: 0, otherCharges: 0 }, asha);
   await decideBGStep('extensions', extension, 'APPROVE', '', ravi);
   assert.deepEqual(list('userNotifications').map((row) => row.link || row.pageUrl).filter((link) => link.includes('show=')), [`/bank-guarantee/${id}?show=extensions`]);
+});
+
+const used = (limitId) => { const row = read(`bankLimits/${limitId}`); return [row.bgUtilizedAmount, row.utilizedAmount, row.availableAmount]; };
+const EMPTY = { ...LIMIT, bankName: 'State Sample Bank', utilizedAmount: 0, bgUtilizedAmount: 0, availableAmount: 5000, sanctionedAmount: 5000 };
+
+test('BGs added before their bank had a limit are found, and counted in it once', async () => {
+  reset({});
+  const state = { bankId: 's1', bankName: 'State Sample Bank', bankLimitId: '' };
+  const a = await addBankGuaranteeDirectly({ ...issued, ...state, bankBgNumber: 'S-1' }, asha);
+  const b = await addBankGuaranteeDirectly({ ...issued, ...state, bankId: 's2', bankName: 'STATE SAMPLE BANK ', bankBgNumber: 'S-2', currency: 'USD', exchangeRate: 80, amount: 10 }, asha);
+  await addBankGuaranteeDirectly({ ...issued, ...state, bankBgNumber: 'S-3', closed: true }, asha);
+  place('bankLimits/s', { ...EMPTY, bankId: 's1' });
+  const [gap, ...more] = bgLimitGaps(list('bankGuarantees'), list('bankLimits'));
+  assert.deepEqual([gap.bankName.trim().toLowerCase(), gap.bgs.length, gap.amount, more.length], ['state sample bank', 2, 1300, 0], 'a closed one uses no limit; two accounts are one bank');
+  assert.equal(await countBGsInLimit({ limitId: 's', bgIds: [a, b], alreadyCounted: false }, asha), 1300);
+  assert.deepEqual(used('s'), [1300, 1300, 3700]);
+  assert.deepEqual([read(`bankGuarantees/${a}`).bankLimitId, read(`bankGuarantees/${b}`).limitRate], ['s', 80]);
+  assert.deepEqual(bgLimitGaps(list('bankGuarantees'), list('bankLimits')), []);
+  await assert.rejects(countBGsInLimit({ limitId: 's', bgIds: [a], alreadyCounted: false }, asha), /linked to a limit since/);
+  assert.deepEqual(used('s'), [1300, 1300, 3700], 'never twice');
+  assert.ok(list('auditLogs').some((row) => row.bgId === a && row.action === 'BG_LINKED_TO_LIMIT'));
+});
+
+test('a used amount typed for them already is left as it is', async () => {
+  reset({});
+  const a = await addBankGuaranteeDirectly({ ...issued, bankLimitId: '' }, asha);
+  place('bankLimits/s', { ...EMPTY, bankName: 'Sample Bank', bgUtilizedAmount: 500, utilizedAmount: 500, availableAmount: 4500 });
+  const limit = { ...read('bankLimits/s'), id: 's' };
+  assert.equal(typedInLimit(limit, list('bankGuarantees')), 500);
+  assert.equal(await countBGsInLimit({ limitId: 's', bgIds: [a], alreadyCounted: true }, asha), 0);
+  assert.deepEqual([used('s'), read(`bankGuarantees/${a}`).bankLimitId], [[500, 500, 4500], 's']);
+  assert.equal(typedInLimit(limit, list('bankGuarantees')), 0);
+  assert.deepEqual(bgLimitGaps(list('bankGuarantees'), list('bankLimits')), []);
+});
+
+test('BGs linked to a limit but never added to it are found, and it is raised to them', async () => {
+  reset({ 'bankLimits/l1': { ...LIMIT, bankName: 'Sample Bank', bgUtilizedAmount: 0, utilizedAmount: 40, lcUtilizedAmount: 40, sanctionedAmount: 5000, availableAmount: 4960 } });
+  await addBankGuaranteeDirectly({ ...issued, limitAlreadyCounted: true }, asha);
+  const [gap] = bgLimitGaps(list('bankGuarantees'), list('bankLimits'));
+  assert.deepEqual([gap.limit.id, gap.amount], ['l1', 500]);
+  assert.equal(await raiseLimitToItsBGs('l1', asha), 500);
+  assert.deepEqual(used('l1'), [500, 540, 4460], 'what LCs use stays');
+  assert.equal(await raiseLimitToItsBGs('l1', asha), 0);
+  assert.deepEqual(used('l1'), [500, 540, 4460]);
+});
+
+test('counting refuses a closed BG, another organization, and a limit that is gone, and changes nothing', async () => {
+  reset({ 'bankLimits/l1': LIMIT });
+  const open = await addBankGuaranteeDirectly({ ...issued, bankLimitId: '' }, asha);
+  const shut = await addBankGuaranteeDirectly({ ...issued, bankLimitId: '', bankBgNumber: 'BG-002', closed: true }, asha);
+  const count = (changes, actor = asha) => countBGsInLimit({ limitId: 'l1', bgIds: [open], alreadyCounted: false, ...changes }, actor);
+  await assert.rejects(count({ bgIds: [open, shut] }), /BG-002 is closed/);
+  await assert.rejects(count({ limitId: 'gone' }), /no longer exists/);
+  await assert.rejects(count({ bgIds: [] }), /at least one/);
+  await assert.rejects(count({}, { ...asha, organizationId: 'other' }), /another organization/);
+  assert.deepEqual([used('l1'), read(`bankGuarantees/${open}`).bankLimitId], [[100, 100, 900], '']);
+});
+
+test('a BG starts on its bank’s limit, whichever account that was entered under', () => {
+  const row = (id, changes) => ({ id, bankId: 's1', bankName: 'State Sample Bank', limitScope: 'GENERAL', sanctionedAmount: 100, availableAmount: 100, ...changes });
+  const limits = [row('nothing', { sanctionedAmount: 0, availableAmount: 0 }), row('general', { bankId: 's9' }), row('p2', { limitScope: 'PROJECT', projectId: 'p2' }), row('other', { bankId: 'x', bankName: 'Other Bank' })];
+  const bank = { bankId: 's1', bankName: 'State Sample Bank' };
+  assert.equal(limitForBG(limits, { ...bank, projectId: 'p1' }), 'general', 'not the one with nothing sanctioned, nor another project’s');
+  assert.equal(limitForBG(limits, { ...bank, projectId: 'p2' }), 'p2');
+  assert.deepEqual(limitsOfBank(limits, { ...bank, projectId: 'p1' }).map((entry) => entry.id), ['general', 'nothing', 'p2']);
+  assert.equal(limitForBG(limits, { bankId: 'z', bankName: '' }), '');
+  assert.equal(limitForBG([limits[2]], { ...bank, projectId: 'p1' }), '');
 });

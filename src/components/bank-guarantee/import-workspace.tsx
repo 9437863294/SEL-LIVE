@@ -303,15 +303,12 @@ export default function BGImportWorkspace() {
     let saved = 0;
     // One at a time: each takes the next reference and moves its bank's limit.
     for (const row of ready) {
-      const limit = masters.limits.find(
-        (entry) => entry.bankId === row.entry.bankId,
-      );
       let problem = "";
       try {
         await addBankGuaranteeDirectly(
           {
             ...row.entry,
-            bankLimitId: limit?.id || "",
+            bankLimitId: masters.limitFor(row.entry.bankId, row.entry),
             limitAlreadyCounted: counted,
           },
           actor,

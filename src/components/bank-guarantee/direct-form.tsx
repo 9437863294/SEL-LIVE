@@ -326,8 +326,7 @@ export function BGDirectForm({
             change({
               bankId,
               // The limit of the bank chosen before is never carried over to this one.
-              bankLimitId:
-                masters.limits.find((row) => row.bankId === bankId)?.id || "",
+              bankLimitId: masters.limitFor(bankId, entry),
               limitAlreadyCounted: false,
             }),
         })}

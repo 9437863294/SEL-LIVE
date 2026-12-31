@@ -412,9 +412,7 @@ export function BGRequestForm({
             change({
               preferredBankId,
               // The limit of the bank chosen before is never carried over to this one.
-              bankLimitId:
-                masters.limits.find((row) => row.bankId === preferredBankId)
-                  ?.id || "",
+              bankLimitId: masters.limitFor(preferredBankId, draft),
             }),
         })}
         {f.select("bankLimitId", masters.limitOptions(draft.preferredBankId), {

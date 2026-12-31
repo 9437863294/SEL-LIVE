@@ -16,6 +16,7 @@ import {
   bgLabel,
   formatBgCurrency,
 } from "@/lib/bank-guarantee";
+import { limitForBG, limitsOfBank } from "@/lib/bank-guarantee-limits";
 import type { BankAccount, Department, Project } from "@/lib/types";
 
 const NAMES = [
@@ -50,6 +51,10 @@ export function useBGMasters(enabled = true) {
         ["BG", "COMBINED_BG_LC"].includes(String(row.limitType)) &&
         row.status === "ACTIVE",
     );
+    const bankOf = (bankId: string) => ({
+      bankId,
+      bankName: banks.find((row) => row.id === bankId)?.bankName,
+    });
     const byLabel = <T extends { label: string }>(list: T[]) =>
       list.sort((a, b) => a.label.localeCompare(b.label));
     return {
@@ -92,13 +97,17 @@ export function useBGMasters(enabled = true) {
             .join(" · "),
         })),
       ) as ChoiceList,
+      /** The limits of an account's bank, whichever of its accounts they were entered under. */
       limitOptions: (bankId?: string): ChoiceList =>
-        limits
-          .filter((row) => !bankId || row.bankId === bankId)
-          .map((row) => ({
-            value: row.id,
-            label: `${row.bankName} · ${bgLabel(row.limitType)} · ${formatBgCurrency(Number(row.availableAmount || 0))} left`,
-          })),
+        (bankId ? limitsOfBank(limits, bankOf(bankId)) : limits).map((row) => ({
+          value: row.id,
+          label: `${row.bankName} · ${bgLabel(row.limitType)} · ${formatBgCurrency(Number(row.availableAmount || 0))} left`,
+        })),
+      /** The limit a BG of this account starts on, or "". */
+      limitFor: (
+        bankId: string,
+        about: { projectId?: string; beneficiaryId?: string },
+      ) => limitForBG(limits, { ...about, ...bankOf(bankId) }),
     };
   }, [failed, loading, organizationId, reload, rows]);
 }

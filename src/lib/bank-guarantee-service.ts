@@ -75,6 +75,7 @@ import {
   type BGSettings,
 } from "@/lib/bank-guarantee-config";
 import { missingBGFields, type BGFormKey } from "@/lib/bank-guarantee-fields";
+import { limitShareOf } from "@/lib/bank-guarantee-limits";
 
 export type BGActor = {
   userId: string;
@@ -2352,6 +2353,130 @@ export async function updateBankGuarantee(
       newValue: Object.fromEntries(changed.map((key) => [key, update[key]])),
       page: `/bank-guarantee/${bgId}`,
     });
+  });
+}
+
+/** How many guarantees one transaction takes on: each is read and written, with a line of history. */
+const LIMIT_BATCH = 100;
+const limitPage = "/bank-guarantee/settings/limits";
+/**
+ * Links guarantees no limit has to one, and adds them to its used amount unless that already includes
+ * them. The bank has issued them, so going over the limit does not stop it. Gives what was added.
+ */
+export async function countBGsInLimit(
+  input: { limitId: string; bgIds: string[]; alreadyCounted: boolean },
+  actor: BGActor,
+): Promise<number> {
+  if (!input.limitId) throw new Error("Choose the bank limit.");
+  if (!input.bgIds.length) throw new Error("Choose at least one BG.");
+  const limitRef = doc(db, BG_COLLECTIONS.bankLimits, input.limitId);
+  let added = 0;
+  for (let from = 0; from < input.bgIds.length; from += LIMIT_BATCH) {
+    const ids = input.bgIds.slice(from, from + LIMIT_BATCH);
+    added += await runTransaction(db, async (transaction) => {
+      const [limitSnap, ...found] = await Promise.all([
+        transaction.get(limitRef),
+        ...ids.map((id) =>
+          transaction.get(doc(db, BG_COLLECTIONS.guarantees, id)),
+        ),
+      ]);
+      if (!limitSnap.exists())
+        throw new Error("The selected bank limit no longer exists.");
+      const limit = limitSnap.data();
+      if (limit.organizationId) assertOrganization(limit.organizationId, actor);
+      const bgs = found.map((entry) => {
+        if (!entry.exists() || entry.data().isDeleted)
+          throw new Error("One of these BGs is no longer in the register.");
+        return guaranteeFrom(entry.data(), entry.id);
+      });
+      const before = await Promise.all(
+        [...new Set(bgs.map((bg) => bg.bankLimitId || ""))]
+          .filter(Boolean)
+          .map((id) => transaction.get(doc(db, BG_COLLECTIONS.bankLimits, id))),
+      );
+      const standing = new Set(
+        before.filter((entry) => entry.exists()).map((entry) => entry.id),
+      );
+      let used = 0;
+      for (const bg of bgs) {
+        assertOrganization(bg.organizationId, actor);
+        if (isClosedBg(bg))
+          throw new Error(`${bg.bankBgNumber} is closed, so it uses no limit.`);
+        if (bg.bankLimitId && standing.has(bg.bankLimitId))
+          throw new Error(
+            `${bg.bankBgNumber} has been linked to a limit since. Open this page again.`,
+          );
+        used += limitShareOf({ ...bg, bankLimitId: "" });
+      }
+      for (const bg of bgs) {
+        transaction.update(doc(db, BG_COLLECTIONS.guarantees, bg.id), {
+          bankLimitId: input.limitId,
+          limitRate: Number(bg.exchangeRate || 1),
+          ...stampOf(actor),
+        });
+        audit(transaction, actor, {
+          recordType: "BG",
+          recordId: bg.id,
+          bgId: bg.id,
+          action: "BG_LINKED_TO_LIMIT",
+          summary: `${bg.bankBgNumber} linked to the ${limit.bankName || "bank"} limit${input.alreadyCounted ? ", whose used amount already had it" : ""}`,
+          newValue: { bankLimitId: input.limitId },
+          page: `/bank-guarantee/${bg.id}`,
+        });
+      }
+      if (input.alreadyCounted) return 0;
+      moveLimit(transaction, actor, limitRef, limit, { used });
+      return used;
+    });
+  }
+  return roundBg(added);
+}
+
+/** Raises a limit's used amount to what the live guarantees linked to it come to. Gives what was added. */
+export async function raiseLimitToItsBGs(
+  limitId: string,
+  actor: BGActor,
+): Promise<number> {
+  const linked = await getDocs(
+    query(
+      collection(db, BG_COLLECTIONS.guarantees),
+      where("bankLimitId", "==", limitId),
+    ),
+  );
+  const limitRef = doc(db, BG_COLLECTIONS.bankLimits, limitId);
+  return runTransaction(db, async (transaction) => {
+    const [limitSnap, ...found] = await Promise.all([
+      transaction.get(limitRef),
+      ...linked.docs.map((entry) => transaction.get(entry.ref)),
+    ]);
+    if (!limitSnap.exists())
+      throw new Error("The selected bank limit no longer exists.");
+    const limit = limitSnap.data();
+    if (limit.organizationId) assertOrganization(limit.organizationId, actor);
+    const total = roundBg(
+      found
+        .filter((entry) => entry.exists())
+        .map((entry) => guaranteeFrom(entry.data()!, entry.id))
+        .filter(
+          (bg) =>
+            !bg.isDeleted && !isClosedBg(bg) && bg.bankLimitId === limitId,
+        )
+        .reduce((sum, bg) => sum + limitShareOf(bg), 0),
+    );
+    const was = Number(limit.bgUtilizedAmount || 0);
+    const used = roundBg(total - was);
+    if (used <= 0) return 0;
+    moveLimit(transaction, actor, limitRef, limit, { used });
+    audit(transaction, actor, {
+      recordType: "BANK_LIMIT",
+      recordId: limitId,
+      action: "BANK_LIMIT_USED_CORRECTED",
+      summary: `BG used of the ${limit.bankName || "bank"} limit raised to the BGs linked to it`,
+      previousValue: { bgUtilizedAmount: was },
+      newValue: { bgUtilizedAmount: total },
+      page: limitPage,
+    });
+    return used;
   });
 }
 

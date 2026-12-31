@@ -2,7 +2,7 @@
 
 /** Bank limits, beneficiaries and contracts: the records the module's forms choose from. */
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   AMOUNT,
   crudFields,
@@ -24,6 +24,7 @@ import {
   beneficiaryName,
   useBGMasters,
 } from "@/components/bank-guarantee/bg-masters";
+import BGLimitGaps from "@/components/bank-guarantee/limit-gaps";
 import { PageHeader } from "@/components/shared/page-header";
 import GenericCrudPage from "@/components/vehicle-management/generic-crud-page";
 import {
@@ -40,7 +41,8 @@ const ABOUT = {
     right: "Manage Limits",
     file: "bank-bg-lc-limits",
     columns: [
-      { key: "bankName", label: "Bank" },
+      // The account's short name and type: two limits of one bank are told apart.
+      { key: "accountName", label: "Bank" },
       words("limitType", "Type"),
       words("limitScope", "Scope"),
       money("sanctionedAmount", "Sanctioned"),
@@ -89,6 +91,10 @@ export default function BGMasterSettings({ master }: { master: Master }) {
   const { actor, may, organizationId, settings } = useBG();
   const masters = useBGMasters();
   const about = ABOUT[master];
+  // The list reads its rows once: a new number starts it again after a limit was moved from outside.
+  const [round, setRound] = useState(0);
+  // And this one reads the BGs again after a limit was added or changed in the list.
+  const [saved, setSaved] = useState(0);
   const mayEdit = may(about.right, "Settings") || may("Edit", "Settings");
   const fields = useMemo(() => {
     const search = (options: ReadonlyArray<{ value: string; label: string }>) => ({
@@ -171,7 +177,18 @@ export default function BGMasterSettings({ master }: { master: Master }) {
         backHref="/bank-guarantee/settings"
         backLabel="Back to BG settings"
       />
+      {master === "limits" && (
+        <BGLimitGaps
+          key={`gaps-${saved}`}
+          mayCount={mayEdit}
+          onCounted={() => {
+            masters.reload();
+            setRound((now) => now + 1);
+          }}
+        />
+      )}
       <GenericCrudPage
+        key={`list-${round}`}
         embedded
         title={about.title}
         description=""
@@ -187,12 +204,24 @@ export default function BGMasterSettings({ master }: { master: Master }) {
         exportFileName={about.file}
         uploadPathPrefix={`organizations/${organizationId}/bank-guarantees/masters`}
         onAfterFetch={(rows) =>
-          rows.filter(
-            (row) =>
-              actor.role === "Super Admin" ||
-              !row.organizationId ||
-              row.organizationId === organizationId,
-          )
+          rows
+            .filter(
+              (row) =>
+                actor.role === "Super Admin" ||
+                !row.organizationId ||
+                row.organizationId === organizationId,
+            )
+            .map((row) =>
+              master === "limits"
+                ? {
+                    ...row,
+                    accountName:
+                      masters.bankOptions.find(
+                        (option) => option.value === row.bankId,
+                      )?.label || row.bankName,
+                  }
+                : row,
+            )
         }
         onBeforeSave={(payload, current) => {
           // An Excel row naming something that is not in the list arrives here with the typed text:
@@ -264,7 +293,10 @@ export default function BGMasterSettings({ master }: { master: Master }) {
             ),
           };
         }}
-        onAfterSave={masters.reload}
+        onAfterSave={() => {
+          masters.reload();
+          setSaved((now) => now + 1);
+        }}
       />
     </div>
   );

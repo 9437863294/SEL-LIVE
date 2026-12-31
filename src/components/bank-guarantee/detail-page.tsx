@@ -63,9 +63,9 @@ import {
   type BGTab,
 } from "@/lib/bank-guarantee";
 import {
-  BG_DOCUMENT_STEPS,
   bgChangeRule,
   bgListedDocuments,
+  bgStepDocuments,
 } from "@/lib/bank-guarantee-config";
 import {
   EDITABLE_BG_REQUEST,
@@ -231,6 +231,12 @@ const PARTS = [
   "Commission Reconciliation",
 ];
 const STEPS = ["extensions", "invocations", "cancellations"] as const;
+/** What a document is needed for, after the word "Needed". */
+const NEEDED_FOR = {
+  extensions: "for extension",
+  invocations: "for claim",
+  cancellations: "for cancellation",
+} as const;
 
 export default function BGDetailPage({
   id,
@@ -455,27 +461,30 @@ export default function BGDetailPage({
         },
       ];
 
-  // A note of the approval is asked for only where there was one, or is to be one.
-  const extending = related[BG_COLLECTIONS.extensions].find(
-    (row) => !BG_STEP_ENDED.includes(String(row.status)),
-  );
-  const approved = extending
-    ? Boolean(extending.approvalId)
-    : request && !bg && !editable
-      ? request.approvalStatus !== "NOT_REQUIRED"
-      : settings.approvalRequired;
-  const needed = BG_DOCUMENT_STEPS.filter(([, , on]) =>
-    bg ? on === "bg" && open : on === "request",
-  )
-    .filter(
-      ([key]) =>
-        key !== "mandatoryRequestDocuments" ||
-        (settings.approvalRequired && editable),
-    )
-    .map(([key, step]) => ({
-      step,
-      types: bgListedDocuments(settings, key, approved),
-    }));
+  // Only what a step under way asks for: a BG with nothing going on needs no papers.
+  const needed = bg
+    ? STEPS.flatMap((kind) =>
+        related[BG_COLLECTIONS[kind]]
+          .filter((row) => !BG_STEP_ENDED.includes(String(row.status)))
+          .map((row) => ({
+            step: NEEDED_FOR[kind],
+            types: bgStepDocuments(settings, kind, Boolean(row.approvalId)),
+          })),
+      )
+    : editable && settings.approvalRequired
+      ? [{ step: "to submit", types: settings.mandatoryRequestDocuments }]
+      : request!.status === "APPROVED"
+        ? [
+            {
+              step: "to issue",
+              types: bgListedDocuments(
+                settings,
+                "mandatoryIssuanceDocuments",
+                request!.approvalStatus !== "NOT_REQUIRED",
+              ),
+            },
+          ]
+        : [];
 
   return (
     <div className="space-y-4">

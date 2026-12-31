@@ -126,6 +126,49 @@ export function useBGDocuments({
   };
 }
 
+/** Adds files as one type of document: the type is known, so only the files are asked for. */
+function AddFile({
+  papers,
+  type,
+}: {
+  papers: ReturnType<typeof useBGDocuments>;
+  type: string;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <input
+        ref={input}
+        type="file"
+        multiple
+        className="hidden"
+        aria-label={`Choose files for ${type}`}
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? []);
+          event.target.value = "";
+          void papers.add(files, type);
+        }}
+      />
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="shrink-0"
+        aria-label={`Add file: ${type}`}
+        disabled={Boolean(papers.adding)}
+        onClick={() => input.current?.click()}
+      >
+        {papers.adding === type ? (
+          <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+        ) : (
+          <Upload className="mr-1.5 h-3.5 w-3.5" />
+        )}
+        Add File
+      </Button>
+    </>
+  );
+}
+
 /** What a step asks for, each with its own Add File: in the dialog that ends the step. */
 export function BGStepDocuments({
   papers,
@@ -139,23 +182,9 @@ export function BGStepDocuments({
   /** What a missing one means for the step. */
   note: string;
 }) {
-  const input = useRef<HTMLInputElement>(null);
-  const [target, setTarget] = useState("");
   return (
     <section className="col-span-full space-y-2" aria-label="Documents">
       <h3 className="text-sm font-medium">Documents</h3>
-      <input
-        ref={input}
-        type="file"
-        multiple
-        className="hidden"
-        aria-label={`Choose files for ${target || "a document"}`}
-        onChange={(event) => {
-          const files = Array.from(event.target.files ?? []);
-          event.target.value = "";
-          void papers.add(files, target);
-        }}
-      />
       <ul className="divide-y rounded-md border">
         {types.map((type) => (
           <li
@@ -170,25 +199,7 @@ export function BGStepDocuments({
             ) : !missing.includes(type) ? (
               <StatusBadge tone="success">Added</StatusBadge>
             ) : papers.mayAdd ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="shrink-0"
-                aria-label={`Add file: ${type}`}
-                disabled={Boolean(papers.adding)}
-                onClick={() => {
-                  setTarget(type);
-                  input.current?.click();
-                }}
-              >
-                {papers.adding === type ? (
-                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Upload className="mr-1.5 h-3.5 w-3.5" />
-                )}
-                Add File
-              </Button>
+              <AddFile papers={papers} type={type} />
             ) : (
               <StatusBadge tone="warning">Needed</StatusBadge>
             )}
@@ -212,21 +223,20 @@ export default function BGDocumentPanel({
 }: {
   requestId?: string;
   bg?: BankGuarantee | null;
-  /** What the settings ask for at each step still ahead. */
+  /** What the steps under way ask for: `step` ends the words "Needed …". */
   needed: ReadonlyArray<{ step: string; types: string[] }>;
 }) {
   const { actor, may } = useBG();
   const papers = useBGDocuments({ requestId, bgId: bg?.id });
-  const input = useRef<HTMLInputElement>(null);
-  const [target, setTarget] = useState("");
   const [archiving, setArchiving] = useState<Row | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const mayArchive = may("Archive", "Document Management");
-  const steps = needed.filter((entry) => entry.types.length);
-  const missing = missingBGDocumentTypes(
-    [...new Set(steps.flatMap((entry) => entry.types))],
-    papers.rows ?? [],
-  );
+  const missing = papers.rows
+    ? missingBGDocumentTypes(
+        [...new Set(needed.flatMap((entry) => entry.types))],
+        papers.rows,
+      )
+    : [];
   const mark = async (row: Row, status: "ACTIVE" | "ARCHIVED") => {
     await updateDoc(doc(db, BG_COLLECTIONS.documents, row.id), {
       status,
@@ -250,10 +260,25 @@ export default function BGDocumentPanel({
         }
         onChanged={papers.load}
         documentType={missing[0]}
+        needed={missing.map((type) => ({
+          id: `needed-${type}`,
+          documentType: type,
+          neededFor: [
+            ...new Set(
+              needed
+                .filter((entry) => entry.types.includes(type))
+                .map((entry) => entry.step),
+            ),
+          ].join(" and "),
+        }))}
         rowActions={
-          mayArchive
+          mayArchive || (papers.mayAdd && missing.length > 0)
             ? (row) =>
-                row.status === "ARCHIVED" ? (
+                row.neededFor ? (
+                  papers.mayAdd && (
+                    <AddFile papers={papers} type={String(row.documentType)} />
+                  )
+                ) : !mayArchive ? null : row.status === "ARCHIVED" ? (
                   <Button
                     type="button"
                     size="sm"
@@ -288,68 +313,6 @@ export default function BGDocumentPanel({
             </button>
           ) : undefined
         }
-        lead={
-          steps.length > 0 && papers.rows !== null ? (
-            <dl className="space-y-2.5 border-b px-4 py-3 sm:px-5">
-              {steps.map(({ step, types: list }) => (
-                <div
-                  key={step}
-                  className="flex flex-col gap-1.5 sm:flex-row sm:items-center"
-                >
-                  <dt className="shrink-0 text-xs font-medium text-muted-foreground sm:w-48">
-                    {step}
-                  </dt>
-                  <dd className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    {list.map((entry) =>
-                      !missing.includes(entry) ? (
-                        <StatusBadge key={entry} tone="success">
-                          {entry}
-                        </StatusBadge>
-                      ) : papers.mayAdd ? (
-                        <Button
-                          key={entry}
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="h-auto min-h-8 max-w-full whitespace-normal py-1 text-left"
-                          aria-label={`Add file: ${entry}`}
-                          disabled={Boolean(papers.adding)}
-                          onClick={() => {
-                            setTarget(entry);
-                            input.current?.click();
-                          }}
-                        >
-                          {papers.adding === entry ? (
-                            <Loader2 className="mr-1.5 h-3.5 w-3.5 shrink-0 animate-spin" />
-                          ) : (
-                            <Upload className="mr-1.5 h-3.5 w-3.5 shrink-0" />
-                          )}
-                          {entry}
-                        </Button>
-                      ) : (
-                        <StatusBadge key={entry} tone="warning">
-                          Needed: {entry}
-                        </StatusBadge>
-                      ),
-                    )}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          ) : undefined
-        }
-      />
-      <input
-        ref={input}
-        type="file"
-        multiple
-        className="hidden"
-        aria-label="Choose files"
-        onChange={(event) => {
-          const files = Array.from(event.target.files ?? []);
-          event.target.value = "";
-          void papers.add(files, target);
-        }}
       />
       <ConfirmDialog
         open={Boolean(archiving)}
