@@ -17,19 +17,41 @@ const cc = (date, amount, id = 'sbi') => ({ date, amount, from: { cc: id } });
 const other = (date, amount) => ({ date, amount, from: 'other' });
 const unknown = (date, amount) => ({ date, amount, from: 'unknown' });
 const got = (date, amount, isToCc = false, isCash = true) => ({ date, amount, isToCc, isCash });
-/** 1% a month, simple, so the sums can be done in the head. */
-const plain = (over = {}) => ({ ...DEFAULT_ROI_RULES, rateFrom: 'own', rates: [{ from: '', pct: 1 }], adding: 'never', ...over });
+/** Only what a CC account paid, at 1% a month, simple, so the sums can be done in the head. */
+const plain = (over = {}) => ({ ...DEFAULT_ROI_RULES, counts: 'cc', rateFrom: 'own', rates: [{ from: '', pct: 1 }], adding: 'never', ...over });
 const state = (receipts, payments, rules, today, more = {}) => {
   const it = roiStatement({ receipts, payments, accounts: [SBI, PNB], ...more }, rules, today);
   return { ...it, months: groupDays(it.days, 'month').map((month) => ({ ...month, month: month.from.slice(0, 7) })) };
 };
 
-test('only what is paid from Cash Credit bears interest, never what a current account paid', () => {
+test('Spent and Paid from CC are the same: all that is spent is the bank’s money, whichever account paid', () => {
+  assert.equal(DEFAULT_ROI_RULES.counts, 'all');
+  const payments = [cc('2026-01-01', 10000), cc('2026-01-01', 10000, 'pnb'), other('2026-01-01', 20000), unknown('2026-02-01', 30000)];
+  const it = state([got('2026-02-10', 25000)], payments, { ...DEFAULT_ROI_RULES, adding: 'never' }, '2026-02-28');
+  assert.deepEqual(it.months.map((month) => [month.ccSpent, month.paidBack]), it.months.map((month) => [month.spent, month.received]));
+  assert.deepEqual([it.ccSpent, it.balance], [70000, 45000]);
+  // 31 days: 10,000 at 12%, 10,000 at 9% and 20,000 at 10.5%, the average of the two.
+  assert.equal(it.months[0].interest, 356.71);
+  assert.deepEqual(it.accounts.map((account) => [account.name, account.spent]), [[NO_ACCOUNT, 50000], ['SBI CC', 10000], ['PNB CC', 10000]]);
+  assert.equal(state([], payments, { ...DEFAULT_ROI_RULES, accounts: ['pnb'] }, '2026-02-28').ccSpent, 70000, 'a choice of accounts is for the narrow rule alone');
+});
+
+test('a column that only repeats its neighbour is left out, and comes back when it differs', () => {
+  const headers = (rules, receipts, payments, columns = {}) => roiSheets({ statement: state(receipts, payments, rules, '2026-02-10'), rules, isOwn: false, onDashboard: true, columns }, 'Boudh', 'month', { on: '2026-02-10', by: '' })[1].columns.map((column) => column.key);
+  const flows = [[got('2026-01-20', 50)], [cc('2026-01-01', 100), other('2026-01-05', 10)]];
+  assert.deepEqual(headers(DEFAULT_ROI_RULES, ...flows), ['month', 'received', 'spent', 'balance', 'rate', 'interest', 'interestSoFar', 'roi']);
+  assert.ok(headers(plain(), ...flows).includes('ccSpent') && !headers(plain(), ...flows).includes('paidBack'));
+  assert.ok(headers(plain({ lowers: 'cc' }), ...flows).includes('paidBack'));
+  const noSpent = normaliseRoiSettings({ columns: { months: [{ key: 'spent', visible: false }] } }).columns;
+  assert.ok(headers(DEFAULT_ROI_RULES, ...flows, noSpent).includes('ccSpent'), 'with Spent hidden it repeats nothing');
+});
+
+test('narrowed to payments from a CC account, what a current account paid bears no interest', () => {
   const it = state([], [cc('2026-01-01', 100000), other('2026-01-01', 900000)], plain(), '2026-01-31');
   assert.deepEqual([it.ccSpent, it.spent, it.interest, it.balance], [100000, 1000000, 1000, 100000]);
   assert.deepEqual([it.net, it.after, it.toBreakEven], [-1000000, -1001000, 1001000]);
   const none = state([got('2026-01-10', 50)], [other('2026-01-01', 40)], plain(), '2026-01-31');
-  assert.deepEqual([none.interest, none.balance, none.roiAfter, none.unrated], [0, 0, 25, []]);
+  assert.deepEqual([none.interest, none.balance, none.roiAfter, none.unrated], [0, -50, 25, []]);
 });
 
 test('by the day at the bank’s rate: the same interest Bank Balance works out for that money', () => {
@@ -55,13 +77,28 @@ test('the bank debits its interest every month, and it then bears interest too',
 
 test('a receipt pays the money back first, then the interest added to it', () => {
   const it = state([got('2026-02-01', 100500), got('2026-03-01', 2000)], [cc('2026-01-01', 100000)], plain({ adding: 'month' }), '2026-03-31');
-  assert.deepEqual(it.months.map((month) => [month.paidBack, month.balance, month.interest]), [[0, 101000, 1000], [100500, 505, 5], [505, 0, 0]]);
+  assert.deepEqual(it.months.map((month) => [month.paidBack, month.balance, month.interest]), [[0, 101000, 1000], [100500, 505, 5], [2000, -1495, 0]]);
   assert.deepEqual([it.interest, it.received, it.after], [1005, 102500, 1495]);
+});
+
+test('Paid back to CC is what was received, all of it, whatever was in use', () => {
+  const receipts = [got('2026-01-10', 5000), got('2026-02-10', 70000), got('2026-03-05', 1234.5)];
+  for (const adding of ['never', 'month']) {
+    const it = state(receipts, [cc('2026-01-01', 20000), other('2026-01-02', 9000)], plain({ adding }), '2026-03-31');
+    assert.deepEqual(it.months.map((month) => month.paidBack), it.months.map((month) => month.received));
+    let stands = 0;
+    for (const row of it.months) {
+      // What it stood at, and paid from CC, less what was received, and the interest the bank added.
+      stands = Math.round((stands + row.ccSpent - row.paidBack + (adding === 'month' ? row.interest : 0)) * 100) / 100;
+      assert.equal(row.balance, stands, row.month);
+    }
+    assert.ok(it.balance < 0 && it.months.at(-1).interest === 0, 'nothing is charged or earned on what is received ahead');
+  }
 });
 
 test('money received before it is needed goes against what is paid next', () => {
   const it = state([got('2026-01-01', 30000)], [cc('2026-02-01', 50000)], plain(), '2026-02-28');
-  assert.deepEqual(it.months.map((month) => [month.interest, month.balance, month.ccSpent, month.paidBack]), [[0, 0, 0, 0], [200, 20000, 50000, 30000]]);
+  assert.deepEqual(it.months.map((month) => [month.interest, month.balance, month.ccSpent, month.paidBack]), [[0, -30000, 0, 30000], [200, 20000, 50000, 0]]);
 });
 
 test('a credit note set off in a receipt: only what reached the bank pays the CC money back', () => {
@@ -125,7 +162,7 @@ test('the settings say which accounts, payments and receipts count', () => {
   const payments = [cc('2026-01-01', 1000), cc('2026-01-01', 2000, 'pnb'), unknown('2026-01-01', 4000)];
   assert.deepEqual([state([], payments, plain(), '2026-01-31').ccSpent, state([], payments, plain(), '2026-01-31').unknownSpent], [3000, 4000]);
   assert.equal(state([], payments, plain({ accounts: ['pnb'] }), '2026-01-31').ccSpent, 2000);
-  const taken = state([], payments, { ...DEFAULT_ROI_RULES, adding: 'never', unknown: 'cc' }, '2026-01-31');
+  const taken = state([], payments, { ...DEFAULT_ROI_RULES, counts: 'cc', adding: 'never', unknown: 'cc' }, '2026-01-31');
   assert.deepEqual([taken.ccSpent, taken.accounts[0].name, taken.accounts[0].interest], [7000, NO_ACCOUNT, 35.67], '4,000 at 10.5%, the average of the two, for 31 days');
   const receipts = [got('2026-01-01', 500), got('2026-01-01', 200, true)];
   assert.deepEqual([state(receipts, payments, plain(), '2026-01-31').balance, state(receipts, payments, plain({ lowers: 'cc' }), '2026-01-31').balance], [2300, 2800]);

@@ -98,7 +98,7 @@ export function projectReport(sections: Partial<DashboardSections>, project: { n
   ];
   const moreMoney: ReportFigure[] = [
     ...(back && bills && spending ? [money('Received less spent', Math.round((bills.received - spending.paid) * 100) / 100, bills.received < spending.paid ? { tone: 'danger' } : {})] : []),
-    ...(back && back.interest !== null && its ? [money('Paid from CC accounts', its.statement.ccSpent), money('CC money in the project now', its.statement.balance), money('Interest on CC money so far', back.interest, noRate ? { note: noRate.text, tone: 'warning' } : {}), money('Left after interest', back.net, netTone)] : []),
+    ...(back && back.interest !== null && its ? [money('Paid from CC accounts', its.statement.ccSpent), money('CC money in the project now', Math.max(0, its.statement.balance), its.statement.balance < 0 ? { note: `${formatINRCompact(-its.statement.balance)} received ahead` } : {}), money('Interest on CC money so far', back.interest, noRate ? { note: noRate.text, tone: 'warning' } : {}), money('Left after interest', back.net, netTone)] : []),
     ...(bills
       ? [
           money('Billed before GST', bills.taxable), money('Received this month', bills.collectedThisMonth), money('Overdue from the client', bills.overdue, bills.overdue > 0 ? { tone: 'danger' } : {}), money('Retention held by the client', bills.retentionHeld),

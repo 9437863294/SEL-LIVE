@@ -1,9 +1,10 @@
 /**
  * Return on investment of one project, day by day, after the interest on the bank's money in it.
  *
- * "Invested" is what was paid for the project out of the bank's Cash Credit accounts, never anybody's
- * own capital (the user, 2026-12-31: "invest means my bank cc spend not the personal capital"). What
- * the client pays brings it down, and until then it bears interest, as Bank Balance counts it: each
+ * "Invested" is the bank's Cash Credit money, never anybody's own capital (the user, 2026-12-31:
+ * "invest means my bank cc spend not the personal capital"). All that is spent is that money, and all
+ * that is received pays it back ("spent, paid from cc both are same"), unless Data Control narrows
+ * either to what went through a Cash Credit account. What the client pays brings it down, and until then it bears interest, as Bank Balance counts it: each
  * day's closing amount at that day's rate.
  *
  * Which accounts, at whose rate, whether it is counted by the day, the week or the month, and what the
@@ -46,9 +47,11 @@ export type Period = 'day' | 'week' | 'month';
 export interface RoiRules {
   /** Whether interest is counted at all. */
   charge: boolean;
-  /** The Cash Credit accounts that count. Empty: every one. */
+  /** What counts as paid from Cash Credit: all that was spent, or only the payments a Cash Credit account made. */
+  counts: 'all' | 'cc';
+  /** For `cc`: the Cash Credit accounts that count. Empty: every one. */
   accounts: string[];
-  /** A payment with no bank account on record: left without interest, or taken as paid from Cash Credit. */
+  /** For `cc`: a payment with no bank account on record: left without interest, or taken as paid from Cash Credit. */
   unknown: 'leave' | 'cc';
   /** The receipts that bring the money down: every one from the client, or those credited to a Cash Credit account. */
   lowers: 'all' | 'cc';
@@ -73,7 +76,7 @@ export interface RoiRules {
   showBy: Period;
 }
 
-export const DEFAULT_ROI_RULES: RoiRules = { charge: true, accounts: [], unknown: 'leave', lowers: 'all', rateFrom: 'bank', rates: [], ratePer: 'month', adding: 'month', count: 'days', every: 'month', against: 'spent', flowBy: 'highest', showBy: 'month' };
+export const DEFAULT_ROI_RULES: RoiRules = { charge: true, counts: 'all', accounts: [], unknown: 'leave', lowers: 'all', rateFrom: 'bank', rates: [], ratePer: 'month', adding: 'month', count: 'days', every: 'month', against: 'spent', flowBy: 'highest', showBy: 'month' };
 
 export interface RoiDay {
   /** 'YYYY-MM-DD' */
@@ -82,9 +85,12 @@ export interface RoiDay {
   spent: number;
   /** Of `spent`, what was paid from Cash Credit. */
   ccSpent: number;
-  /** What receipts brought the Cash Credit money down by. */
+  /** What was received and pays the Cash Credit money back: all of it, also where that is more than was in use (the user, 2026-12-31). */
   paidBack: number;
-  /** Cash Credit money in the project at the end of the day, with the interest added to it so far. */
+  /**
+   * Cash Credit money in the project at the end of the day, with the interest added to it so far: what
+   * was paid from it, less `paidBack`. Below nought, more has been received than was used.
+   */
   balance: number;
   /** All the interest up to and including this day. */
   interestSoFar: number;
@@ -127,7 +133,7 @@ export interface RoiStatement {
   interestThisMonth: number;
   /** The rate charged last, for the what-if to start with. */
   lastRatePct: number | null;
-  /** Cash Credit money in the project now, and the most there ever was. */
+  /** Cash Credit money in the project now (below nought, received ahead), and the most there ever was. */
   balance: number;
   most: number;
   /** The most cash the project was ever short of, at the end of a day: spent and not yet received, from any account. */
@@ -144,7 +150,8 @@ export interface RoiStatement {
   toBreakEven: number;
 }
 
-export const NO_ACCOUNT = 'No account on record';
+/** What was paid from another account, or from none on record, and counts all the same. */
+export const NO_ACCOUNT = 'Other payments';
 
 const round = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100 || 0;
 const percentOf = (part: number, whole: number): number | null => (whole > 0 ? Math.round((part / whole) * 1000) / 10 || 0 : null);
@@ -201,7 +208,7 @@ export function bankRateOn(account: Pick<CcAccount, 'rates'>, date: string): num
 
 /** Money one account paid, until receipts have paid it back. The oldest is paid back first; what one account pays in a row is one sum. */
 interface Pot {
-  /** Null for a payment with no account on record. */
+  /** Null for a payment no Cash Credit account is on record for. */
   account: CcAccount | null;
   money: number;
   /** Interest that has been added to it and bears interest itself. */
@@ -229,10 +236,14 @@ export function roiStatement(money: RoiMoney, rules: RoiRules, today: string): R
   const receipts = whole(money.receipts, money.received, { isToCc: false, isCash: true });
   const payments = whole(money.payments, money.spent, { from: 'unknown' as const });
 
-  const counted = money.accounts.filter((account) => !rules.accounts.length || rules.accounts.includes(account.id));
+  const isAll = rules.counts === 'all';
+  const counted = money.accounts.filter((account) => isAll || !rules.accounts.length || rules.accounts.includes(account.id));
   const byId = new Map(counted.map((account) => [account.id, account]));
   /** The Cash Credit account behind a payment; null for one taken as Cash Credit without an account; undefined for the rest. */
-  const lentBy = ({ from }: RoiPayment): CcAccount | null | undefined => (from === 'unknown' ? (rules.unknown === 'cc' ? null : undefined) : from === 'other' ? undefined : byId.get(from.cc));
+  const lentBy = ({ from }: RoiPayment): CcAccount | null | undefined => {
+    const account = from === 'unknown' ? (rules.unknown === 'cc' ? null : undefined) : from === 'other' ? undefined : byId.get(from.cc);
+    return account ?? (isAll ? null : account);
+  };
 
   type Flow = { amount: number; account: CcAccount | null } | { amount: number; account?: undefined };
   const byDay = new Map<string, Flow[]>();
@@ -269,7 +280,6 @@ export function roiStatement(money: RoiMoney, rules: RoiRules, today: string): R
   const settled: { account: CcAccount | null; amount: number }[] = [];
   const settle = (account: CcAccount | null, amount: number) => {
     if (amount <= 0) return;
-    paidBack += amount;
     const last = settled.at(-1);
     if (last && last.account === account) last.amount += amount;
     else settled.push({ account, amount });
@@ -304,7 +314,6 @@ export function roiStatement(money: RoiMoney, rules: RoiRules, today: string): R
       const again = Math.min(last.amount, left);
       last.amount -= again;
       left -= again;
-      paidBack -= again;
       if (last.amount <= 0) settled.pop();
       lend(last.account, again);
     }
@@ -312,6 +321,7 @@ export function roiStatement(money: RoiMoney, rules: RoiRules, today: string): R
   };
   const move = (flow: Flow) => {
     if (flow.account === undefined) {
+      paidBack += flow.amount;
       if (flow.amount >= 0) receive(flow.amount);
       else giveBack(-flow.amount);
       return;
@@ -323,6 +333,8 @@ export function roiStatement(money: RoiMoney, rules: RoiRules, today: string): R
   };
   const owed = (pot: Pot): number => pot.money + pot.added;
   const inProject = () => pots.reduce((so, pot) => so + owed(pot), 0);
+  /** With what has been received ahead of it taken off, which bears no interest. */
+  const standsAt = () => round(inProject() - Math.max(ahead, 0));
 
   /** The rate on a pot, % per `per`, or null where none is recorded. One without an account is at the average of the accounts that count. */
   const isBank = rules.rateFrom === 'bank';
@@ -419,7 +431,7 @@ export function roiStatement(money: RoiMoney, rules: RoiRules, today: string): R
     sumOut += out;
     sumCc += inProject();
     const day: RoiDay = {
-      date, received: receivedOn(date), spent: spentOn(date), ccSpent: lentOn(date), paidBack: round(paidBack), balance: round(inProject()), interestSoFar: round(interest),
+      date, received: receivedOn(date), spent: spentOn(date), ccSpent: lentOn(date), paidBack: round(paidBack), balance: standsAt(), interestSoFar: round(interest),
       ratePct: borne > 0 ? asRate(atRate / borne, seen.size > 1) : null, isMixed: seen.size > 1, borne: round(borne), roiPct: null,
     };
     days.push(day);
@@ -443,7 +455,7 @@ export function roiStatement(money: RoiMoney, rules: RoiRules, today: string): R
   return {
     days, received, spent, net, ccSpent: total(lent), unknownSpent: total(payments.filter((payment) => payment.from === 'unknown')), isCharged: rules.charge, ratePer: per, unrated: [...unrated].sort(),
     interest: interestSoFar, interestThisMonth: round(interestSoFar - (days.findLast((day) => day.date < monthStart)?.interestSoFar ?? 0)), lastRatePct: days.findLast((day) => day.ratePct !== null)?.ratePct ?? null,
-    after, balance: round(inProject()), most: round(most), mostOut: round(mostOut), base: round(baseOf(spent, interestSoFar)),
+    after, balance: standsAt(), most: round(most), mostOut: round(mostOut), base: round(baseOf(spent, interestSoFar)),
     accounts: [...spentBy].map(([name, amount]) => ({ name, spent: round(amount), interest: round(interestBy.get(name) ?? 0) })).sort((a, b) => b.spent - a.spent),
     roiBefore: beforeInterest, roiAfter, roiAMonth: roiAfter === null ? null : Math.round((roiAfter / elapsed) * 100) / 100 || 0, toBreakEven: Math.max(0, round(-after)),
   };

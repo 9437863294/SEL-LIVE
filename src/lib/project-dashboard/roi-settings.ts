@@ -64,6 +64,7 @@ export function normaliseRoiRules(stored: unknown): RoiRules {
   const rates = (Array.isArray(its.rates) ? its.rates : []).flatMap((rate) => (isRecord(rate) && isPct(rate.pct) && (rate.from === '' || (typeof rate.from === 'string' && MONTH.test(rate.from))) ? [{ from: rate.from as string, pct: rate.pct }] : []));
   return {
     charge: yes(its.charge, usual.charge),
+    counts: oneOf(its.counts, ['all', 'cc'], usual.counts),
     accounts: [...new Set((Array.isArray(its.accounts) ? its.accounts : []).filter((id): id is string => typeof id === 'string' && id !== ''))],
     unknown: oneOf(its.unknown, ['leave', 'cc'], usual.unknown),
     lowers: oneOf(its.lowers, ['all', 'cc'], usual.lowers),

@@ -19,7 +19,7 @@ const next = (date, days, what) => ({ date, days, what });
 
 /** ₹1,000 paid from Cash Credit on 1 December and the rest from elsewhere; nothing received until today. */
 const roi = (rules = {}, over = {}) => {
-  const its = { ...DEFAULT_ROI_RULES, rateFrom: 'own', rates: [{ from: '', pct: 1 }], ...rules };
+  const its = { ...DEFAULT_ROI_RULES, counts: 'cc', rateFrom: 'own', rates: [{ from: '', pct: 1 }], ...rules };
   const statement = roiStatement({ receipts: [{ date: TODAY, amount: 1590, isToCc: false, isCash: true }], payments: [{ date: '2026-12-01', amount: 1000, from: { cc: 'a' } }, { date: '2026-11-01', amount: 1000, from: 'other' }], accounts: [{ id: 'a', name: 'SBI CC', rates: [] }] }, its, TODAY);
   return { roi: on({ statement, rules: its, isOwn: false, onDashboard: true, columns: {}, ...over }) };
 };

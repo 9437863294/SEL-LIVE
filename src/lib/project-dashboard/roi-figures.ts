@@ -36,8 +36,8 @@ function figure({ statement, rules }: Pick<RoiFigures, 'statement' | 'rules'>, k
     case 'after': return percent(statement.roiAfter, statement.isCharged ? `${short(statement.after)} on ${short(statement.base)}` : 'Interest is switched off');
     case 'before': return percent(statement.roiBefore, `${short(statement.net)} received less spent`);
     case 'aMonth': return percent(statement.roiAMonth, statement.isCharged ? 'After interest, on average' : 'On average', 2);
-    case 'ccSpent': return money(statement.ccSpent, statement.spent > 0 ? `${share}% of what was spent` : 'Nothing spent yet');
-    case 'balance': return money(statement.balance, statement.balance > 0 ? 'Not paid back yet' : 'Nothing left to pay back');
+    case 'ccSpent': return money(statement.ccSpent, statement.spent <= 0 ? 'Nothing spent yet' : statement.ccSpent === statement.spent ? 'All that was spent' : `${share}% of what was spent`);
+    case 'balance': return money(Math.max(0, statement.balance), statement.balance > 0 ? 'Not paid back yet' : statement.balance < 0 ? `${short(-statement.balance)} received ahead` : 'Nothing left to pay back');
     case 'interest': return money(statement.interest, `${short(statement.interestThisMonth)} this month`);
     case 'left': return money(statement.after, 'Received less spent and interest', statement.after < 0);
     case 'breakEven': return money(statement.toBreakEven, statement.toBreakEven > 0 ? 'Still to be received' : statement.spent > 0 ? 'It has paid for itself' : 'Nothing spent yet');
@@ -78,9 +78,21 @@ export interface RowColumn {
   of: (row: RoiPeriod) => string | number | null;
 }
 export const PERIOD_NAME: Record<Period, string> = { day: 'Day', week: 'Week', month: 'Month' };
-/** The columns of the table, as Field Control has them. The first is named after what a row is, unless somebody has named it. */
-export const rowColumns = (columns: RoiFigures['columns'], by: Period): RowColumn[] =>
-  roiColumns(columns, 'months').flatMap((rule) => (rule.visible && ROW_VALUES[rule.key] ? [{ key: rule.key, label: rule.key === 'month' && rule.label === 'Period' ? PERIOD_NAME[by] : rule.label, ...ROW_VALUES[rule.key]! }] : []));
+/** A column and the one it says again when every row of the two is the same. */
+const REPEATS = { ccSpent: 'spent', paidBack: 'received' } as const;
+/**
+ * The columns of the table, as Field Control has them. The first is named after what a row is, unless
+ * somebody has named it. One that would only repeat its neighbour is left out.
+ */
+export function rowColumns(columns: RoiFigures['columns'], by: Period, periods: readonly RoiPeriod[]): RowColumn[] {
+  const rules = roiColumns(columns, 'months').filter((rule) => rule.visible);
+  const isRepeat = (key: string): boolean => {
+    if (!Object.hasOwn(REPEATS, key)) return false;
+    const [own, other] = [key as keyof typeof REPEATS, REPEATS[key as keyof typeof REPEATS]];
+    return rules.some((rule) => rule.key === other) && periods.every((period) => period[own] === period[other]);
+  };
+  return rules.flatMap((rule) => (ROW_VALUES[rule.key] && !isRepeat(rule.key) ? [{ key: rule.key, label: rule.key === 'month' && rule.label === 'Period' ? PERIOD_NAME[by] : rule.label, ...ROW_VALUES[rule.key]! }] : []));
+}
 
 export const rateText = (month: Pick<RoiPeriod, 'ratePct' | 'isMixed'>): string => (month.ratePct === null ? '' : `${pctText(month.ratePct)}${month.isMixed ? ' avg' : ''}`);
 export const percentWords = (value: number | null, places = 1): string => (value === null ? '—' : `${value.toFixed(places)}%`);
@@ -99,8 +111,9 @@ export function roiNotes({ statement, rules, isOwn }: Pick<RoiFigures, 'statemen
   const noRate = missingRate({ statement, rules });
   return [
     `${rulesInWords(rules)} That is ${formatINR(statement.base, { paise: true })}.${isOwn ? ' These rules are this project’s own.' : ''}`,
+    `Paid from CC is ${rules.counts === 'all' ? 'all that was spent' : 'what a CC account paid'}, and paid back to CC is what was received${rules.lowers === 'cc' ? ' into a CC account' : ''}. Where more is paid back than was paid, the CC in use goes below zero, and nothing is charged or earned on it.`,
     ...(noRate ? [`${noRate.text}, so the interest is less than it should be.`] : []),
-    ...(statement.unknownSpent > 0 && rules.charge ? [`${formatINR(statement.unknownSpent, { paise: true })} was paid with no bank account on record. ${rules.unknown === 'cc' ? 'It is counted as paid from CC.' : 'No interest is counted on it.'}`] : []),
+    ...(statement.unknownSpent > 0 && rules.charge && rules.counts === 'cc' ? [`${formatINR(statement.unknownSpent, { paise: true })} was paid with no bank account on record. ${rules.unknown === 'cc' ? 'It is counted as paid from CC.' : 'No interest is counted on it.'}`] : []),
   ];
 }
 
@@ -125,8 +138,8 @@ export function roiSheets(roi: RoiFigures, project: string, by: Period, taken: {
   for (const { label, kind, value, places, note } of figures) put(label, value === null ? '' : kind === 'percent' ? value / 100 : value, note, kind === 'percent' ? `0.${'0'.repeat(places)}%` : MONEY);
   for (const account of statement.accounts) put(`Paid from ${account.name}`, account.spent, `${formatINR(account.interest, { paise: true })} interest`, MONEY);
   for (const note of roiNotes(roi)) put('Please note', '', note);
-  const columns = rowColumns(roi.columns, by);
   const periods = groupDays(statement.days, by);
+  const columns = rowColumns(roi.columns, by, periods);
   const cell = (column: RowColumn, row: RoiPeriod) => {
     const value = column.of(row);
     if (value === null) return '';
@@ -148,7 +161,8 @@ export function roiSheets(roi: RoiFigures, project: string, by: Period, taken: {
 
 /** The same on paper: the figures above the table, every row in it. */
 export function roiPrint(roi: RoiFigures, project: string, by: Period, taken: { on: string; by: string }): PrintReport {
-  const columns = rowColumns(roi.columns, by);
+  const periods = groupDays(roi.statement.days, by);
+  const columns = rowColumns(roi.columns, by, periods);
   const said = (column: RowColumn, row: RoiPeriod): string => {
     const value = column.of(row);
     if (column.kind === 'period') return periodName(row, by);
@@ -159,7 +173,7 @@ export function roiPrint(roi: RoiFigures, project: string, by: Period, taken: { 
     title: `Return on investment by ${by}`, subtitle: project,
     meta: roiFigures(roi).map(({ label, kind, value, places }) => ({ label, value: value === null ? '—' : kind === 'percent' ? percentWords(value, places) : short(value) })),
     columns: columns.map((column) => ({ key: column.key, label: column.kind === 'rate' ? `${column.label} ${PER_WORDS[roi.statement.ratePer]}` : column.label, align: column.kind === 'period' ? ('left' as const) : ('right' as const) })),
-    rows: groupDays(roi.statement.days, by).map((row) => Object.fromEntries(columns.map((column) => [column.key, said(column, row)]))),
+    rows: periods.map((row) => Object.fromEntries(columns.map((column) => [column.key, said(column, row)]))),
     footNote: roiNotes(roi).join(' '), generatedOn: dayText(taken.on), generatedBy: taken.by || undefined,
   };
 }

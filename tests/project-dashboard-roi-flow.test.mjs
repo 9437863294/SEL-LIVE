@@ -60,7 +60,8 @@ before(async () => {
   ]);
   [section, settings] = await Promise.all([import('../src/app/api/project-dashboard/[section]/route.ts'), import('../src/app/api/project-dashboard/settings/route.ts')]);
 });
-beforeEach(() => db.doc('settings/projectRoi').delete());
+// Only what a CC account paid, so the figures show which entry was found for which payment.
+beforeEach(() => db.doc('settings/projectRoi').set({ rules: { counts: 'cc' } }));
 
 test('the bank’s money in the project: what Cash Credit paid, less what the client paid, at the bank’s rate', async () => {
   const { status, body } = await roi('p1');
@@ -76,6 +77,13 @@ test('the bank’s money in the project: what Cash Credit paid, less what the cl
   const days = (await roi('p1', OWNER, '&days=1')).body.roi.figures.statement.days;
   assert.deepEqual([days.length, days.at(-1).interestSoFar], [51, statement.interest]);
   assert.ok(!JSON.stringify(body).includes('R1') && !JSON.stringify(body).includes('e1'), 'no bank entry leaves the server');
+});
+
+test('as it comes, all that was spent is Cash Credit money and all that was received pays it back', async () => {
+  await db.doc('settings/projectRoi').delete();
+  const { statement } = (await roi('p1', OWNER, '&days=1')).body.roi.figures;
+  assert.deepEqual([statement.ccSpent, statement.spent, statement.days.reduce((so, row) => so + row.paidBack, 0)], [1250, 1250, statement.received]);
+  assert.deepEqual(statement.accounts.map((account) => [account.name, account.spent]), [['SBI CC', 800], ['Other payments', 450]]);
 });
 
 test('another project’s payments stay with it', async () => {

@@ -123,7 +123,7 @@ export function InterestSettings(page: SettingsPageProps) {
   const { rules, set } = its;
   return (
     <RulesFrame title="Interest" page={page} its={its}>
-      <Block title="Interest on CC money" tip="What a CC (Cash Credit) account paid for the project bears interest until the client's payments have paid it back. Money from a current account bears none, even where it was moved there from a CC account.">
+      <Block title="Interest on CC money" tip="CC is the bank's Cash Credit. What was paid from it for a project bears interest until the client's payments have paid it back. Data Control says what counts as paid from CC: everything spent, or only payments from a CC account.">
         <SwitchRow id="roi-charge" label="Take the interest off the ROI" checked={rules.charge} onChange={(charge) => set({ charge })} />
       </Block>
       {rules.charge ? (
@@ -193,24 +193,30 @@ export function DataControlSettings(page: SettingsPageProps) {
   const its = useRules(page);
   const { rules, set, draft, change } = its;
   const { accounts } = page.answer;
+  const isNarrow = rules.counts === 'cc';
   const isChosen = rules.accounts.length > 0;
   return (
     <RulesFrame title="Data Control" page={page} its={its}>
       <Block title="Money out">
-        <Line label="CC accounts that count">
-          <Choice label="CC accounts that count" value={isChosen ? 'chosen' : 'all'} options={[['all', 'Every one'], ['chosen', 'Chosen ones']] as const} onChange={(which) => set({ accounts: which === 'all' ? [] : accounts.map((account) => account.id) })} />
+        <Line label="What counts as paid from CC" tip="Everything spent: a payment from a CC account is at that account's rate, and any other at the average rate of the CC accounts. Only payments from a CC account: the rest bears no interest, even where the money was moved from CC to a current account first.">
+          <Choice label="What counts as paid from CC" value={rules.counts} options={[['all', 'Everything spent'], ['cc', 'Only payments from a CC account']] as const} onChange={(counts) => set({ counts })} />
         </Line>
-        {isChosen
+        {isNarrow ? (
+          <Line label="CC accounts that count">
+            <Choice label="CC accounts that count" value={isChosen ? 'chosen' : 'all'} options={[['all', 'Every one'], ['chosen', 'Chosen ones']] as const} onChange={(which) => set({ accounts: which === 'all' ? [] : accounts.map((account) => account.id) })} />
+          </Line>
+        ) : null}
+        {isNarrow && isChosen
           ? accounts.map((account) => {
               const isOn = rules.accounts.includes(account.id);
               // None at all would read as every one.
               return <SwitchRow key={account.id} id={`roi-account-${account.id}`} label={account.name} checked={isOn} onChange={(on) => (on ? set({ accounts: [...rules.accounts, account.id] }) : rules.accounts.length > 1 ? set({ accounts: rules.accounts.filter((id) => id !== account.id) }) : undefined)} />;
             })
           : null}
-        <SwitchRow id="roi-unknown" label="Count a payment with no bank account on record as paid from CC" tip="For payments marked by hand in Daily Requisition, or made before Bank Balance was in use. At the bank's rate, it takes the average of the CC accounts that count." checked={rules.unknown === 'cc'} onChange={(on) => set({ unknown: on ? 'cc' : 'leave' })} />
+        {isNarrow ? <SwitchRow id="roi-unknown" label="Count a payment with no bank account on record as paid from CC" tip="For payments marked by hand in Daily Requisition, or made before Bank Balance was in use. At the bank's rate, it takes the average of the CC accounts that count." checked={rules.unknown === 'cc'} onChange={(on) => set({ unknown: on ? 'cc' : 'leave' })} /> : null}
       </Block>
       <Block title="Money in">
-        <Line label="What pays the CC money back" tip="The oldest money is paid back first. Money received before it is needed goes against what is paid from CC next. A receipt entered as an adjustment moved no money, so it pays nothing back.">
+        <Line label="What pays the CC money back" tip="The oldest money is paid back first. Money received beyond that goes against what is paid from CC next. A receipt entered as an adjustment moved no money, so it pays nothing back.">
           <Choice label="What pays the CC money back" value={rules.lowers} options={[['all', 'Every client receipt'], ['cc', 'Only receipts into a CC account']] as const} onChange={(lowers) => set({ lowers })} />
         </Line>
       </Block>

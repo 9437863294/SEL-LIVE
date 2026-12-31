@@ -28,7 +28,7 @@ import { useUiText } from '@/hooks/use-company-profile';
 import { useToast } from '@/hooks/use-toast';
 import { openPrintWindow } from '@/lib/open-print-window';
 import { shown, type SectionName } from '@/lib/project-dashboard/figures';
-import { groupDays, type Period, type RoiPeriod } from '@/lib/project-dashboard/roi';
+import { NO_ACCOUNT, groupDays, type Period, type RoiPeriod } from '@/lib/project-dashboard/roi';
 import { PERIOD_NAME, percentWords, periodName, rateText, roiFigures, roiFileName, roiNotes, roiPrint, roiSheets, rowColumns, type RowColumn } from '@/lib/project-dashboard/roi-figures';
 import { PER_WORDS, ROI_SETTINGS_RIGHT, missingRate, noReturnText, type RoiFigures } from '@/lib/project-dashboard/roi-settings';
 import { exportWorkbook } from '@/lib/report-excel';
@@ -76,7 +76,7 @@ function Notes({ roi }: { roi: RoiFigures }) {
           {can('View', rules.rateFrom === 'own' ? ROI_SETTINGS_RIGHT : 'Bank Balance.Interest Rate') ? <> <Link href={noRate.href} className="font-medium underline">{noRate.action}</Link></> : null}
         </Note>
       ) : null}
-      {statement.unknownSpent > 0 ? (
+      {statement.unknownSpent > 0 && rules.counts === 'cc' ? (
         <Note>
           <Amount value={statement.unknownSpent} compact className="font-semibold" /> was paid with no bank account on record. {rules.unknown === 'cc' ? 'It is counted as paid from CC.' : 'No interest is counted on it.'}
         </Note>
@@ -121,13 +121,13 @@ function Charts({ roi, periods, by }: { roi: RoiFigures; periods: readonly RoiPe
       </ChartPanel>
       {hasCc ? (
         <>
-          <ChartPanel title="CC money in the project" description="What was paid from CC accounts and not paid back yet, with the interest added to it.">
+          <ChartPanel title="CC money in the project" description="What was paid from CC accounts and not paid back yet, with the interest added to it. Below zero, more has been received than was used.">
             <PeriodBars rows={rows} by={by} of="balance" name="CC in use at the end" tone="billing" />
           </ChartPanel>
           <ChartPanel title={`Interest each ${by}`} description={roi.rules.count === 'days' ? 'The interest on that money, up to today.' : `The interest on that money. The ${roi.rules.every} now running is charged whole.`}>
             <PeriodBars rows={rows} by={by} of="interest" name="Interest" tone="outstanding" />
           </ChartPanel>
-          <ChartPanel title="By CC account" description="What each account paid for this project, and the interest on it so far.">
+          <ChartPanel title="By CC account" description={`What each account paid for this project, and the interest on it so far.${statement.accounts.some((account) => account.name === NO_ACCOUNT) ? ' Other payments are those from another account, or with none on record.' : ''}`}>
             <dl className="divide-y divide-slate-100">
               {statement.accounts.map((account) => (
                 <div key={account.name} className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 gap-y-0.5 py-2.5 first:pt-0 sm:grid-cols-[minmax(0,1fr)_7rem_7rem]">
@@ -156,13 +156,13 @@ function cellOf(column: RowColumn, row: Row, by: Period): ReactNode {
 function Rows({ roi, periods, by }: { roi: RoiFigures; periods: readonly RoiPeriod[]; by: Period }) {
   const [most, setMost] = useState(ROWS);
   const rows = periods.map((row): Row => ({ ...row, id: row.from })).reverse();
-  const columns = rowColumns(roi.columns, by).map((column): ListColumn<Row> => ({
+  const columns = rowColumns(roi.columns, by, periods).map((column): ListColumn<Row> => ({
     header: column.kind === 'rate' ? `${column.label} ${PER_WORDS[roi.statement.ratePer]}` : column.label,
     cell: (row) => cellOf(column, row, by), align: column.kind === 'period' ? 'left' : 'right', mobile: column.kind === 'period' ? 'title' : column.key === 'interest' ? 'aside' : 'detail',
   }));
   return (
     <TableCard
-      title={`${PERIOD_NAME[by]} by ${by}`} descriptionAs="info" description={`${roiNotes(roi)[0]}${by === 'month' ? '' : ` A ${by} in which nothing moved and no interest ran is left out.`}`} count={rows.length} noun={by} className={BG_LIST}
+      title={`${PERIOD_NAME[by]} by ${by}`} descriptionAs="info" description={`${roiNotes(roi).slice(0, 2).join(' ')} A column that would only repeat Spent or Received is left out.${by === 'month' ? '' : ` A ${by} in which nothing moved and no interest ran is left out.`}`} count={rows.length} noun={by} className={BG_LIST}
       footer={rows.length > most ? <Button type="button" variant="outline" size="sm" onClick={() => setMost((shownNow) => shownNow + ROWS)}>Show {Math.min(ROWS, rows.length - most)} more</Button> : undefined}
     >
       <DataList rows={rows.slice(0, most)} columns={columns} dense frameless empty={<Nothing>Nothing has been received or spent on this project yet.</Nothing>} />
