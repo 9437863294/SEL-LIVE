@@ -28,9 +28,9 @@ import { useUiText } from '@/hooks/use-company-profile';
 import { useToast } from '@/hooks/use-toast';
 import { openPrintWindow } from '@/lib/open-print-window';
 import { shown, type SectionName } from '@/lib/project-dashboard/figures';
-import { NO_ACCOUNT, groupDays, type Period, type RoiPeriod } from '@/lib/project-dashboard/roi';
+import { NO_ACCOUNT, type Period, type RoiPeriod } from '@/lib/project-dashboard/roi';
 import { PERIOD_NAME, percentWords, periodName, rateText, roiFigures, roiFileName, roiNotes, roiPrint, roiSheets, rowColumns, valueWords, type RowColumn } from '@/lib/project-dashboard/roi-figures';
-import { cashCurve, daysOf, roiFindings, yearsOf, type CashPoint } from '@/lib/project-dashboard/roi-insights';
+import { cashCurve, periodsOf, roiFindings, yearsOf, type CashPoint } from '@/lib/project-dashboard/roi-insights';
 import { PER_WORDS, ROI_SETTINGS_RIGHT, missingRate, type RoiFigures } from '@/lib/project-dashboard/roi-settings';
 import { exportWorkbook } from '@/lib/report-excel';
 import { cn } from '@/lib/utils';
@@ -208,7 +208,7 @@ function ExportMenu({ roi, project, by, year, readAt }: { roi: RoiFigures; proje
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
-        <DropdownMenuItem onSelect={() => void exportWorkbook(`${roiFileName(project, by, taken().on)}.xlsx`, roiSheets(roi, project, by, year, taken())).catch(failed)}>
+        <DropdownMenuItem onSelect={() => void exportWorkbook(`${roiFileName(project, by, year, taken().on)}.xlsx`, roiSheets(roi, project, by, year, taken())).catch(failed)}>
           <FileSpreadsheet className="mr-2 h-4 w-4" aria-hidden="true" /> Excel (.xlsx)
         </DropdownMenuItem>
         <DropdownMenuItem
@@ -231,16 +231,15 @@ function ExportMenu({ roi, project, by, year, readAt }: { roi: RoiFigures; proje
 function ProjectReturn({ roi, projectId, by, onBy, year, onYear }: { roi: RoiFigures; projectId: string; by: Period; onBy: (by: Period) => void; year: string | null; onYear: (year: string | null) => void }) {
   const { days } = roi.statement;
   const years = useMemo(() => yearsOf(days), [days]);
-  const chosen = useMemo(() => daysOf(days, year), [days, year]);
-  const periods = useMemo(() => groupDays(chosen.days, by, chosen.before.interest), [chosen, by]);
-  const curve = useMemo(() => cashCurve(periods, chosen.before), [periods, chosen]);
+  const { periods, before } = useMemo(() => periodsOf(days, by, year), [days, by, year]);
+  const curve = useMemo(() => cashCurve(periods, before), [periods, before]);
   const findings = useMemo(() => roiFindings(roi), [roi]);
   return (
     <>
       <Notes roi={roi} />
       <RoiHero roi={roi} />
       <Figures roi={roi} />
-      {findings.length ? <Findings title="What moves the ROI" info="Worked out from this project's own bills, requisitions and CC interest. Each line changes one thing and leaves the rest as it is." findings={findings} /> : null}
+      {findings.length ? <Findings title="What moves the ROI" info="Worked out from this project's own bills, requisitions and CC interest. Each line is what the ROI would be today if that one thing happened today, with the rest as it is. Interest from today on is not in it." findings={findings} /> : null}
       {days.length ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Select value={year ?? ALL_YEARS} onValueChange={(value) => onYear(value === ALL_YEARS ? null : value)}>

@@ -243,8 +243,8 @@ async function roiMaterial(asked: Asked): Promise<{ needs: string } | { leftOut:
   const [bills, requisitions] = await Promise.all([billingOf(asked), requisitionsOf(asked)]);
   if (!bills || !requisitions) return { needs: [bills ? [] : [BILLING_RIGHT], requisitions ? [] : [SPENDING_RIGHT]].flat().join(' and ') };
   if (requisitions.leftOut) return { leftOut: requisitions.leftOut };
-  const { receipts = [], kpis } = bills.data;
-  return { requisitions: paidRequisitions(requisitions.rows), receipts: { rows: receipts, sum: kpis.received }, toCome: { toReceive: kpis.outstanding, retention: kpis.retentionBalance, toPay: waitingToPay(requisitions.rows) } };
+  const { receipts = [], retentionBilled = 0, kpis } = bills.data;
+  return { requisitions: paidRequisitions(requisitions.rows), receipts: { rows: receipts, sum: kpis.received }, toCome: { toReceive: kpis.outstanding, retention: Math.max(0, Math.round((kpis.retentionBalance - retentionBilled) * 100) / 100), toPay: waitingToPay(requisitions.rows) } };
 }
 
 /** What was paid and what waits for payment: Daily Requisition, and nothing beside it. */

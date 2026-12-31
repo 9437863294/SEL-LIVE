@@ -116,7 +116,7 @@ export function InterestSection({ rules, set, accounts }: SectionProps) {
                 accounts.map((account) => (
                   <div key={account.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
                     <span className="min-w-0 truncate text-muted-foreground" title={account.name}>{account.name}</span>
-                    {account.pct === null ? <Link href="/bank-balance/interest-rate" className="shrink-0 font-medium text-amber-700 underline">No rate recorded</Link> : <span className="shrink-0 font-medium tabular-nums">{pctText(account.pct)} a year</span>}
+                    {account.pct === null ? <Link href="/bank-balance/interest-rate" target="_blank" rel="noopener" title="Opens in a new tab" className="shrink-0 font-medium text-amber-700 underline">No rate recorded</Link> : <span className="shrink-0 font-medium tabular-nums">{pctText(account.pct)} a year</span>}
                   </div>
                 ))
               ) : <p className="px-4 py-3 text-sm text-muted-foreground">There is no Cash Credit account in Bank Balance.</p>

@@ -21,7 +21,8 @@ import { useUiText } from '@/hooks/use-company-profile';
 import { useToast } from '@/hooks/use-toast';
 import type { ProjectChoice } from '@/lib/project-dashboard/figures';
 import { percentWords, returnsSheet } from '@/lib/project-dashboard/roi-figures';
-import { inOrder, returnRow, returnTotals, roiStanding, type ProjectReturnRow, type ReturnOrder } from '@/lib/project-dashboard/roi-insights';
+import { inOrder, returnRow, returnTotals, type ProjectReturnRow, type ReturnOrder } from '@/lib/project-dashboard/roi-insights';
+import { pctText } from '@/lib/project-dashboard/roi-settings';
 import { exportWorkbook } from '@/lib/report-excel';
 import { cn } from '@/lib/utils';
 
@@ -45,7 +46,8 @@ export function RoiPortfolio({ projects }: { projects: readonly ProjectChoice[] 
   const hasEnded = projects.some((project) => !project.active) && projects.some((project) => project.active);
   const [which, setWhich] = useState<'running' | 'all'>('running');
   const [order, setOrder] = useState<ReturnOrder>('roi');
-  const asked = useMemo(() => (which === 'running' && hasEnded ? projects.filter((project) => project.active) : projects), [projects, which, hasEnded]);
+  const isRunning = which === 'running' && hasEnded;
+  const asked = useMemo(() => (isRunning ? projects.filter((project) => project.active) : projects), [projects, isRunning]);
   const { answers, done, busy, reload } = useProjectReturns(asked);
 
   const { rows, closed, failed, idle } = useMemo(() => {
@@ -73,8 +75,8 @@ export function RoiPortfolio({ projects }: { projects: readonly ProjectChoice[] 
   const columns: ListColumn<ProjectReturnRow>[] = [
     { header: 'Project', mobile: 'title', cell: (row) => <Link href={`/project-dashboard/roi?project=${encodeURIComponent(row.id)}`} className="font-medium hover:underline">{row.name}</Link> },
     { header: 'ROI', align: 'right', mobile: 'aside', cell: (row) => <span className="font-semibold"><Percent value={row.pct} /></span> },
-    { header: 'How it stands', cell: (row) => { const { tone, text } = roiStanding(row.pct, row.target); return <StatusBadge tone={tone}>{text}</StatusBadge>; } },
-    ...(rows.some((row) => row.target !== null) ? [{ header: 'Target', align: 'right' as const, cell: (row: ProjectReturnRow) => percentWords(row.target) }] : []),
+    { header: 'How it stands', cell: (row) => { const { tone, text } = row.standing; return <StatusBadge tone={tone}>{text}</StatusBadge>; } },
+    ...(rows.some((row) => row.target !== null) ? [{ header: 'Target', align: 'right' as const, cell: (row: ProjectReturnRow) => (row.target === null ? '—' : pctText(row.target)) }] : []),
     { header: 'Once all is settled', align: 'right', cell: (row) => <Percent value={row.expectedPct} /> },
     { header: 'Received', align: 'right', cell: (row) => <Amount value={row.received} muted /> },
     { header: 'Spent', align: 'right', cell: (row) => <Amount value={row.spent} muted /> },
@@ -86,7 +88,7 @@ export function RoiPortfolio({ projects }: { projects: readonly ProjectChoice[] 
 
   const download = () => {
     const on = TODAY.format(new Date());
-    exportWorkbook(`ROI of all projects - ${on}.xlsx`, returnsSheet(rows, { closed }, { on, by: user?.name ?? '' })).catch((error: unknown) => {
+    exportWorkbook(`ROI of ${isRunning ? 'running' : 'all'} projects - ${on}.xlsx`, returnsSheet(rows, { closed, failed, ended: projects.length - asked.length, idle }, { on, by: user?.name ?? '' })).catch((error: unknown) => {
       console.error('ROI export failed:', error);
       toast({ title: 'The file could not be made', description: 'Please try again.', variant: 'destructive' });
     });
@@ -114,7 +116,7 @@ export function RoiPortfolio({ projects }: { projects: readonly ProjectChoice[] 
       {rows.length ? (
         <>
           <DprStatStrip label="All projects" columns={8}>
-            <DprStat accent={totals.pct !== null && totals.pct < 0 ? DOT.bad : DOT.in} label="ROI of them all" value={<Percent value={totals.pct} />} detail={`${rows.length} ${rows.length === 1 ? 'project' : 'projects'}${busy ? ' so far' : ''}`} />
+            <DprStat accent={totals.pct !== null && totals.pct < 0 ? DOT.bad : DOT.in} label="ROI of them all" value={<Percent value={totals.pct} />} detail={`On all spent, ${rows.length} ${rows.length === 1 ? 'project' : 'projects'}${busy ? ' so far' : ''}`} />
             <DprStat accent={DOT.in} label="Received" value={<Amount value={totals.received} compact />} detail="From the clients" />
             <DprStat accent={DOT.out} label="Spent" value={<Amount value={totals.spent} compact />} detail="Paid in Daily Requisition" />
             <DprStat accent={DOT.out} label="Interest" value={<Amount value={totals.interest} compact />} detail="On CC money, so far" />
@@ -131,7 +133,7 @@ export function RoiPortfolio({ projects }: { projects: readonly ProjectChoice[] 
               {byCc.length ? <ProjectBars rows={byCc.slice(0, CHARTED).map((row) => ({ id: row.id, name: row.name, value: row.balance }))} kind="money" name="CC in use" /> : <Nothing>No CC money is in use on these projects.</Nothing>}
             </ChartPanel>
           </div>
-          <TableCard title="Project by project" count={rows.length} noun="project" className={BG_LIST} actions={<Segmented label="Order by" value={order} options={ORDERS} onChange={setOrder} />} descriptionAs="info" description={`Each project by its own rules in Settings.${idle ? ` ${idle} with nothing received or spent ${idle === 1 ? 'is' : 'are'} left out.` : ''}`}>
+          <TableCard title="Project by project" count={rows.length} noun="project" className={BG_LIST} actions={<Segmented label="Order by" value={order} options={ORDERS} onChange={setOrder} />} descriptionAs="info" description={`Each project by its own rules in Settings. The ROI of them all is what is left of all of them, on all that was spent.${idle ? ` ${idle} with nothing received or spent ${idle === 1 ? 'is' : 'are'} left out.` : ''}`}>
             <DataList rows={listed} columns={columns} dense frameless />
           </TableCard>
         </>

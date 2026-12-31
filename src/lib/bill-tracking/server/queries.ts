@@ -564,7 +564,10 @@ export async function dashboard(context: BtContext, params: URLSearchParams, mor
     unraised: { count: waiting.length, net: sumBy(waiting, (bill) => bill.netReceivable) },
     kpis: dashboardKpis(billed, releases, rc, { position, everyBill: anyYear }),
     monthly: monthlyFlow(billed, months, rc, anyYear),
-    ...(more.receipts ? { receipts: collectionLines(billed).map((line) => ({ id: line.collectionId, date: line.receiptDate ?? '', amount: line.amount, isCash: line.paymentMode !== 'ADJUSTMENT' })) } : {}),
+    ...(more.receipts ? { receipts: collectionLines(billed).map((line) => ({ id: line.collectionId, date: line.receiptDate ?? '', amount: line.amount, isCash: line.paymentMode !== 'ADJUSTMENT' })),
+      // Retention the client has been billed for is in `outstanding` and, until it is received, in the retention held too.
+      retentionBilled: sumBy(open.filter((bill) => bill.isRetentionBill), (bill) => bill.outstandingAmount),
+    } : {}),
     projects: groupBills(position, 'project', rc, releases).slice(0, 12),
     clients: groupBills(position, 'client', rc, releases).slice(0, 10),
     billTypes: groupBills(billed, 'category', rc),

@@ -11,14 +11,15 @@ import { StatusBadge } from '@/components/shared/status-badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { percentWords } from '@/lib/project-dashboard/roi-figures';
 import { pointsText, roiNow, roiStanding } from '@/lib/project-dashboard/roi-insights';
-import { againstWords, noReturnText, type RoiFigures } from '@/lib/project-dashboard/roi-settings';
+import { againstWords, noReturnText, pctText, type RoiFigures } from '@/lib/project-dashboard/roi-settings';
 import { cn } from '@/lib/utils';
 
+const THIS_MONTH = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' });
 const ReturnBridge = dynamic(() => import('./roi-charts').then((module) => module.ReturnBridge), { ssr: false, loading: () => <Skeleton className="h-56 w-full rounded-lg" /> });
 
 /** Where the return was at the end of last month, and which way it has gone. */
-function Trend({ now, before }: { now: number; before: number | null }) {
-  if (before === null) return <span className="text-sm text-muted-foreground">It began this month</span>;
+function Trend({ now, before, isNew }: { now: number; before: number | null; /** The first money moved this month. */ isNew: boolean }) {
+  if (before === null) return <span className="text-sm text-muted-foreground">{isNew ? 'It began this month' : 'There was no return to compare with last month'}</span>;
   const by = Math.round((now - before) * 10) / 10;
   const Icon = by > 0 ? ArrowUpRight : by < 0 ? ArrowDownRight : Minus;
   return (
@@ -29,16 +30,17 @@ function Trend({ now, before }: { now: number; before: number | null }) {
   );
 }
 
-function Target({ now, target }: { now: number; target: number }) {
+function Target({ now, target, isReached }: { now: number; target: number; isReached: boolean }) {
+  const apart = Math.round(Math.abs(now - target) * 10) / 10;
   const share = Math.min(100, Math.max(0, (now / target) * 100));
   return (
     <div>
       <div className="flex items-baseline justify-between gap-3 text-xs">
-        <span className="font-medium">Target {percentWords(target)}</span>
-        <span className="text-muted-foreground">{now >= target ? `${pointsText(now - target)} above` : `${pointsText(target - now)} to go`}</span>
+        <span className="font-medium">Target {pctText(target)}</span>
+        <span className="text-muted-foreground">{!apart ? (isReached ? 'Reached' : 'Almost there') : isReached ? `${pointsText(apart)} above` : `${pointsText(apart)} to go`}</span>
       </div>
       <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-muted" role="meter" aria-label="ROI against the target" aria-valuemin={0} aria-valuemax={target} aria-valuenow={Math.min(target, Math.max(0, now))}>
-        <div className={cn('h-full rounded-full', now >= target ? 'bg-emerald-600' : 'bg-amber-500')} style={{ width: `${share}%` }} />
+        <div className={cn('h-full rounded-full', isReached ? 'bg-emerald-600' : 'bg-amber-500')} style={{ width: `${share}%` }} />
       </div>
     </div>
   );
@@ -47,7 +49,7 @@ function Target({ now, target }: { now: number; target: number }) {
 export function RoiHero({ roi }: { roi: RoiFigures }) {
   const { statement, rules } = roi;
   const now = roiNow(roi);
-  const standing = roiStanding(now, rules.target);
+  const standing = roiStanding(roi);
   const left = statement.after;
   return (
     <section aria-label="Return on investment" className="grid grid-cols-1 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-sm lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
@@ -64,11 +66,11 @@ export function RoiHero({ roi }: { roi: RoiFigures }) {
         <p className={cn('text-4xl font-extrabold leading-none tracking-tight tabular-nums sm:text-5xl', now === null && 'text-2xl text-muted-foreground sm:text-2xl', now !== null && now < 0 && 'text-rose-600')}>{now === null ? noReturnText(rules.against) : percentWords(now)}</p>
         {now !== null ? (
           <>
-            <Trend now={now} before={statement.roiLastMonth} />
+            <Trend now={now} before={statement.roiLastMonth} isNew={statement.since?.slice(0, 7) === THIS_MONTH.format(new Date()).slice(0, 7)} />
             <p className="text-sm text-muted-foreground">
               <Amount value={left} compact signed className="font-semibold text-foreground" /> {left < 0 ? 'still to come back' : 'left'}, on <Amount value={statement.base} compact className="font-semibold text-foreground" /> {rules.against === 'spent' ? 'spent' : rules.against === 'cost' ? 'spent with interest' : rules.against === 'flow' ? 'of cash flow' : 'of CC in use'}
             </p>
-            {rules.target !== null ? <Target now={now} target={rules.target} /> : null}
+            {rules.target !== null ? <Target now={now} target={rules.target} isReached={standing.text === 'On target'} /> : null}
           </>
         ) : null}
       </div>

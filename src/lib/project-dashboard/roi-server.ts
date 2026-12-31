@@ -17,9 +17,9 @@ import { getFirebaseAdminFirestore } from '@/lib/firebase-admin';
 import { namedRefs } from '@/lib/payment-reconciliation';
 import type { ProjectRef } from './links';
 import { askIn, type ProjectQueries } from './project-reader';
-import { bankRateOn, roiStatement, type CcAccount, type RoiRules, type RoiStatement } from './roi';
+import { bankRateOn, roiIfs, roiStatement, type CcAccount, type RoiMoney, type RoiRules, type RoiStatement, type RoiToCome } from './roi';
 import { paymentsByAccount, wholeReceipts, type BankDebit, type PaidRequisition, type ReceiptLine } from './roi-payments';
-import { PROJECT_DASHBOARD, ROI_SETTINGS_RIGHT, normaliseRoiRules, normaliseRoiSettings, rulesOf, rulesProblem, withRoiChanges, type RoiFigures, type RoiSettings, type RoiToCome } from './roi-settings';
+import { PROJECT_DASHBOARD, ROI_SETTINGS_RIGHT, normaliseRoiRules, normaliseRoiSettings, rulesOf, rulesProblem, withRoiChanges, type RoiFigures, type RoiSettings } from './roi-settings';
 
 const SETTINGS_PATH = 'settings/projectRoi';
 const db = () => getFirebaseAdminFirestore();
@@ -83,22 +83,25 @@ export interface RoiMaterial {
   toCome: RoiToCome;
 }
 
-/** Reads the bank's side once, and then works the statement out by any rules. */
-async function roiWorker(asked: Asked, { requisitions, receipts }: RoiMaterial): Promise<{ settings: RoiSettings; work: (rules: RoiRules) => Promise<RoiStatement> }> {
+/** Reads the bank's side once, and then has the project's money ready for any rules. */
+async function roiMoney(asked: Asked, { requisitions, receipts }: RoiMaterial): Promise<{ settings: RoiSettings; moneyBy: (rules: RoiRules) => Promise<RoiMoney> }> {
   const [settings, accounts, debits] = await Promise.all([readRoiSettings(), ccAccounts(asked.read), debitsFor(asked.read, asked.ask, requisitions)]);
   const payments = paymentsByAccount(asked.project.id, requisitions, debits, new Set(accounts.map((account) => account.id)));
-  const work = async (rules: RoiRules): Promise<RoiStatement> => {
+  /** Which receipts went into a Cash Credit account is only looked up for rules that ask. */
+  const moneyBy = async (rules: RoiRules): Promise<RoiMoney> => {
     const counted = new Set(accounts.filter((account) => !rules.accounts.length || rules.accounts.includes(account.id)).map((account) => account.id));
     const toCc = rules.lowers === 'cc' ? await creditedTo(counted, receipts.rows.map((row) => row.id)) : null;
-    return roiStatement({ accounts, payments, receipts: wholeReceipts(receipts.rows, toCc), received: receipts.sum }, rules, asked.today);
+    return { accounts, payments, receipts: wholeReceipts(receipts.rows, toCc), received: receipts.sum };
   };
-  return { settings, work };
+  return { settings, moneyBy };
 }
 
 export async function projectRoi(asked: Asked, material: RoiMaterial): Promise<RoiFigures> {
-  const { settings, work } = await roiWorker(asked, material);
+  const { settings, moneyBy } = await roiMoney(asked, material);
   const { rules, isOwn } = rulesOf(settings, asked.project.id);
-  return { statement: await work(rules), toCome: material.toCome, rules, isOwn, onDashboard: settings.onDashboard, columns: settings.columns };
+  const money = await moneyBy(rules);
+  const statement = roiStatement(money, rules, asked.today);
+  return { statement, toCome: material.toCome, ifs: roiIfs(money, rules, material.toCome, statement, asked.today), rules, isOwn, onDashboard: settings.onDashboard, columns: settings.columns };
 }
 
 /** The few figures of a statement a change of rules is judged by. */
@@ -112,7 +115,8 @@ const glance = (statement: RoiStatement): RoiGlance => ({ roiPct: statement.isCh
 
 /** One project by the rules it has, and by rules not saved yet. */
 export async function tryRoiRules(asked: Asked, material: RoiMaterial, sent: unknown): Promise<{ now: RoiGlance; then: RoiGlance }> {
-  const { settings, work } = await roiWorker(asked, material);
+  const { settings, moneyBy } = await roiMoney(asked, material);
+  const work = async (by: RoiRules) => roiStatement(await moneyBy(by), by, asked.today);
   const { rules } = rulesOf(settings, asked.project.id);
   const tried = { ...rules, ...(typeof sent === 'object' && sent !== null ? sent : {}) } as RoiRules;
   const problem = Array.isArray(tried.rates) ? rulesProblem(tried) : 'These rules cannot be read.';

@@ -5,11 +5,11 @@ import { test } from 'node:test';
 
 import { accruedCcInterest } from '../src/lib/bank-balance-insights.ts';
 import { buildLedgers } from '../src/lib/bank-balance-ledger.ts';
-import { DEFAULT_ROI_RULES, NO_ACCOUNT, bankRateOn, ccPlan, groupDays, periodOf, rateIn, roiStatement, yearlyReturn } from '../src/lib/project-dashboard/roi.ts';
+import { DEFAULT_ROI_RULES, NO_ACCOUNT, bankRateOn, ccPlan, groupDays, periodOf, rateIn, roiIfs, roiStatement, yearlyReturn } from '../src/lib/project-dashboard/roi.ts';
 import { namedRefs } from '../src/lib/payment-reconciliation.ts';
 import { paymentsByAccount, wholeReceipts } from '../src/lib/project-dashboard/roi-payments.ts';
 import { periodName, returnsSheet, roiPrint, roiSheets } from '../src/lib/project-dashboard/roi-figures.ts';
-import { cashCurve, daysOf, expectedReturn, inOrder, returnRow, returnTotals, roiFindings, roiStanding, yearOf, yearsOf } from '../src/lib/project-dashboard/roi-insights.ts';
+import { cashCurve, daysOf, inOrder, periodsOf, returnRow, returnTotals, roiFindings, roiStanding, yearOf, yearsOf } from '../src/lib/project-dashboard/roi-insights.ts';
 import { DEFAULT_ROI_SETTINGS, againstWords, missingRate, noReturnText, normaliseRoiSettings, roiChanges, roiColumns, rulesInWords, rulesOf, rulesProblem, withRoiChanges } from '../src/lib/project-dashboard/roi-settings.ts';
 
 const NOTHING = { toReceive: 0, retention: 0, toPay: 0 };
@@ -39,7 +39,7 @@ test('Spent and Paid from CC are the same: all that is spent is the bank’s mon
 });
 
 test('a column that only repeats its neighbour is left out, and comes back when it differs', () => {
-  const headers = (rules, receipts, payments, columns = {}) => roiSheets({ statement: state(receipts, payments, rules, '2026-02-10'), toCome: NOTHING, rules, isOwn: false, onDashboard: true, columns }, 'Boudh', 'month', null, { on: '2026-02-10', by: '' })[1].columns.map((column) => column.key);
+  const headers = (rules, receipts, payments, columns = {}) => roiSheets({ ...known(receipts, payments, rules, '2026-02-10'), isOwn: false, onDashboard: true, columns }, 'Boudh', 'month', null, { on: '2026-02-10', by: '' })[1].columns.map((column) => column.key);
   const flows = [[got('2026-01-20', 50)], [cc('2026-01-01', 100), other('2026-01-05', 10)]];
   assert.deepEqual(headers(DEFAULT_ROI_RULES, ...flows), ['month', 'received', 'spent', 'balance', 'rate', 'interest', 'interestSoFar', 'roi']);
   assert.ok(headers(plain(), ...flows).includes('ccSpent') && !headers(plain(), ...flows).includes('paidBack'));
@@ -254,8 +254,7 @@ test('ROI on cash flow: only what was spent and not yet received, whichever acco
 });
 
 test('the files follow the grouping', () => {
-  const statement = state([got('2026-01-20', 50000)], [cc('2026-01-01', 100000)], plain(), '2026-02-10');
-  const roi = { statement, toCome: NOTHING, rules: plain({ against: 'flow' }), isOwn: false, onDashboard: true, columns: {} };
+  const roi = { ...known([got('2026-01-20', 50000)], [cc('2026-01-01', 100000)], plain({ against: 'flow' }), '2026-02-10'), isOwn: false, onDashboard: true, columns: {} };
   const taken = { on: '2026-02-10', by: 'Asha' };
   const of = (by, year = null) => roiSheets(roi, 'Boudh', by, year, taken)[1];
   assert.deepEqual(['day', 'week', 'month'].map((by) => [of(by).name, of(by).columns[0].header, of(by).rows.length]), [['By day', 'Day', 41], ['By week', 'Week', 7], ['By month', 'Month', 2]]);
@@ -349,7 +348,12 @@ test('Field Control: a figure or a column can be hidden, renamed and moved, and 
 
 /* ── What the ROI says ───────────────────────────────────────────────────────────────────────── */
 
-const known = (receipts, payments, rules, today, toCome = NOTHING) => ({ statement: state(receipts, payments, rules, today), toCome, rules });
+const known = (receipts, payments, rules, today, toCome = NOTHING, accounts = [SBI, PNB]) => {
+  const money = { receipts, payments, accounts };
+  const statement = roiStatement(money, rules, today);
+  return { statement, toCome, rules, ifs: roiIfs(money, rules, toCome, statement, today) };
+};
+const said = (roi) => Object.fromEntries(roiFindings(roi).map((finding) => [finding.key, `${finding.title}. ${finding.detail}`]));
 
 test('the yearly return: what a bank would have had to pay for the same money on the same days', () => {
   assert.equal(yearlyReturn([{ day: 0, amount: -1000 }, { day: 365, amount: 1100 }]), 10);
@@ -358,6 +362,8 @@ test('the yearly return: what a bank would have had to pay for the same money on
   assert.equal(yearlyReturn([{ day: 0, amount: -1000 }, { day: 365, amount: 900 }]), null, 'not before it is all back');
   assert.equal(yearlyReturn([{ day: 0, amount: 1000 }, { day: 100, amount: -500 }]), null, 'money that came in first has no such rate');
   assert.equal(yearlyReturn([{ day: 0, amount: -1000 }, { day: 10, amount: 1100 }]), null, 'nor have ten days');
+  assert.equal(yearlyReturn([{ day: 0, amount: -1000 }, { day: 365, amount: 2000 }, { day: 730, amount: -500 }]), 70.7, 'spending that goes on after it is no hindrance');
+  assert.equal(yearlyReturn([{ day: 0, amount: -1000 }, { day: 365, amount: 1000 }]), 0);
   assert.equal(yearlyReturn([]), null);
 });
 
@@ -373,16 +379,25 @@ test('trend, cost a day, the day it had paid for itself, and how long the money 
 });
 
 test('how it stands, and what it comes to once all is settled', () => {
-  assert.deepEqual([[null, 15], [-5, 15], [5, null], [5, 15], [15, 15]].map(([pct, target]) => roiStanding(pct, target).text), ['Not started', 'Not paid back yet', 'Paid for itself', 'Below target', 'On target']);
   const off = plain({ charge: false });
+  const standing = (received, target, over = {}) => roiStanding(known(received === null ? [] : [got('2026-01-31', received)], received === null ? [] : [other('2026-01-01', 1000)], { ...off, target, ...over }, '2026-01-31')).text;
+  assert.deepEqual([standing(null, 15), standing(950, 15), standing(1050, null), standing(1050, 15), standing(1150, 15)], ['Not started', 'Not paid back yet', 'Paid for itself', 'Below target', 'On target']);
+  // By the rupees and not by the percentage: 19.96% and -0.04% are 20% and 0% when rounded.
+  const near = (received) => known([got('2026-01-31', received)], [other('2026-01-01', 100000000)], { ...off, target: 20 }, '2026-01-31');
+  assert.deepEqual([near(119960000), near(99960000)].map((roi) => roiStanding(roi).text), ['Below target', 'Not paid back yet']);
+  assert.match(said(near(119960000)).target, /^₹40,000 more to reach the 20% target. .*The ROI is just below it now/);
+  assert.equal(roiStanding(known([got('2026-01-01', 500)], [other('2026-01-02', 100)], { ...off, against: 'flow', target: 10 }, '2026-01-31')).text, 'Paid for itself', 'never short of cash is not "not started"');
   const roi = known([got('2026-01-31', 400)], [other('2026-01-01', 1000)], off, '2026-01-31', { toReceive: 700, retention: 100, toPay: 50 });
-  assert.deepEqual(expectedReturn(roi), { pct: 14.3, left: 150, isSame: false }, '150 on 1,050');
-  assert.equal(expectedReturn(known([got('2026-01-31', 400)], [other('2026-01-01', 1000)], off, '2026-01-31')).isSame, true);
+  assert.deepEqual(roi.ifs.settled, { pct: 14.3, left: 150, aDay: 0 }, '150 on 1,050');
+  const still = known([got('2026-01-31', 400)], [other('2026-01-01', 1000)], off, '2026-01-31');
+  assert.deepEqual([still.ifs.settled.pct, still.ifs.received, still.ifs.paid], [still.statement.roiBefore, null, null]);
+  // On cash flow, what is paid more makes the project shorter of cash as well: 1.5 lakh on 1.5 lakh.
+  assert.match(said(known([], [other('2026-01-01', 100000)], { ...off, against: 'flow' }, '2026-01-31', { ...NOTHING, toPay: 50000 })).pay, /The ROI is -100% once it is/);
 });
 
 test('what moves the ROI: each line is worked out from the project’s own figures', () => {
   const roi = known([got('2026-01-31', 40000)], [cc('2026-01-01', 100000)], { ...DEFAULT_ROI_RULES, adding: 'never', target: 15 }, '2026-02-10', { toReceive: 30000, retention: 5000, toPay: 8000 });
-  const found = Object.fromEntries(roiFindings(roi).map((finding) => [finding.key, `${finding.title}. ${finding.detail}`]));
+  const found = said(roi);
   assert.deepEqual(Object.keys(found), ['receive', 'a-day', 'interest', 'target', 'retention', 'pay']);
   const { roiAfter, roiBefore, after } = roi.statement;
   assert.deepEqual([roiBefore, after], [-60, -60000 - roi.statement.interest]);
@@ -396,6 +411,21 @@ test('what moves the ROI: each line is worked out from the project’s own figur
   assert.deepEqual(roiFindings(done).map((finding) => [finding.key, finding.tone]), [['interest', 'info'], ['target', 'success'], ['irr', 'success']]);
 });
 
+test('money received stops the interest of the oldest first, and is said to only where it does', () => {
+  const [old, dear] = [{ id: 'sbi', name: 'Old', rates: [{ from: '2025-01-01', to: null, pct: 8 }] }, { id: 'pnb', name: 'Dear', rates: [{ from: '2025-01-01', to: null, pct: 14 }] }];
+  const of = (over) => said(known([], [cc('2026-01-01', 10000000), cc('2026-01-02', 10000000, 'pnb')], { ...DEFAULT_ROI_RULES, adding: 'never', ...over }, '2026-02-10', { ...NOTHING, toReceive: 10000000 }, [old, dear])).receive;
+  assert.match(of({}), /and ₹2,192 of interest a day stops/, '8% of a crore, and not half of the two');
+  assert.doesNotMatch(of({ count: 'highest' }), /stops/, 'this month is charged whole either way');
+  assert.doesNotMatch(of({ lowers: 'cc' }), /stops/, 'not unless it goes into a CC account');
+});
+
+test('the yearly return is held against what the bank really earns in a year, and never contradicts the headline', () => {
+  const of = (back, over = {}) => said(known([got('2026-12-31', back)], [cc('2026-01-01', 100000)], { ...DEFAULT_ROI_RULES, ...over }, '2026-12-31')).irr;
+  assert.match(of(112300), /^It earns 12.3% a year against the bank’s 12.7%. The money costs more/, '12% added every month is 12.7% a year, so this project has not paid for its money');
+  assert.match(of(120000), /against the bank’s 12.7%/);
+  assert.match(of(120000, { rateFrom: 'own', ratePer: 'year', rates: [{ from: '', pct: 10 }], adding: 'never' }), /against the rate of 10%/);
+});
+
 test('one financial year: its days alone, on what stood before it', () => {
   assert.deepEqual(['2026-03-31', '2026-04-01', '2099-12-31'].map(yearOf), ['2025-26', '2026-27', '2099-00']);
   const it = state([got('2026-05-10', 500)], [cc('2026-02-01', 1000)], plain(), '2026-06-30');
@@ -404,21 +434,28 @@ test('one financial year: its days alone, on what stood before it', () => {
   assert.deepEqual([days[0].date, before], ['2026-04-01', { received: 0, spent: 1000, interest: 20 }]);
   const rows = groupDays(days, 'month', before.interest);
   assert.deepEqual(rows.map((row) => row.interest), groupDays(it.days, 'month').slice(2).map((row) => row.interest), 'its first month has its own interest and not all that went before');
+  // The week of 31 March is in both years, each with its own days of it.
+  const weeks = ['2025-26', '2026-27'].map((year) => periodsOf(it.days, 'week', year).periods);
+  assert.deepEqual([weeks[0].at(-1).to, weeks[1][0].from, weeks[1][0].to], ['2026-03-31', '2026-04-01', '2026-04-05']);
   assert.deepEqual(cashCurve(rows, before).map((point) => [point.received, point.out]), rows.map((row) => [row.from < '2026-05' ? 0 : 500, 1000 + row.interestSoFar]));
 });
 
 test('the projects side by side: the company’s return is on all its money, not the average of returns', () => {
   const project = (id, received, spent, target = null) => returnRow({ id, name: id }, { ...known([got('2026-01-31', received)], [other('2026-01-01', spent)], plain({ charge: false, target }), '2026-01-31'), isOwn: false, onDashboard: true, columns: {} });
-  const rows = [project('Small', 200, 100), project('Large', 9000, 10000, 10), { ...project('New', 0, 0), pct: null }];
+  const rows = [project('Small', 200, 100), project('Large', 9000, 10000, 10), project('New', 0, 0)];
   assert.deepEqual([rows[0].pct, rows[1].pct, returnTotals(rows).pct, returnTotals(rows).below], [100, -10, -8.9, 1]);
   assert.deepEqual([inOrder(rows, 'roi'), inOrder(rows, 'left')].map((list) => list.map((row) => row.name)), [['Small', 'Large', 'New'], ['Small', 'New', 'Large']]);
-  const [sheet, about] = returnsSheet(rows, { closed: ['Secret'] }, { on: '2026-01-31', by: 'Asha' });
-  assert.deepEqual([sheet.rows.length, sheet.rows.at(-1).name, sheet.rows.at(-1).pct, sheet.rows[1].standing], [4, 'Total', -0.089, 'Not paid back yet']);
-  assert.match(about.rows.at(-1).value, /Secret/);
+  const [sheet, about] = returnsSheet(rows, { closed: ['Secret'], failed: ['Lost'], ended: 2, idle: 1 }, { on: '2026-01-31', by: 'Asha' });
+  assert.deepEqual([sheet.rows.length, sheet.rows.at(-1).name, sheet.rows.at(-1).pct, sheet.rows[1].standing], [4, 'Total, on all spending', -0.089, 'Not paid back yet']);
+  assert.match(about.rows.map((row) => row.value).join('; '), /Lost; .*Secret; 2 closed or inactive projects; 1 with nothing/);
+  // Measured on cash flow, one never short of cash has a gain and nothing to measure it on: the total is on spending.
+  const flow = (id, receipts, payments) => returnRow({ id, name: id }, { ...known(receipts, payments, plain({ charge: false, against: 'flow' }), '2026-03-31'), isOwn: false, onDashboard: true, columns: {} });
+  assert.equal(returnTotals([flow('A', [got('2026-01-01', 5000000)], [other('2026-02-01', 1000000)]), flow('B', [], [other('2026-02-01', 1000000)])]).pct, 150);
 });
 
 test('a target is asked to make sense', () => {
   assert.match(rulesProblem(plain({ target: 0 })), /more than 0/);
   assert.equal(rulesProblem(plain({ target: 12.5 })), null);
+  assert.match(rulesProblem(plain({ rates: [null] })), /cannot be read/);
   assert.deepEqual([normaliseRoiSettings({ rules: { target: -4 } }).rules.target, normaliseRoiSettings({ rules: { target: 18 } }).rules.target], [null, 18]);
 });

@@ -114,6 +114,8 @@ export interface RoiPeriod extends Omit<RoiDay, 'date' | 'borne'> {
 }
 
 export interface RoiStatement {
+  /** The first day money moved. */
+  since: string | null;
   /** Every day from the first movement to today. The server sends them only to the page that shows them. */
   days: RoiDay[];
   received: number;
@@ -471,7 +473,7 @@ export function roiStatement(money: RoiMoney, rules: RoiRules, today: string): R
   const beforeInterest = rules.against === 'invested' && rules.charge ? roiStatement(money, { ...rules, charge: false }, today).roiAfter : percentOf(net, baseOf(spent, 0));
   const monthStart = `${monthOf(today)}-01`;
   return {
-    days, received, spent, net, ccSpent: total(lent), unknownSpent: total(payments.filter((payment) => payment.from === 'unknown')), isCharged: rules.charge, ratePer: per, unrated: [...unrated].sort(),
+    since: first ?? null, days, received, spent, net, ccSpent: total(lent), unknownSpent: total(payments.filter((payment) => payment.from === 'unknown')), isCharged: rules.charge, ratePer: per, unrated: [...unrated].sort(),
     interest: interestSoFar, interestThisMonth: round(interestSoFar - (days.findLast((day) => day.date < monthStart)?.interestSoFar ?? 0)), lastRatePct: days.findLast((day) => day.ratePct !== null)?.ratePct ?? null,
     after, balance: standsAt(), most: round(most), mostOut: round(mostOut), base: round(baseOf(spent, interestSoFar)),
     accounts: [...spentBy].map(([name, amount]) => ({ name, spent: round(amount), interest: round(interestBy.get(name) ?? 0) })).sort((a, b) => b.spent - a.spent),
@@ -480,18 +482,56 @@ export function roiStatement(money: RoiMoney, rules: RoiRules, today: string): R
   };
 }
 
+/* ── What is on its way ──────────────────────────────────────────────────────────────────────── */
+
+/** Billed and not received, and passed for payment and not paid. */
+export interface RoiToCome {
+  toReceive: number;
+  /** Deducted by the client, and neither released nor billed for yet: what is billed is in `toReceive`. */
+  retention: number;
+  toPay: number;
+}
+/** The statement as it would stand today, if something on its way had happened today. */
+export interface RoiIf {
+  pct: number | null;
+  /** Received less spent and interest. */
+  left: number;
+  /** The interest a day from then on. */
+  aDay: number;
+}
+/** Each worked out by the same sum as the statement itself. Null where there is nothing of the kind on its way. */
+export interface RoiIfs {
+  /** All of it: what is billed and held is received, and what waits is paid. */
+  settled: RoiIf;
+  received: RoiIf | null;
+  released: RoiIf | null;
+  paid: RoiIf | null;
+}
+
+export function roiIfs(money: RoiMoney, rules: RoiRules, { toReceive, retention, toPay }: RoiToCome, statement: RoiStatement, today: string): RoiIfs {
+  const asIf = (its: RoiStatement): RoiIf => ({ pct: its.isCharged ? its.roiAfter : its.roiBefore, left: its.after, aDay: its.interestADay });
+  const when = (received: number, paid: number): RoiIf | null =>
+    received + paid > 0
+      ? asIf(roiStatement({
+          ...money, received: money.received === undefined ? undefined : money.received + received, spent: money.spent === undefined ? undefined : money.spent + paid,
+          receipts: received ? [...money.receipts, { date: today, amount: received, isToCc: true, isCash: true }] : money.receipts, payments: paid ? [...money.payments, { date: today, amount: paid, from: 'unknown' }] : money.payments,
+        }, rules, today))
+      : null;
+  return { settled: when(toReceive + retention, toPay) ?? asIf(statement), received: when(toReceive, 0), released: when(retention, 0), paid: when(0, toPay) };
+}
+
 /**
  * The yearly rate at which what came in is worth what went out, each on its day (XIRR). It has an
  * answer only once money that went out first has all come back, over a month at least: before that it
- * is a large minus that says nothing.
+ * is a large minus that says nothing. Spending that goes on after that is no hindrance.
  */
 export function yearlyReturn(flows: readonly { day: number; amount: number }[]): number | null {
   const moved = flows.filter((flow) => flow.amount);
   if (!moved.length || moved[0]!.amount > 0 || moved.reduce((so, flow) => so + flow.amount, 0) < 0 || moved.at(-1)!.day - moved[0]!.day < 30) return null;
   const worth = (rate: number) => moved.reduce((so, flow) => so + flow.amount / (1 + rate) ** ((flow.day - moved[0]!.day) / 365), 0);
-  let [low, high] = [-0.99, 10];
-  // Worth more the lower the rate: nought lies between the two, or there is no rate within reason.
-  if (!(worth(low) > 0 && worth(high) < 0)) return null;
+  // It has all come back, so the rate is nought or more; over 1,000% a year says nothing either.
+  let [low, high] = [0, 10];
+  if (worth(high) >= 0) return null;
   for (let turn = 0; turn < 60; turn += 1) {
     const middle = (low + high) / 2;
     if (worth(middle) > 0) low = middle;

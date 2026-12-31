@@ -7,7 +7,7 @@
  */
 
 import { formatINRCompact } from '../bill-tracking/money.ts';
-import type { RoiDay, RoiPeriod } from './roi.ts';
+import { groupDays, type Period, type RoiDay, type RoiPeriod, type RoiRules } from './roi.ts';
 import type { RoiFigures } from './roi-settings.ts';
 
 const money = (value: number): string => formatINRCompact(value);
@@ -17,7 +17,7 @@ const percentOf = (part: number, whole: number): number | null => (whole > 0 ? M
 export const pointsText = (points: number): string => `${Math.abs(points).toLocaleString('en-IN', { maximumFractionDigits: 1 })} ${Math.abs(points) === 1 ? 'point' : 'points'}`;
 const tenth = (value: number): number => Math.round(value * 10) / 10 || 0;
 
-type Known = Pick<RoiFigures, 'statement' | 'toCome' | 'rules'>;
+type Known = Pick<RoiFigures, 'statement' | 'toCome' | 'ifs' | 'rules'>;
 
 /** The return the page leads with: after interest where it is counted. */
 export const roiNow = ({ statement }: Pick<RoiFigures, 'statement'>): number | null => (statement.isCharged ? statement.roiAfter : statement.roiBefore);
@@ -28,27 +28,20 @@ export interface RoiStanding {
   tone: 'success' | 'warning' | 'danger' | 'neutral';
   text: string;
 }
-/** How a return stands, in two or three words. Money still out is how every project begins, so it is no alarm by itself. */
-export function roiStanding(pct: number | null, target: number | null): RoiStanding {
-  if (pct === null) return { tone: 'neutral', text: 'Not started' };
-  if (pct < 0) return { tone: 'warning', text: 'Not paid back yet' };
-  if (target === null) return { tone: 'success', text: 'Paid for itself' };
-  return pct >= target ? { tone: 'success', text: 'On target' } : { tone: 'warning', text: 'Below target' };
-}
+/** What the target asks to be left, in rupees; null where none is set or there is nothing to measure against. */
+const targetLeft = ({ statement, rules }: Pick<RoiFigures, 'statement' | 'rules'>): number | null => (rules.target === null || statement.base <= 0 ? null : round((statement.base * rules.target) / 100));
 
-/* ── Once all is settled ─────────────────────────────────────────────────────────────────────── */
-
-export interface ExpectedReturn {
-  pct: number | null;
-  left: number;
-  /** Nothing is on its way, so it is the return of today. */
-  isSame: boolean;
-}
-/** The return once the client has paid what is billed and released what is held, and what waits for payment is paid. Interest from today on is not in it. */
-export function expectedReturn({ statement, toCome, rules }: Known): ExpectedReturn {
-  const left = round(statement.after + toCome.toReceive + toCome.retention - toCome.toPay);
-  const base = rules.against === 'spent' || rules.against === 'cost' ? statement.base + toCome.toPay : statement.base;
-  return { pct: percentOf(left, base), left, isSame: !toCome.toReceive && !toCome.retention && !toCome.toPay };
+/**
+ * How a project stands, in two or three words. It goes by the rupees and not by the percentage, which
+ * is rounded. Money still out is how every project begins, so it is no alarm by itself.
+ */
+export function roiStanding(roi: Pick<RoiFigures, 'statement' | 'rules'>): RoiStanding {
+  const { statement } = roi;
+  if (!statement.received && !statement.spent) return { tone: 'neutral', text: 'Not started' };
+  if (statement.after < 0) return { tone: 'warning', text: 'Not paid back yet' };
+  const wanted = targetLeft(roi);
+  if (wanted === null) return { tone: 'success', text: 'Paid for itself' };
+  return statement.after >= wanted ? { tone: 'success', text: 'On target' } : { tone: 'warning', text: 'Below target' };
 }
 
 /* ── What moves it ───────────────────────────────────────────────────────────────────────────── */
@@ -59,33 +52,43 @@ export interface RoiFinding {
   title: string;
   detail: string;
 }
+/** A rate a year as money really grows by it: 12% added every month is 12.68%. */
+const asYearly = (pct: number, per: 'month' | 'year', adding: RoiRules['adding']): number => {
+  const year = per === 'year' ? pct : pct * 12;
+  return adding === 'month' ? Math.round(((1 + year / 1200) ** 12 - 1) * 1000) / 10 : tenth(year);
+};
+
 export function roiFindings(roi: Known): RoiFinding[] {
-  const { statement, toCome, rules } = roi;
+  const { statement, toCome, ifs, rules } = roi;
   const pct = roiNow(roi);
   if (pct === null) return [];
   const found: RoiFinding[] = [];
   const add = (when: boolean, key: string, tone: RoiFinding['tone'], title: string, detail: string) => {
     if (when) found.push({ key, tone, title, detail });
   };
-  const receive = toCome.toReceive;
-  const withReceived = percentOf(statement.after + receive, statement.base);
-  /** What the money owed would save a day, once it has paid that much of the CC back. */
-  const saves = statement.balance > 0 ? round((statement.interestADay * Math.min(receive, statement.balance)) / statement.balance) : 0;
-  add(receive > 0 && withReceived !== null, 'receive', 'warning', `Collect the ${money(receive)} outstanding`, `The ROI goes from ${pct}% to ${withReceived}%${saves > 0 ? `, and ${money(saves)} of interest a day stops` : ''}.`);
+  const { received, released, paid } = ifs;
+  /** Only day by day, and where any receipt pays the CC back, does money received stop its interest at once. */
+  const stops = received && rules.count === 'days' && rules.lowers === 'all' ? round(statement.interestADay - received.aDay) : 0;
+  if (received) add(true, 'receive', 'warning', `Collect the ${money(toCome.toReceive)} outstanding`, `The ROI goes from ${pct}% to ${received.pct}%${stops > 0 ? `, and ${money(stops)} of interest a day stops` : ''}.`);
   add(statement.interestADay > 0, 'a-day', 'warning', `CC in use costs ${money(statement.interestADay)} a day`, `${money(statement.interestADay * 30)} in thirty days, on ${money(Math.max(0, statement.balance))} not paid back yet.`);
   const cost = statement.isCharged && statement.roiBefore !== null && statement.roiAfter !== null ? tenth(statement.roiBefore - statement.roiAfter) : 0;
   add(cost > 0, 'interest', 'info', `Interest has taken ${pointsText(cost)} off the ROI`, `${money(statement.interest)} so far. Before it the ROI is ${statement.roiBefore}%.`);
-  if (rules.target !== null && (rules.against === 'spent' || rules.against === 'cost')) {
-    const needs = round((statement.base * rules.target) / 100 - statement.after);
-    add(needs > 0, 'target', 'warning', `${money(needs)} more to reach the ${rules.target}% target`, `Received with nothing more spent. The ROI is ${pointsText(rules.target - pct)} below it now.`);
-    add(needs <= 0, 'target', 'success', `The ${rules.target}% target is reached`, `The ROI is ${pointsText(pct - rules.target)} ${pct > rules.target ? 'above it' : 'from it'}.`);
+  const wanted = targetLeft(roi);
+  if (wanted !== null && rules.target !== null) {
+    const needs = round(wanted - statement.after);
+    const apart = tenth(Math.abs(rules.target - pct));
+    // Money received changes what cash flow and CC in use come to, so only spending says how much is needed.
+    const isFixed = rules.against === 'spent' || rules.against === 'cost';
+    add(needs > 0, 'target', 'warning', isFixed ? `${money(needs)} more to reach the ${rules.target}% target` : `Below the ${rules.target}% target`, `${isFixed ? 'Received with nothing more spent. ' : ''}The ROI is ${apart ? `${pointsText(apart)} below it` : 'just below it'} now.`);
+    add(needs <= 0, 'target', 'success', `The ${rules.target}% target is reached`, `The ROI is ${apart ? `${pointsText(apart)} above it` : 'right on it'}.`);
   }
-  add(toCome.retention > 0, 'retention', 'info', `${money(toCome.retention)} of retention is held by the client`, `Its release alone takes the ROI to ${percentOf(statement.after + toCome.retention, statement.base)}%.`);
-  add(toCome.toPay > 0, 'pay', 'info', `${money(toCome.toPay)} is waiting to be paid`, `The ROI is ${percentOf(statement.after - toCome.toPay, rules.against === 'spent' || rules.against === 'cost' ? statement.base + toCome.toPay : statement.base)}% once it is, with nothing more received.`);
-  const bank = rules.charge && statement.ratePer === 'year' ? statement.lastRatePct : null;
-  if (statement.irrPct !== null && bank !== null) {
-    const isMore = statement.irrPct >= bank;
-    add(true, 'irr', isMore ? 'success' : 'danger', `It earns ${statement.irrPct}% a year against the bank's ${bank}%`, isMore ? 'The money makes more here than it costs.' : 'The money costs more than it makes here.');
+  if (released) add(true, 'retention', 'info', `${money(toCome.retention)} of retention is held by the client`, `Its release alone takes the ROI to ${released.pct}%.`);
+  if (paid) add(true, 'pay', 'info', `${money(toCome.toPay)} is waiting to be paid`, `The ROI is ${paid.pct}% once it is, with nothing more received.`);
+  if (rules.charge && statement.irrPct !== null && statement.lastRatePct !== null) {
+    const rate = asYearly(statement.lastRatePct, statement.ratePer, rules.adding);
+    const isMore = statement.irrPct >= rate;
+    // The rate is the last one, and the money was out at others too: where the two do not agree, nothing is said.
+    add(isMore === (statement.after >= 0), 'irr', isMore ? 'success' : 'danger', `It earns ${statement.irrPct}% a year against ${rules.rateFrom === 'bank' ? 'the bank’s' : 'the rate of'} ${rate}%`, isMore ? 'The money makes more here than it costs.' : 'The money costs more than it makes here.');
   }
   return found;
 }
@@ -106,6 +109,15 @@ export function daysOf(days: readonly RoiDay[], year: string | null): { days: Ro
   const earlier = days.filter((day) => day.date < from);
   const sum = (key: 'received' | 'spent') => round(earlier.reduce((so, day) => so + day[key], 0));
   return { days: days.filter((day) => yearOf(day.date) === year), before: { received: sum('received'), spent: sum('spent'), interest: earlier.at(-1)?.interestSoFar ?? 0 } };
+}
+
+/** The days, weeks or months of one year, or of all. A week that crosses 31 March is in both years, each with its own days of it. */
+export function periodsOf(days: readonly RoiDay[], by: Period, year: string | null): { periods: RoiPeriod[]; before: { received: number; spent: number; interest: number } } {
+  const chosen = daysOf(days, year);
+  const periods = groupDays(chosen.days, by, chosen.before.interest);
+  if (year === null) return { periods, before: chosen.before };
+  const [first, last] = [`${year.slice(0, 4)}-04-01`, `${Number(year.slice(0, 4)) + 1}-03-31`];
+  return { periods: periods.map((period) => ({ ...period, from: period.from < first ? first : period.from, to: period.to > last ? last : period.to })), before: chosen.before };
 }
 
 export interface CashPoint extends Pick<RoiPeriod, 'from' | 'to'> {
@@ -138,15 +150,15 @@ export interface ProjectReturnRow {
   /** The same once all is settled. */
   expectedPct: number | null;
   target: number | null;
-  base: number;
+  standing: RoiStanding;
   balance: number;
   aDay: number;
 }
 export function returnRow(project: { id: string; name: string }, roi: RoiFigures): ProjectReturnRow {
   const { statement, rules } = roi;
   return {
-    id: project.id, name: project.name, received: statement.received, spent: statement.spent, interest: statement.interest, left: statement.after, pct: roiNow(roi), expectedPct: expectedReturn(roi).pct,
-    target: rules.target, base: statement.base, balance: Math.max(0, statement.balance), aDay: statement.interestADay,
+    id: project.id, name: project.name, received: statement.received, spent: statement.spent, interest: statement.interest, left: statement.after, pct: roiNow(roi), expectedPct: roi.ifs.settled.pct,
+    target: rules.target, standing: roiStanding(roi), balance: Math.max(0, statement.balance), aDay: statement.interestADay,
   };
 }
 
@@ -161,10 +173,14 @@ export interface ReturnTotals {
   /** Projects with a return below nought. */
   below: number;
 }
-/** The company's return on these projects: what is left of them all, on what all of them are measured on. */
+/**
+ * The company's return on these projects: what is left of them all, on all that was spent on them.
+ * Always on spending, whatever each project is measured on: cash flows and CC in use of different
+ * days do not add up to anything.
+ */
 export function returnTotals(rows: readonly ProjectReturnRow[]): ReturnTotals {
-  const sum = (key: 'received' | 'spent' | 'interest' | 'left' | 'base' | 'balance' | 'aDay') => round(rows.reduce((so, row) => so + row[key], 0));
-  return { received: sum('received'), spent: sum('spent'), interest: sum('interest'), left: sum('left'), pct: percentOf(sum('left'), sum('base')), balance: sum('balance'), aDay: sum('aDay'), below: rows.filter((row) => row.pct !== null && row.pct < 0).length };
+  const sum = (key: 'received' | 'spent' | 'interest' | 'left' | 'balance' | 'aDay') => round(rows.reduce((so, row) => so + row[key], 0));
+  return { received: sum('received'), spent: sum('spent'), interest: sum('interest'), left: sum('left'), pct: percentOf(sum('left'), sum('spent')), balance: sum('balance'), aDay: sum('aDay'), below: rows.filter((row) => row.left < 0).length };
 }
 export const RETURN_ORDERS = ['roi', 'left', 'balance'] as const;
 export type ReturnOrder = (typeof RETURN_ORDERS)[number];

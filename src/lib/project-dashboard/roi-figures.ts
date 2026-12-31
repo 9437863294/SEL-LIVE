@@ -10,8 +10,8 @@ import { formatINR, formatINRCompact } from '../bill-tracking/money.ts';
 import type { PrintReport } from '../print-table-report.ts';
 import type { ExcelSheet } from '../report-excel.ts';
 import { dayText } from './attention.ts';
-import { daysOf, expectedReturn, inOrder, returnTotals, roiFindings, roiNow, roiStanding, type ProjectReturnRow } from './roi-insights.ts';
-import { groupDays, type Period, type RoiPeriod, type RoiStatement } from './roi.ts';
+import { inOrder, periodsOf, returnTotals, roiFindings, roiNow, roiStanding, type ProjectReturnRow } from './roi-insights.ts';
+import { type Period, type RoiPeriod, type RoiStatement } from './roi.ts';
 import { PER_WORDS, againstWords, missingRate, pctText, roiColumns, rulesInWords, type RoiFigures } from './roi-settings.ts';
 
 export interface RoiValue {
@@ -29,19 +29,19 @@ export interface RoiValue {
 const short = (value: number): string => formatINRCompact(value);
 const sentence = (words: string): string => words.charAt(0).toUpperCase() + words.slice(1);
 
-function figure(roi: Pick<RoiFigures, 'statement' | 'rules' | 'toCome'>, key: string): Omit<RoiValue, 'key' | 'label'> | null {
+function figure(roi: Pick<RoiFigures, 'statement' | 'rules' | 'toCome' | 'ifs'>, key: string): Omit<RoiValue, 'key' | 'label'> | null {
   const percent = (value: number | null, note: string, places = 1) => ({ kind: 'percent' as const, value, places, note, isBad: value !== null && value < 0 });
   const money = (value: number, note: string, isBad = false) => ({ kind: 'money' as const, value, places: 0, note, isBad });
   const { statement, rules } = roi;
   const share = statement.spent > 0 ? Math.round((statement.ccSpent / statement.spent) * 1000) / 10 : 0;
   switch (key) {
     case 'expected': {
-      const { pct, left, isSame } = expectedReturn(roi);
-      return percent(pct, isSame ? 'Nothing is outstanding or waiting' : `${short(Math.abs(left))} ${left < 0 ? 'short' : 'left'} by then`);
+      const { toCome, ifs: { settled: { pct, left } } } = roi;
+      return percent(pct, !toCome.toReceive && !toCome.retention && !toCome.toPay ? 'Nothing is outstanding or waiting' : `${short(Math.abs(left))} ${left < 0 ? 'short' : 'left'} by then`);
     }
-    case 'irr': return percent(statement.irrPct, statement.irrPct !== null ? 'Before interest, on the days money moved' : statement.net < 0 ? 'Once it has paid itself back' : 'Not enough to tell yet');
+    case 'irr': return percent(statement.irrPct, statement.irrPct !== null ? 'Before interest, on the days money moved' : statement.net < 0 ? 'Once it has paid itself back' : statement.received || statement.spent ? 'Too new, or paid ahead of spending' : 'Nothing has moved yet');
     case 'aDay': return money(statement.interestADay, statement.interestADay > 0 ? `${short(statement.interestADay * 30)} in thirty days` : statement.isCharged ? 'Nothing is in use' : 'Interest is switched off');
-    case 'daysOut': return { kind: 'days' as const, value: statement.daysOut, places: 0, note: 'From paying to receiving', isBad: false };
+    case 'daysOut': return { kind: 'days' as const, value: statement.daysOut, places: 0, note: 'On average, so far', isBad: false };
     case 'before': return percent(statement.roiBefore, `${short(statement.net)} received less spent`);
     case 'aMonth': return percent(statement.roiAMonth, statement.isCharged ? 'After interest, on average' : 'On average', 2);
     case 'ccSpent': return money(statement.ccSpent, statement.spent <= 0 ? 'Nothing spent yet' : statement.ccSpent === statement.spent ? 'All that was spent' : `${share}% of what was spent`);
@@ -59,7 +59,7 @@ function figure(roi: Pick<RoiFigures, 'statement' | 'rules' | 'toCome'>, key: st
 }
 
 /** The figures at the top, as Field Control has them. */
-export const roiFigures = (roi: Pick<RoiFigures, 'statement' | 'columns' | 'rules' | 'toCome'>): RoiValue[] =>
+export const roiFigures = (roi: Pick<RoiFigures, 'statement' | 'columns' | 'rules' | 'toCome' | 'ifs'>): RoiValue[] =>
   roiColumns(roi.columns, 'figures').flatMap((rule) => {
     const found = rule.visible ? figure(roi, rule.key) : null;
     return found ? [{ key: rule.key, label: rule.label, ...found }] : [];
@@ -123,21 +123,23 @@ export function roiNotes({ statement, rules, isOwn }: Pick<RoiFigures, 'statemen
   return [
     `${rulesInWords(rules)} That is ${formatINR(statement.base, { paise: true })}.${isOwn ? ' These rules are this project’s own.' : ''}`,
     `Paid from CC is ${rules.counts === 'all' ? 'all that was spent' : 'what a CC account paid'}, and paid back to CC is what was received${rules.lowers === 'cc' ? ' into a CC account' : ''}. Where more is paid back than was paid, the CC in use goes below zero, and nothing is charged or earned on it.`,
+    'ROI once all is settled takes what is billed or held by the client as received today, and what waits for payment as paid today. Interest from today on is not in it.',
     ...(noRate ? [`${noRate.text}, so the interest is less than it should be.`] : []),
     ...(statement.unknownSpent > 0 && rules.charge && rules.counts === 'cc' ? [`${formatINR(statement.unknownSpent, { paise: true })} was paid with no bank account on record. ${rules.unknown === 'cc' ? 'It is counted as paid from CC.' : 'No interest is counted on it.'}`] : []),
   ];
 }
 
-export const roiFileName = (project: string, by: Period, today: string): string => `ROI by ${by} - ${project.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80)} - ${today}`;
+export const roiFileName = (project: string, by: Period, year: string | null, today: string): string => `ROI by ${by}${year ? ` FY ${year}` : ''} - ${project.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80)} - ${today}`;
 
 const MONEY = '#,##0.00';
+const TARGET = '0.0##%';
 const FORMAT: Record<RowKind, string> = { period: 'dd-mmm-yyyy', money: MONEY, rate: '0.00##%', percent: '0.0%' };
 
 /** The financial year in words, for a file that holds one alone. */
 const yearWords = (year: string | null): string => (year === null ? 'From the beginning' : `Financial year ${year}`);
 const headline = (roi: RoiFigures): { pct: number | null; words: string; standing: string } => {
   const pct = roiNow(roi);
-  return { pct, words: `${short(roi.statement.after)} on ${short(roi.statement.base)}, ${againstWords(roi.rules, roi.statement.isCharged)}`, standing: roiStanding(pct, roi.rules.target).text };
+  return { pct, words: `${short(roi.statement.after)} on ${short(roi.statement.base)}, ${againstWords(roi.rules, roi.statement.isCharged)}`, standing: roiStanding(roi).text };
 };
 
 /** The ROI page as a workbook: the figures and what they rest on, what moves them, and every day, week or month. */
@@ -156,7 +158,7 @@ export function roiSheets(roi: RoiFigures, project: string, by: Period, year: st
   if (taken.by) put('Taken by', taken.by);
   put(statement.isCharged ? 'ROI after interest' : 'ROI', lead.pct === null ? '' : lead.pct / 100, lead.words, '0.0%');
   put('How it stands', lead.standing);
-  if (roi.rules.target !== null) put('Target', roi.rules.target / 100, '', '0.0%');
+  if (roi.rules.target !== null) put('Target', roi.rules.target / 100, '', TARGET);
   put('Received', statement.received, '', MONEY);
   put('Spent', statement.spent, '', MONEY);
   for (const { label, kind, value, places, note } of figures) put(label, value === null ? '' : kind === 'percent' ? value / 100 : value, note, kind === 'percent' ? `0.${'0'.repeat(places)}%` : kind === 'days' ? '#,##0' : MONEY);
@@ -164,8 +166,7 @@ export function roiSheets(roi: RoiFigures, project: string, by: Period, year: st
   for (const finding of roiFindings(roi)) put('What moves the ROI', finding.title, finding.detail);
   put('Rows are of', yearWords(year));
   for (const note of roiNotes(roi)) put('Please note', '', note);
-  const chosen = daysOf(statement.days, year);
-  const periods = groupDays(chosen.days, by, chosen.before.interest);
+  const { periods } = periodsOf(statement.days, by, year);
   const columns = rowColumns(roi.columns, by, periods);
   const cell = (column: RowColumn, row: RoiPeriod) => {
     const value = column.of(row);
@@ -190,8 +191,7 @@ export function roiSheets(roi: RoiFigures, project: string, by: Period, year: st
 export function roiPrint(roi: RoiFigures, project: string, by: Period, year: string | null, taken: { on: string; by: string }): PrintReport {
   const { statement } = roi;
   const lead = headline(roi);
-  const chosen = daysOf(statement.days, year);
-  const periods = groupDays(chosen.days, by, chosen.before.interest);
+  const { periods } = periodsOf(statement.days, by, year);
   const columns = rowColumns(roi.columns, by, periods);
   const said = (column: RowColumn, row: RoiPeriod): string => {
     const value = column.of(row);
@@ -202,7 +202,7 @@ export function roiPrint(roi: RoiFigures, project: string, by: Period, year: str
   return {
     title: `Return on investment by ${by}`, subtitle: project,
     meta: [
-      { label: statement.isCharged ? 'ROI after interest' : 'ROI', value: `${percentWords(lead.pct)} (${lead.standing.toLowerCase()})` }, ...(roi.rules.target !== null ? [{ label: 'Target', value: percentWords(roi.rules.target) }] : []),
+      { label: statement.isCharged ? 'ROI after interest' : 'ROI', value: `${percentWords(lead.pct)} (${lead.standing.toLowerCase()})` }, ...(roi.rules.target !== null ? [{ label: 'Target', value: pctText(roi.rules.target) }] : []),
       { label: 'Received', value: short(statement.received) }, { label: 'Spent', value: short(statement.spent) }, ...roiFigures(roi).map((one) => ({ label: one.label, value: valueWords(one) })), { label: 'Rows', value: yearWords(year) },
     ],
     columns: columns.map((column) => ({ key: column.key, label: column.kind === 'rate' ? `${column.label} ${PER_WORDS[roi.statement.ratePer]}` : column.label, align: column.kind === 'period' ? ('left' as const) : ('right' as const) })),
@@ -212,7 +212,7 @@ export function roiPrint(roi: RoiFigures, project: string, by: Period, year: str
 }
 
 /** Every project's return as a workbook. */
-export function returnsSheet(rows: readonly ProjectReturnRow[], names: { closed: readonly string[] }, taken: { on: string; by: string }): ExcelSheet[] {
+export function returnsSheet(rows: readonly ProjectReturnRow[], leftOut: { closed: readonly string[]; failed: readonly string[]; ended: number; idle: number }, taken: { on: string; by: string }): ExcelSheet[] {
   const totals = returnTotals(rows);
   const share = (value: number | null) => (value === null ? '' : Math.round(value * 10) / 1000);
   const row = (name: string, of: Pick<ProjectReturnRow, 'received' | 'spent' | 'interest' | 'left' | 'pct' | 'balance' | 'aDay'>, more: Record<string, unknown> = {}) => ({ name, received: of.received, spent: of.spent, interest: of.interest, left: of.left, pct: share(of.pct), balance: of.balance, aDay: of.aDay, ...more });
@@ -221,11 +221,13 @@ export function returnsSheet(rows: readonly ProjectReturnRow[], names: { closed:
       name: 'ROI by project',
       columns: [
         { header: 'Project', key: 'name', width: 46 }, { header: 'Received (₹)', key: 'received', width: 20, numFmt: MONEY }, { header: 'Spent (₹)', key: 'spent', width: 20, numFmt: MONEY }, { header: 'Interest (₹)', key: 'interest', width: 18, numFmt: MONEY },
-        { header: 'Left after interest (₹)', key: 'left', width: 24, numFmt: MONEY }, { header: 'ROI', key: 'pct', width: 10, numFmt: '0.0%' }, { header: 'Target', key: 'target', width: 10, numFmt: '0.0%' }, { header: 'Once all is settled', key: 'expected', width: 19, numFmt: '0.0%' },
+        { header: 'Left after interest (₹)', key: 'left', width: 24, numFmt: MONEY }, { header: 'ROI', key: 'pct', width: 10, numFmt: '0.0%' }, { header: 'Target', key: 'target', width: 10, numFmt: TARGET }, { header: 'Once all is settled', key: 'expected', width: 19, numFmt: '0.0%' },
         { header: 'How it stands', key: 'standing', width: 20 }, { header: 'CC in use now (₹)', key: 'balance', width: 20, numFmt: MONEY }, { header: 'Interest a day (₹)', key: 'aDay', width: 18, numFmt: MONEY },
       ],
-      rows: [...inOrder(rows, 'roi').map((one) => row(one.name, one, { target: share(one.target), expected: share(one.expectedPct), standing: roiStanding(one.pct, one.target).text })), row('Total', totals)],
+      rows: [...inOrder(rows, 'roi').map((one) => row(one.name, one, { target: one.target === null ? '' : one.target / 100, expected: share(one.expectedPct), standing: one.standing.text })), row('Total, on all spending', totals)],
     },
-    { name: 'About', columns: [{ header: 'About', key: 'label', width: 28 }, { header: 'Value', key: 'value', width: 90 }], rows: [{ label: 'Figures as on', value: dayText(taken.on) }, ...(taken.by ? [{ label: 'Taken by', value: taken.by }] : []), ...(names.closed.length ? [{ label: 'Not in this file', value: `Not open to the person who made it: ${names.closed.join(', ')}` }] : [])] },
+    { name: 'About', columns: [{ header: 'About', key: 'label', width: 28 }, { header: 'Value', key: 'value', width: 90 }], rows: [{ label: 'Figures as on', value: dayText(taken.on) }, ...(taken.by ? [{ label: 'Taken by', value: taken.by }] : []), ...(leftOut.failed.length ? [{ label: 'Not in this file', value: `Could not be read when it was made: ${leftOut.failed.join(', ')}` }] : []),
+        ...(leftOut.closed.length ? [{ label: 'Not in this file', value: `Not open to the person who made it: ${leftOut.closed.join(', ')}` }] : []), ...(leftOut.ended ? [{ label: 'Not in this file', value: `${leftOut.ended} closed or inactive ${leftOut.ended === 1 ? 'project' : 'projects'}` }] : []),
+        ...(leftOut.idle ? [{ label: 'Not in this file', value: `${leftOut.idle} with nothing received or spent` }] : [])] },
   ];
 }

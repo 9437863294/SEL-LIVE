@@ -135,6 +135,16 @@ test('the settings change the figures: receipts into CC alone, one rate for all,
 test('what is still to come: billed and not received, and waiting to be paid', async () => {
   const { toCome } = (await roi('p1')).body.roi.figures;
   assert.deepEqual(toCome, { toReceive: 1450, retention: 0, toPay: 70 });
+  // An invoice with ₹1,000 kept back, all the rest received; then the client is billed for ₹600 of it.
+  const bill = (over) => ({ organizationId: 'default', isDeleted: false, projectId: 'p2', projectNameSnapshot: 'p2', clientNameSnapshot: 'OPTCL', financialYear: '2026-27', transactionType: 'invoice', billTypeName: 'CIVIL', billCategory: 'civil', billDate: day(-60), submissionDate: day(-60), dueDate: day(-30), workflowStatus: 'raised', gstAmount: 0, ...over });
+  await db.doc('billTrackingBills/i1').set(bill({ gstInvoiceNumber: 'i1', billSerialNumber: 'i1', taxableAmount: 10000, grossAmount: 10000, totalDeduction: 1000, retentionDeducted: 1000, deductions: [{ typeId: 'ret', label: 'Retention', kind: 'retention_invoice', amount: 1000 }], netReceivable: 9000, totalReceived: 9000, outstandingAmount: 0, paymentStatus: 'received', collections: [{ collectionId: 'k1', receiptDate: day(-20), amount: 9000, status: 'verified' }] }));
+  const kept = (await roi('p2')).body.roi.figures;
+  assert.deepEqual([kept.toCome.toReceive, kept.toCome.retention], [0, 1000]);
+  await db.doc('billTrackingBills/i2').set(bill({ gstInvoiceNumber: 'i2', billSerialNumber: 'i2', isRetentionBill: true, transactionType: 'retention_bill', taxableAmount: 600, grossAmount: 600, totalDeduction: 0, retentionDeducted: 0, deductions: [], netReceivable: 600, totalReceived: 0, outstandingAmount: 600, paymentStatus: 'not_received', collections: [] }));
+  const billed = (await roi('p2')).body.roi.figures;
+  assert.deepEqual([billed.toCome.toReceive, billed.toCome.retention], [600, 400], 'what is billed is not counted as held too');
+  assert.equal(billed.ifs.settled.left, kept.ifs.settled.left, 'and what it all comes to is the same');
+  await Promise.all([db.doc('billTrackingBills/i1').delete(), db.doc('billTrackingBills/i2').delete()]);
 });
 
 test('the preview: one project by the rules it has and by rules not saved, which it does not save', async () => {

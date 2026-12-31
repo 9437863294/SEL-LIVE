@@ -8,7 +8,7 @@
  */
 
 import { columnDefs, columnRulesOf, trimColumnsOf, type BGColumnRule, type SavedColumns } from '../bank-guarantee-fields.ts';
-import { DEFAULT_ROI_RULES, NO_ACCOUNT, type RatePer, type RoiRules, type RoiStatement } from './roi.ts';
+import { DEFAULT_ROI_RULES, NO_ACCOUNT, type RatePer, type RoiIfs, type RoiRules, type RoiStatement, type RoiToCome } from './roi.ts';
 
 export const PROJECT_DASHBOARD = 'Project Dashboard';
 export const ROI_RIGHT = `${PROJECT_DASHBOARD}.ROI`;
@@ -38,18 +38,11 @@ export interface RoiSettings {
   onDashboard: boolean;
 }
 
-/** What is on its way: billed and not received, and passed for payment and not paid. */
-export interface RoiToCome {
-  toReceive: number;
-  /** Deducted by the client and not released yet. */
-  retention: number;
-  toPay: number;
-}
-
 /** What the server sends for one project: the statement, and the rules it was worked out by. */
 export interface RoiFigures {
   statement: RoiStatement;
   toCome: RoiToCome;
+  ifs: RoiIfs;
   rules: RoiRules;
   /** The project has rules of its own. */
   isOwn: boolean;
@@ -161,6 +154,7 @@ export function withRoiChanges(held: RoiSettings, sent: Record<string, unknown>)
 /** Why these rules cannot be saved as they stand. */
 export function rulesProblem(rules: RoiRules): string | null {
   if (rules.target !== null && !isTarget(rules.target)) return `A target is more than 0 and at most ${MAX_TARGET}%.`;
+  if (!rules.rates.every(isRecord)) return 'These rates cannot be read.';
   if (rules.rates.some((rate) => !isPct(rate.pct))) return `An interest rate is between 0 and ${MAX_PCT}%.`;
   if (rules.rates.some((rate) => rate.from !== '' && !MONTH.test(rate.from))) return 'Choose the month each later rate starts from.';
   if (new Set(rules.rates.map((rate) => rate.from)).size < rules.rates.length) return 'Two rates start from the same month.';

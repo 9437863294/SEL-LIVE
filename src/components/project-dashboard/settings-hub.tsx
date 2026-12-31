@@ -45,7 +45,9 @@ const WHEN = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', 
 
 function Preview({ projects, settings, stored, target }: { projects: readonly ProjectChoice[]; settings: RoiSettings; stored: RoiSettings; target: string | null }) {
   const [picked, setPicked] = useState<string | null>(null);
-  const projectId = target ?? picked ?? projects[0]?.id ?? null;
+  // One that follows the rules on the screen, before one that has its own.
+  const projectId = target ?? picked ?? (projects.find((project) => !Object.hasOwn(settings.own, project.id)) ?? projects[0])?.id ?? null;
+  const isApart = target === null && projectId !== null && Object.hasOwn(settings.own, projectId);
   const rules = projectId ? rulesOf(settings, projectId).rules : DEFAULT_ROI_RULES;
   const isProblem = rulesProblem(rules) !== null;
   const isChanged = projectId !== null && JSON.stringify(rules) !== JSON.stringify(rulesOf(stored, projectId).rules);
@@ -100,7 +102,7 @@ function Preview({ projects, settings, stored, target }: { projects: readonly Pr
                 </div>
               ))}
             </dl>
-            {!isChanged ? <p className="text-xs text-muted-foreground">Change a rule to see here what it does.</p> : null}
+            {isApart ? <p className="text-xs text-muted-foreground">This project has rules of its own, so the rules for every project do not change it.</p> : !isChanged ? <p className="text-xs text-muted-foreground">Change a rule to see here what it does.</p> : null}
           </>
         )}
       </div>
@@ -116,7 +118,10 @@ function Screen({ answer, projects, section, onSection, target, onTarget, save }
   const stored = answer.settings;
   const [draft, setDraft] = useState<RoiSettings>(stored);
   const [saving, setSaving] = useState(false);
-  const [leaving, setLeaving] = useState(false);
+  /** Where somebody was going when they were asked about their changes. */
+  const [leaving, setLeaving] = useState<string | null>(null);
+  /** Rules of its own that were switched off here, for when they are switched on again. */
+  const [setAside, setSetAside] = useState<Record<string, RoiRules>>({});
   const change = (changes: Partial<RoiSettings>) => setDraft((held) => ({ ...held, ...changes }));
 
   const changes = useMemo(() => roiChanges(stored, draft), [stored, draft]);
@@ -128,18 +133,30 @@ function Screen({ answer, projects, section, onSection, target, onTarget, save }
   const set = (its: Partial<RoiRules>) => change(target ? { own: { ...draft.own, [target]: { ...rules, ...its } } } : { rules: { ...draft.rules, ...its } });
   const setOwn = (on: boolean) => {
     if (!target) return;
-    const { [target]: _gone, ...others } = draft.own;
-    change({ own: on ? { ...others, [target]: draft.rules } : others });
+    const { [target]: gone, ...others } = draft.own;
+    if (gone) setSetAside((held) => ({ ...held, [target]: gone }));
+    change({ own: on ? { ...others, [target]: setAside[target] ?? stored.own[target] ?? draft.rules } : others });
   };
   const chosen = SECTIONS.find((one) => one.id === section)!;
   const ownCount = Object.keys(draft.own).length;
 
-  // Closing the tab with changes that are not saved asks first, as the Back button here does.
+  // With changes that are not saved, any link to another page asks first, and so does closing the tab.
   useEffect(() => {
     if (!isDirty) return;
-    const ask = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener('beforeunload', ask);
-    return () => window.removeEventListener('beforeunload', ask);
+    const onClose = (event: BeforeUnloadEvent) => event.preventDefault();
+    const onClick = (event: MouseEvent) => {
+      const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+      if (!(link instanceof HTMLAnchorElement) || link.target || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || link.origin !== window.location.origin) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setLeaving(`${link.pathname}${link.search}${link.hash}`);
+    };
+    window.addEventListener('beforeunload', onClose);
+    document.addEventListener('click', onClick, true);
+    return () => {
+      window.removeEventListener('beforeunload', onClose);
+      document.removeEventListener('click', onClick, true);
+    };
   }, [isDirty]);
 
   const submit = async () => {
@@ -167,11 +184,6 @@ function Screen({ answer, projects, section, onSection, target, onTarget, save }
       <PageHeader
         title="Project Dashboard Settings"
         backHref="/project-dashboard" backLabel="Back to Project Dashboard"
-        onBackClick={(event) => {
-          if (!isDirty) return;
-          event.preventDefault();
-          setLeaving(true);
-        }}
         meta={answer.changed ? [{ label: 'Last changed', value: `${WHEN.format(new Date(answer.changed.at))}${answer.changed.by ? ` by ${answer.changed.by}` : ''}` }] : undefined}
         actions={answer.mayEdit ? buttons('hidden items-center gap-2 lg:flex') : undefined}
       />
@@ -242,9 +254,9 @@ function Screen({ answer, projects, section, onSection, target, onTarget, save }
       {/* On a phone the header is out of sight by the time something is changed. */}
       {answer.mayEdit && isDirty ? buttons('sticky bottom-3 z-20 grid grid-cols-[auto_minmax(0,1fr)] gap-2 rounded-xl border border-border bg-card p-2 shadow-lg lg:hidden') : null}
       <ConfirmDialog
-        open={leaving} onOpenChange={setLeaving} title="Leave without saving?" description="The changes on this screen are not saved yet." confirmLabel="Leave" destructive
+        open={leaving !== null} onOpenChange={(isOpen) => !isOpen && setLeaving(null)} title="Leave without saving?" description="The changes on this screen are not saved yet." confirmLabel="Leave" destructive
         onConfirm={() => {
-          router.push('/project-dashboard');
+          if (leaving) router.push(leaving);
         }}
       />
     </div>
@@ -267,6 +279,7 @@ export default function RoiSettingsHub({ section: opened }: { section?: string }
       {refused ? <BGDenied what="see the Project Dashboard settings" /> : error ? <BtError message={error} onRetry={reload} /> : loading || !data ? <BGLoading /> : (
         <>
           {opened && !known ? <div className="mb-4"><Note>There is no such settings page. These are the settings there are.</Note></div> : null}
+          {projects.error ? <div className="mb-4"><BtError message={`The projects could not be read, so rules can only be set for every project. ${projects.error}`} onRetry={projects.refused ? undefined : projects.reload} /></div> : null}
           {/* Saved, the screen starts again from what is stored. */}
           <Screen key={version} answer={data} projects={projects.data ?? []} section={section} onSection={go} target={target} onTarget={setTarget} save={save} />
         </>

@@ -63,7 +63,8 @@ export function RoiLine({ rows, by, target }: { rows: readonly RoiPeriod[]; by: 
   /** Nought and the target are always in sight, however far off the return is; the axis ends on round numbers. */
   const seen = [0, target ?? 0, ...rows.flatMap((row) => row.roiPct ?? [])];
   const [low, high] = [Math.min(...seen), Math.max(...seen)];
-  const step = [5, 10, 25, 50, 100, 250, 500, 1000].find((size) => (high - low) / size <= 6) ?? 5000;
+  const size = 10 ** Math.floor(Math.log10(Math.max(high - low, 20) / 6));
+  const step = size * ([1, 2.5, 5, 10].find((times) => (high - low) / (size * times) <= 6) ?? 10);
   const ends = [Math.floor(low / step) * step, Math.max(step, Math.ceil(high / step) * step)];
   const ticks = Array.from({ length: Math.round((ends[1]! - ends[0]!) / step) + 1 }, (_, index) => ends[0]! + index * step);
   return (
