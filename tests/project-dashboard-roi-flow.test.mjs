@@ -40,6 +40,7 @@ before(async () => {
     put('dailyRequisitions/r1', { receptionNo: 'R1', projectId: 'p1', status: 'Paid', netAmount: 1000, paidAmount: 1000, paidAt: at(-40) }),
     put('dailyRequisitions/r2', { receptionNo: 'R2', projectId: 'p1', status: 'Paid', netAmount: 200, paidAmount: 200, paidAt: at(-20) }),
     put('dailyRequisitions/r3', { receptionNo: 'R3', projectId: 'p1', status: 'Paid', netAmount: 50, paidAmount: 50, paidAt: at(-20) }),
+    put('dailyRequisitions/r7', { receptionNo: 'R7', projectId: 'p1', status: 'Received for Payment', netAmount: 70 }),
     put('dailyRequisitions/r9', { receptionNo: 'R9', projectId: 'p2', status: 'Paid', netAmount: 7000, paidAmount: 7000, paidAt: at(-20) }),
     put('bankExpenses/e1', { requisitionId: 'r1', accountId: 'sbi', amount: 600, type: 'Debit', isContra: false, date: at(-50) }),
     put('bankExpenses/e2', { requisitionId: 'r1', accountId: 'cur', amount: 400, type: 'Debit', isContra: false, date: at(-40) }),
@@ -132,10 +133,8 @@ test('the settings change the figures: receipts into CC alone, one rate for all,
 });
 
 test('what is still to come: billed and not received, and waiting to be paid', async () => {
-  await db.doc('dailyRequisitions/r7').set({ receptionNo: 'R7', projectId: 'p1', status: 'Received for Payment', netAmount: 70 });
   const { toCome } = (await roi('p1')).body.roi.figures;
   assert.deepEqual(toCome, { toReceive: 1450, retention: 0, toPay: 70 });
-  await db.doc('dailyRequisitions/r7').delete();
 });
 
 test('the preview: one project by the rules it has and by rules not saved, which it does not save', async () => {

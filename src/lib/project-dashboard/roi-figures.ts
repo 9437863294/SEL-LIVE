@@ -32,16 +32,16 @@ const sentence = (words: string): string => words.charAt(0).toUpperCase() + word
 function figure(roi: Pick<RoiFigures, 'statement' | 'rules' | 'toCome'>, key: string): Omit<RoiValue, 'key' | 'label'> | null {
   const percent = (value: number | null, note: string, places = 1) => ({ kind: 'percent' as const, value, places, note, isBad: value !== null && value < 0 });
   const money = (value: number, note: string, isBad = false) => ({ kind: 'money' as const, value, places: 0, note, isBad });
-  const { statement, rules, toCome } = roi;
+  const { statement, rules } = roi;
   const share = statement.spent > 0 ? Math.round((statement.ccSpent / statement.spent) * 1000) / 10 : 0;
   switch (key) {
     case 'expected': {
       const { pct, left, isSame } = expectedReturn(roi);
-      return percent(pct, isSame ? 'Nothing is outstanding or waiting' : `${short(left)}, with ${short(toCome.toReceive + toCome.retention)} still to come`);
+      return percent(pct, isSame ? 'Nothing is outstanding or waiting' : `${short(Math.abs(left))} ${left < 0 ? 'short' : 'left'} by then`);
     }
     case 'irr': return percent(statement.irrPct, statement.irrPct !== null ? 'Before interest, on the days money moved' : statement.net < 0 ? 'Once it has paid itself back' : 'Not enough to tell yet');
     case 'aDay': return money(statement.interestADay, statement.interestADay > 0 ? `${short(statement.interestADay * 30)} in thirty days` : statement.isCharged ? 'Nothing is in use' : 'Interest is switched off');
-    case 'daysOut': return { kind: 'days' as const, value: statement.daysOut, places: 0, note: 'Between paying and receiving, on average', isBad: false };
+    case 'daysOut': return { kind: 'days' as const, value: statement.daysOut, places: 0, note: 'From paying to receiving', isBad: false };
     case 'before': return percent(statement.roiBefore, `${short(statement.net)} received less spent`);
     case 'aMonth': return percent(statement.roiAMonth, statement.isCharged ? 'After interest, on average' : 'On average', 2);
     case 'ccSpent': return money(statement.ccSpent, statement.spent <= 0 ? 'Nothing spent yet' : statement.ccSpent === statement.spent ? 'All that was spent' : `${share}% of what was spent`);
@@ -214,7 +214,7 @@ export function roiPrint(roi: RoiFigures, project: string, by: Period, year: str
 /** Every project's return as a workbook. */
 export function returnsSheet(rows: readonly ProjectReturnRow[], names: { closed: readonly string[] }, taken: { on: string; by: string }): ExcelSheet[] {
   const totals = returnTotals(rows);
-  const share = (value: number | null) => (value === null ? '' : value / 100);
+  const share = (value: number | null) => (value === null ? '' : Math.round(value * 10) / 1000);
   const row = (name: string, of: Pick<ProjectReturnRow, 'received' | 'spent' | 'interest' | 'left' | 'pct' | 'balance' | 'aDay'>, more: Record<string, unknown> = {}) => ({ name, received: of.received, spent: of.spent, interest: of.interest, left: of.left, pct: share(of.pct), balance: of.balance, aDay: of.aDay, ...more });
   return [
     {

@@ -15,7 +15,7 @@ import { useAuth } from '@/components/auth/AuthProvider';
 import { BG_LIST } from '@/components/bank-guarantee/bg-kit';
 import { Amount, BtEmpty, BtError } from '@/components/bill-tracking/bt-ui';
 import { ChartPanel, ChartSkeleton } from '@/components/bill-tracking/chart-panel';
-import { DprFindingsList, DprStat, DprStatStrip } from '@/components/project-management/dpr/reports-parts';
+import { DprStat, DprStatStrip } from '@/components/project-management/dpr/reports-parts';
 import { DataList, type ListColumn } from '@/components/shared/data-list';
 import { PageHeader } from '@/components/shared/page-header';
 import { TableCard } from '@/components/shared/table-card';
@@ -41,7 +41,7 @@ import { ALL_PROJECTS, ProjectPicker, useProjectChoice } from './project-choice'
 import { RoiHero } from './roi-hero';
 import { RoiPlanner } from './roi-planner';
 import { RoiPortfolio } from './roi-portfolio';
-import { Note, Segmented } from './roi-ui';
+import { Findings, Note, Segmented } from './roi-ui';
 
 const loadCharts = () => import('./roi-charts');
 const RoiLine = dynamic(() => loadCharts().then((module) => module.RoiLine), { ssr: false, loading: () => <ChartSkeleton /> });
@@ -240,7 +240,7 @@ function ProjectReturn({ roi, projectId, by, onBy, year, onYear }: { roi: RoiFig
       <Notes roi={roi} />
       <RoiHero roi={roi} />
       <Figures roi={roi} />
-      {findings.length ? <DprFindingsList title="What moves the ROI" info="Worked out from this project's own bills, requisitions and CC interest. Each line changes one thing and leaves the rest as it is." findings={findings} empty="" /> : null}
+      {findings.length ? <Findings title="What moves the ROI" info="Worked out from this project's own bills, requisitions and CC interest. Each line changes one thing and leaves the rest as it is." findings={findings} /> : null}
       {days.length ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Select value={year ?? ALL_YEARS} onValueChange={(value) => onYear(value === ALL_YEARS ? null : value)}>

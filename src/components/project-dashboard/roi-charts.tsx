@@ -7,6 +7,7 @@ import { Bar, BarChart, CartesianGrid, Cell, LabelList, Legend, Line, LineChart,
 import { CHART_HEIGHT } from '@/components/bill-tracking/chart-panel';
 import { useBtPalette } from '@/components/bill-tracking/dashboard-charts';
 import { chartChrome } from '@/components/ui/chart';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { formatINR, formatINRCompact } from '@/lib/bill-tracking/money';
 import type { Period, RoiPeriod } from '@/lib/project-dashboard/roi';
 import { periodName } from '@/lib/project-dashboard/roi-figures';
@@ -59,15 +60,21 @@ export function CashCurve({ rows, by }: { rows: readonly CashPoint[]; by: Period
 
 export function RoiLine({ rows, by, target }: { rows: readonly RoiPeriod[]; by: Period; target: number | null }) {
   const palette = useBtPalette();
+  /** Nought and the target are always in sight, however far off the return is; the axis ends on round numbers. */
+  const seen = [0, target ?? 0, ...rows.flatMap((row) => row.roiPct ?? [])];
+  const [low, high] = [Math.min(...seen), Math.max(...seen)];
+  const step = [5, 10, 25, 50, 100, 250, 500, 1000].find((size) => (high - low) / size <= 6) ?? 5000;
+  const ends = [Math.floor(low / step) * step, Math.max(step, Math.ceil(high / step) * step)];
+  const ticks = Array.from({ length: Math.round((ends[1]! - ends[0]!) / step) + 1 }, (_, index) => ends[0]! + index * step);
   return (
-    <div className={CHART_HEIGHT} role="img" aria-label={`ROI so far, by ${by}`}>
+    <div className={CHART_HEIGHT} role="img" aria-label={`ROI so far, by ${by}${target === null ? '' : `, against a target of ${target}%`}`}>
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={named(rows, by)} margin={{ top: 14, right: 12, left: 0, bottom: 0 }}>
           <CartesianGrid stroke={chartChrome.grid} vertical={false} />
           <XAxis dataKey="label" stroke={chartChrome.axis} fontSize={11} tickLine={false} minTickGap={12} />
-          <YAxis stroke={chartChrome.axis} fontSize={11} tickLine={false} axisLine={false} tickFormatter={axisPercent} width={56} />
+          <YAxis stroke={chartChrome.axis} fontSize={11} tickLine={false} axisLine={false} tickFormatter={axisPercent} width={56} domain={ends} ticks={ticks} />
           <ReferenceLine y={0} stroke={chartChrome.axis} />
-          {target !== null ? <ReferenceLine y={target} stroke={palette.billing} strokeDasharray="5 4" ifOverflow="extendDomain" label={{ value: `Target ${target}%`, position: 'insideTopRight', fontSize: 11, fill: 'currentColor' }} /> : null}
+          {target !== null ? <ReferenceLine y={target} stroke={palette.billing} strokeDasharray="5 4" label={{ value: `Target ${target}%`, position: 'insideBottomLeft', fontSize: 11, fill: 'currentColor' }} /> : null}
           <Tooltip {...chartChrome.tooltip} labelFormatter={wholeName} formatter={(value) => `${Number(value).toFixed(1)}%`} />
           <Line type="linear" dataKey="roiPct" name="ROI so far" stroke={palette.collection} strokeWidth={2} dot={rows.length > 40 ? false : { r: 3 }} activeDot={{ r: 5 }} connectNulls />
         </LineChart>
@@ -104,22 +111,29 @@ export function ReturnBridge({ received, spent, interest, left }: { received: nu
   );
 }
 
+/** A bar's figure, always to the right of it: on the left, a loss would stand over the project's name. */
+function BarFigure({ x = 0, y = 0, width = 0, height = 0, value, say }: { x?: number | string; y?: number | string; width?: number | string; height?: number | string; value?: unknown; say: (value: number) => string }) {
+  const [left, wide] = [Number(x), Number(width)];
+  return <text x={Math.max(left, left + wide) + 6} y={Number(y) + Number(height) / 2} dy="0.35em" fontSize={11} fill="currentColor">{say(Number(value))}</text>;
+}
+
 /** One figure of each project, on one scale through nought. */
 export function ProjectBars({ rows, kind, name }: { rows: readonly { id: string; name: string; value: number }[]; kind: 'percent' | 'money'; name: string }) {
   const palette = useBtPalette();
+  const isNarrow = useIsMobile();
   const say = (value: number) => (kind === 'percent' ? `${Number(value).toFixed(1)}%` : barMoney(value));
   return (
     <div style={{ height: Math.max(120, rows.length * 34 + 30) }} role="img" aria-label={`${name}, by project`}>
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={rows.map((row) => ({ ...row, short: row.name.length > 22 ? `${row.name.slice(0, 21)}…` : row.name }))} layout="vertical" margin={{ top: 0, right: 64, left: 0, bottom: 0 }}>
+        <BarChart data={rows.map((row) => ({ ...row, short: row.name.length > 25 ? `${row.name.slice(0, 24).trimEnd()}…` : row.name }))} layout="vertical" margin={{ top: 0, right: 64, left: 0, bottom: 0 }}>
           <CartesianGrid stroke={chartChrome.grid} horizontal={false} />
           <XAxis type="number" stroke={chartChrome.axis} fontSize={11} tickLine={false} axisLine={false} tickFormatter={kind === 'percent' ? axisPercent : axisMoney} />
-          <YAxis type="category" dataKey="short" stroke={chartChrome.axis} fontSize={11} tickLine={false} axisLine={false} width={150} interval={0} />
+          <YAxis type="category" dataKey="short" stroke={chartChrome.axis} fontSize={11} tickLine={false} axisLine={false} width={isNarrow ? 118 : 188} interval={0} />
           <ReferenceLine x={0} stroke={chartChrome.axis} />
           <Tooltip cursor={chartChrome.cursor} {...chartChrome.tooltip} labelFormatter={(_, points) => (points?.[0]?.payload as { name?: string } | undefined)?.name ?? ''} formatter={(value) => [kind === 'percent' ? say(Number(value)) : formatINR(Number(value)), name]} />
           <Bar dataKey="value" name={name} radius={4} maxBarSize={18}>
             {rows.map((row) => <Cell key={row.id} fill={row.value < 0 ? LOSS : kind === 'percent' ? palette.collection : palette.billing} />)}
-            <LabelList dataKey="value" position="right" fontSize={11} fill="currentColor" formatter={(value: unknown) => say(Number(value))} />
+            <LabelList dataKey="value" content={<BarFigure say={say} />} />
           </Bar>
         </BarChart>
       </ResponsiveContainer>

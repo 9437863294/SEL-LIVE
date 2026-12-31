@@ -387,10 +387,10 @@ test('what moves the ROI: each line is worked out from the project’s own figur
   const { roiAfter, roiBefore, after } = roi.statement;
   assert.deepEqual([roiBefore, after], [-60, -60000 - roi.statement.interest]);
   // 60,000 in use at 12% is 19.73 a day; half of it back stops half of that.
-  assert.match(found.receive, new RegExp(`^Collect the ₹30,000 outstanding. The ROI goes from ${roiAfter}% to -31.2%, and ₹9.87 of interest a day stops`));
-  assert.match(found['a-day'], /^CC in use costs ₹19.73 a day/);
+  assert.match(found.receive, new RegExp(`^Collect the ₹30,000 outstanding. The ROI goes from ${roiAfter}% to -31.2%, and ₹10 of interest a day stops`));
+  assert.match(found['a-day'], /^CC in use costs ₹20 a day/);
   assert.match(found.target, /^₹76,\d+ more to reach the 15% target/);
-  assert.match(found.pay, /The ROI is -64% once it is/);
+  assert.match(found.pay, new RegExp(`The ROI is ${Math.round(((after - 8000) / 108000) * 1000) / 10}% once it is`));
   assert.deepEqual(roiFindings(known([], [], DEFAULT_ROI_RULES, '2026-02-10')), [], 'nothing is said of a project with nothing on it');
   const done = known([got('2026-07-01', 130000)], [cc('2026-01-01', 100000)], { ...DEFAULT_ROI_RULES, target: 20 }, '2026-07-31');
   assert.deepEqual(roiFindings(done).map((finding) => [finding.key, finding.tone]), [['interest', 'info'], ['target', 'success'], ['irr', 'success']]);

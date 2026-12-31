@@ -3,7 +3,7 @@
 /** The small pieces of the ROI pages and their settings: a choice of a few, and a setting on its line. */
 
 import { useRef, type KeyboardEvent, type ReactNode } from 'react';
-import { AlertTriangle, Info } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info } from 'lucide-react';
 
 import { InfoTip } from '@/components/shared/info-tip';
 import { Switch } from '@/components/ui/switch';
@@ -45,6 +45,30 @@ export function Segmented<T extends string>({ label, value, options, onChange, i
         </button>
       ))}
     </div>
+  );
+}
+
+const FINDING = { danger: { icon: AlertTriangle, tone: 'text-rose-600' }, warning: { icon: AlertTriangle, tone: 'text-amber-600' }, success: { icon: CheckCircle2, tone: 'text-emerald-600' }, info: { icon: Info, tone: 'text-slate-500' } } as const;
+/** What stands out, a line each, whole on a phone too. */
+export function Findings({ title, info, findings }: { title: string; info: string; findings: readonly { key: string; tone: keyof typeof FINDING; title: string; detail: string }[] }) {
+  return (
+    <section aria-label={title} className="overflow-hidden rounded-2xl border border-border/60 bg-card shadow-sm">
+      <h2 className="flex items-center gap-1.5 border-b border-border/60 px-4 py-2.5 text-sm font-semibold">
+        {title}
+        <InfoTip label={`About ${title}`}>{info}</InfoTip>
+      </h2>
+      <ul className="divide-y divide-border/60">
+        {findings.map(({ key, tone, title: said, detail }) => {
+          const { icon: Icon, tone: colour } = FINDING[tone];
+          return (
+            <li key={key} className="flex items-start gap-2.5 px-4 py-2 text-[13px] leading-snug">
+              <Icon className={cn('mt-0.5 h-4 w-4 shrink-0', colour)} aria-hidden="true" />
+              <p className="min-w-0"><span className="font-semibold">{said}.</span> <span className="text-muted-foreground">{detail}</span></p>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 

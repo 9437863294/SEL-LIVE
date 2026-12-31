@@ -71,10 +71,10 @@ function Preview({ projects, settings, stored, target }: { projects: readonly Pr
       </header>
       <div className="space-y-3 p-4">
         {target === null ? (
-          <>
+          <div>
             <label htmlFor="roi-preview-project" className="sr-only">Project to try it on</label>
             <SearchSelect id="roi-preview-project" options={projects.map((project) => ({ value: project.id, label: project.name, hint: project.code ?? undefined }))} value={projectId} onChange={setPicked} emptyText="No project matches." />
-          </>
+          </div>
         ) : null}
         {isProblem ? (
           <p className="text-sm text-muted-foreground">It is worked out once the rules are complete.</p>
@@ -177,12 +177,12 @@ function Screen({ answer, projects, section, onSection, target, onTarget, save }
       />
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[12.5rem_minmax(0,1fr)] xl:grid-cols-[12.5rem_minmax(0,46rem)_minmax(17rem,20rem)] xl:gap-6">
         <nav aria-label="Settings" className="min-w-0 lg:sticky lg:top-[calc(var(--app-header-offset,4rem)+1rem)]">
-          <ul className="flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0">
+          <ul className="grid grid-cols-4 gap-1 lg:grid-cols-1">
             {SECTIONS.map(({ id, title, icon: Icon }) => (
-              <li key={id} className="shrink-0">
+              <li key={id} className="min-w-0">
                 <button
                   type="button" aria-current={id === section ? 'page' : undefined} onClick={() => onSection(id)}
-                  className={cn('flex min-h-10 w-full items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-left text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', id === section ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground')}
+                  className={cn('flex h-full min-h-10 w-full flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-center text-[11px] font-medium leading-tight sm:flex-row sm:gap-2 sm:px-3 sm:text-sm lg:justify-start lg:text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', id === section ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground')}
                 >
                   <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                   {title}
